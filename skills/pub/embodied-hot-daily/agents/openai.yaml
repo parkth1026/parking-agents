@@ -1,0 +1,7 @@
+interface:
+  display_name: "embodied-hot-daily"
+  short_description: "运行具身智能HOT日报并核对发布证据，明确报告预算延期与失败"
+  default_prompt: "使用 $embodied-hot-daily 运行一次具身智能HOT日报，并报告发布结果、日期、链接和执行记录。"
+
+policy:
+  allow_implicit_invocation: true
