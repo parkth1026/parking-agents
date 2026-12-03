@@ -7,6 +7,7 @@
 //   node .agents/skills/lark-meeting-refine/scripts/run.mjs --minutes Uo8idMtivoOFrBxk15Ac6NCgndg --transcript AKeid1Wy1oPRMKxykoecprxenKE --slug ...
 // --meeting 也接受含会议 ID 的 URL；--minutes/--transcript 接受 token 或 docx URL。
 // 可选: --evidence-root agent/evidence（默认） --refresh（镜像已存在且正文有差异时允许覆盖，evidence 默认不可变）
+//       --repo-root <目录>（默认 cwd；cwd 不在仓库根时传）
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,7 +33,9 @@ if (!args.meeting && !(args.minutes && args.transcript)) {
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, '..', '..', '..', '..'); // scripts → skill → skills → .agents → 仓库根
+// 仓库根 = cwd（契约），或 --repo-root。技能可能经 junction 链接到别处，不按脚本位置向上推。
+const repoRoot = args['repo-root'] ? path.resolve(args['repo-root']) : process.cwd();
+if (!fs.existsSync(path.join(repoRoot, 'agent'))) console.warn(`警告：${repoRoot} 下没有 agent/，确认它是仓库根（或传 --repo-root）`);
 const converter = path.join(here, 'xml-to-md.mjs');
 const ASSETS_REL = `${SLUG}-assets`; // 镜像内相对引用前缀（与镜像同目录平级）
 

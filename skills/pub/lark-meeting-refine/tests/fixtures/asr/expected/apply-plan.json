@@ -1,0 +1,133 @@
+{
+ "words": [
+  {
+   "source_word": "导到 Isec 里面去消费",
+   "target_word": "导到 Isaac 里面去消费"
+  },
+  {
+   "source_word": "USD Craft 有个库",
+   "target_word": "USDCraft 有个库"
+  },
+  {
+   "source_word": "人家 ADS 都是要用的呀",
+   "target_word": "人家 Alias 都是要用的呀"
+  },
+  {
+   "source_word": "这周 EC 9 嘛",
+   "target_word": "这周 EC9 嘛"
+  },
+  {
+   "source_word": "Isec",
+   "target_word": "Isaac"
+  },
+  {
+   "source_word": "EC 9",
+   "target_word": "EC9"
+  },
+  {
+   "source_word": "李小铭",
+   "target_word": "李小明"
+  },
+  {
+   "source_word": "ADS",
+   "target_word": "Alias"
+  },
+  {
+   "source_word": "DSA",
+   "target_word": "DSH"
+  }
+ ],
+ "docxOps": [
+  {
+   "doc": "transcript-doc",
+   "id": "T01",
+   "pattern": "导到 Isec 里面去消费",
+   "content": "导到 Isaac 里面去消费",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "T02",
+   "pattern": "USD Craft 有个库",
+   "content": "USDCraft 有个库",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "T03",
+   "pattern": "人家 ADS 都是要用的呀",
+   "content": "人家 Alias 都是要用的呀",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "K02",
+   "pattern": "这周 EC 9 嘛",
+   "content": "这周 EC9 嘛",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "N02",
+   "pattern": "说话人 1",
+   "content": "李小明",
+   "expect": 3
+  },
+  {
+   "doc": "minutes-doc",
+   "id": "N03",
+   "pattern": "说话人1",
+   "content": "李小明",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "T00",
+   "pattern": "Isec",
+   "content": "Isaac",
+   "expect": 1
+  },
+  {
+   "doc": "minutes-doc",
+   "id": "C01",
+   "pattern": "资产导入方向",
+   "content": "资产导入 Isaac 的方向（原转写 Isec）",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "K01",
+   "pattern": "EC 9",
+   "content": "EC9",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "N01",
+   "pattern": "李小铭",
+   "content": "李小明",
+   "expect": 1
+  },
+  {
+   "doc": "minutes-doc",
+   "id": "N01",
+   "pattern": "李小铭",
+   "content": "李小明",
+   "expect": 1
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "T04",
+   "pattern": "ADS",
+   "content": "Alias",
+   "expect": 2
+  },
+  {
+   "doc": "transcript-doc",
+   "id": "T05",
+   "pattern": "DSA",
+   "content": "DSH",
+   "expect": 1
+  }
+ ]
+}

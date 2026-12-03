@@ -1,0 +1,103 @@
+[
+ {
+  "id": "N01",
+  "old": "李小铭",
+  "new": "李小明",
+  "grade": "A",
+  "why": "用户标记的参会人"
+ },
+ {
+  "id": "N02",
+  "old": "说话人 1",
+  "new": "李小明",
+  "targets": [
+   "transcript-doc"
+  ],
+  "grade": "A"
+ },
+ {
+  "id": "N03",
+  "old": "说话人1",
+  "new": "李小明",
+  "targets": [
+   "minutes-doc"
+  ],
+  "grade": "A"
+ },
+ {
+  "id": "T00",
+  "old": "Isec",
+  "new": "Isaac",
+  "grade": "A"
+ },
+ {
+  "id": "T01",
+  "old": "导到 Isec 里面去消费",
+  "new": "导到 Isaac 里面去消费",
+  "grade": "A",
+  "why": "Isaac Sim"
+ },
+ {
+  "id": "T02",
+  "old": "USD Craft 有个库",
+  "new": "USDCraft 有个库",
+  "grade": "A"
+ },
+ {
+  "id": "T03",
+  "old": "人家 ADS 都是要用的呀",
+  "new": "人家 Alias 都是要用的呀",
+  "grade": "B"
+ },
+ {
+  "id": "T04",
+  "old": "ADS",
+  "new": "Alias",
+  "grade": "B"
+ },
+ {
+  "id": "T05",
+  "old": "DSA",
+  "new": "DSH",
+  "grade": "B"
+ },
+ {
+  "id": "T06",
+  "old": "做A16一样",
+  "new": "做AES6一样",
+  "targets": [
+   "transcript-doc"
+  ],
+  "grade": "B"
+ },
+ {
+  "id": "R01",
+  "old": "三立高斯",
+  "new": "3D 高斯",
+  "grade": "A"
+ },
+ {
+  "id": "S01",
+  "old": "羽素他科技",
+  "new": "宇树科技",
+  "grade": "A"
+ },
+ {
+  "id": "K01",
+  "old": "EC 9",
+  "new": "EC9",
+  "grade": "A"
+ },
+ {
+  "id": "K02",
+  "old": "这周 EC 9 嘛",
+  "new": "这周 EC9 嘛",
+  "grade": "A"
+ },
+ {
+  "id": "C01",
+  "old": "资产导入方向",
+  "new": "资产导入 Isaac 的方向（原转写 Isec）",
+  "grade": "A"
+ }
+]

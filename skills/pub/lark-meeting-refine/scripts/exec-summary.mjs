@@ -5,7 +5,7 @@
 //               已定事项与关键数字留 TODO 由 Agent 补（语义提炼）
 //   --verify    质量门：①必备节齐全 ②每个全精度时间戳必须同时存在于修正稿与逐字稿
 //               ③待决策条数 === 修正稿未决分歧条数；待办条数 === 修正稿待办 checkbox 条数（不许丢项）
-// 用法: node exec-summary.mjs --slug <YYYY-MM-DD-slug> (--scaffold|--verify) [--evidence-root agent/evidence]
+// 用法: node exec-summary.mjs --slug <YYYY-MM-DD-slug> (--scaffold|--verify) [--evidence-root agent/evidence] [--repo-root <目录>]
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +27,8 @@ if (!SLUG || !MODE) {
   process.exit(2);
 }
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, '..', '..', '..', '..'); // scripts → skill → skills → .agents → 仓库根
+// 仓库根 = cwd（契约），或 --repo-root。技能可能经 junction 链接到别处，不按脚本位置向上推。
+const repoRoot = args['repo-root'] ? path.resolve(args['repo-root']) : process.cwd();
 const dir = path.join(repoRoot, EVIDENCE);
 const cmPath = path.join(dir, `${SLUG}-corrected-minutes.md`);
 const trPath = path.join(dir, `${SLUG}-meeting-transcript.md`);

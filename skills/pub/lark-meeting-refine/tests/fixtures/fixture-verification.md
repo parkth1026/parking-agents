@@ -76,3 +76,20 @@ behavior.md 转换规则变更时（契约「必须停下来问」项），D-01 
 - **G-02 为手工撰写**：新行为无法由冻结生成器产生——冻结生成器含旧缺陷，对 G-01 的输出 0 处「文本」命中（已实测），即本 fixture 对旧缺陷必然 FAIL，构成防自指（与 D-02 的冻结生成器互证互补）。
 - `verify-fixture.mjs` 已扩展为双 case 门（D + G），任一失败 exit 1。
 - 端到端复验：修复后转换器对 2026-10-12 真实纪要 XML（doc `J9RVdWn02oUZTuxzCLZcN8fTncc` rev 6）的输出，与当日手工补回的归档镜像正文逐字节一致（10,299 B）。
+
+## 附录二：模式 B 纠错脚本合成产物包（2026-11-30 新增）
+
+门脚本：`scripts/verify-asr-fixture.mjs`。被测：`scripts/asr-fix.mjs` 的只读子命令 scan / plan / align / clips / payload / apply（干跑）。
+
+| 产物 | 路径（相对 skill 根） | sha256 |
+| --- | --- | --- |
+| 合成产物包 | `tests/fixtures/asr/bundle/`（manifest / miaoji-transcript.txt / transcript-doc.json / minutes-doc.json / miaoji-artifacts.json） | manifest `a001dc84…f7e5f`，逐字稿 `95486dd6…0a88d`，文字记录 `4aa97bfa…0eb4`，智能纪要 `88f18008…5167`，AI 产物 `239e0de3…51b4` |
+| 域文件 | `tests/fixtures/asr/env.json` | `492ab704fbce515884b28a11071e966baa853a8c470a06f5bdaa5b57328f1266` |
+| 替换清单 | `tests/fixtures/asr/replacements.json` | `5e7d99d388872b993530bddb1afbb98ac2f2da1294b0aa31e204b3c51866bcc5` |
+| 第二意见 | `tests/fixtures/asr/second.json` | `3433bbd927be918a1ec2aa7d1209d5be1a7b59808eff0755fd0f253f7fc7206f` |
+| 期望输出 ×9 | `tests/fixtures/asr/expected/` | candidates `8b2e0c76…7a2e`、plan `701bb4eb…83c1`、对照表 `c6061ec5…5488`、align `43e41669…c73`、clips `07994e4a…80c3`、apply-plan `6b415be6…b82a`、summary.new `57658f13…2799`、todos.update `f3b13579…4d5`、章节修正文本 `0ca846a8…c08` |
+
+- 合成数据手工撰写，人名为中性虚构（李小明 / 王小芳 / 李小铭）。覆盖的判定：OK ×12、SPLIT ×1（docx 里 `做<b>A16</b>一样` 模式跨标签，行内替换够不着）、READONLY ×1（只出现在妙记章节）、STALE ×1（old 各处都没有）、`targets` 限定 ×2（两份 docx 的「说话人」写法不同）、链式约束 ×1（C01 的 new 含 T00 的 old）、重叠 ×3（长模式含短模式）。
+- 期望侧来源：2026-11-30 首版脚本对合成包的输出，**逐项人工核对后冻结**（各处计数、判定、顺序均与手算一致），路径归一为 `<TMP>` / `<FX>`，`plan.json` 去掉 `generated_at`。门只读期望文件，不重新生成。
+- 防自指验证：篡改 `expected/plan.json`（stale 列表加一项）后门 exit 1，恢复后 exit 0。
+- **不覆盖**：`fetch`、`apply --yes`、`verify`（需飞书写权限与实网）。这三条路径的真实验证记录（2026-11-30，会议「项目推进与分工决策会」27 分钟）：`fetch` 一条命令拉齐两份 docx（JSON+MD）、妙记 AI 产物、妙记逐字稿、3 件媒体（白板按魔数识别为 JPEG）、24 MB 音频；`scan` 在修前快照上复现当日全部词表命中（蒲鸽：逐字稿 ×9、文字记录 docx ×10、智能纪要 docx ×7，并列出当日漏看的妙记待办 ×6、章节 ×2、总结 ×2）；`plan` 47 条全 OK（0 STALE、0 SPLIT）；`verify` 在修后状态抓到 1 处当日手工核验漏掉的残留（妙记逐字稿「AES 7」），`apply --yes` 补修后可写产物残留 0。

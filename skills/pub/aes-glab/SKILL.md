@@ -87,6 +87,7 @@ description: 自建 GitLab（git.51vr.local，19.4.1-ee）的 glab 命令行全�
 - **pipeline**：`glab pipeline list` ✓ 可用；`glab ci status` 在当前分支无 pipeline 且无关联 MR 时报错——先 `pipeline list` 确认有再 `ci status`。
 - **snippet**：v1.115 仅 `create` 一个子命令，**没有 list**；列 snippet 走 `glab api snippets`（项目级 ✓ 实测返回 `[]`；`personal_snippets` 端点在 15.0.5 上 404）。
 - **search**：v1.115 无全局 issue/MR 搜索子命令（仅 `semantic` beta AI 代码搜索，付费面）。跨仓库搜索走 REST：`glab api "search?scope=issues&search=<词>"` ✓ 实测命中真实 issue——**但关键词必须 ASCII**：`/search` 端点所有 scope（issues/MR/项目名/blobs 代码/wiki/commits）查询词含任意中文字符即稳定 HTTP 500（15.0.5-ee 与 19.3.2-ee 双实例实测同现，属既有缺陷非升级引入；中文数据写入/展示本身无损）。仓库内搜索不受此限：`glab issue list --search "中文词"` 走列表端点 LIKE 匹配，中文可用。跨仓库找中文标题的 issue/MR 无直接解——按 `--label` 过滤或逐仓 `issue list` 后本地过滤。证据见 references/evidence-usage.md（2026-09-14 补测节）。
+- 读取长评论、发布 Markdown 或恢复中断的发布时，见 [分页读取与发布核验](references/issue-notes.md)。
 - **api 回退**：`glab api` 支持 `--paginate` 与 `--output ndjson`（与 gh 同名同义）；项目路径要 URL 编码（如 `neon%2FTWE%2FAesMetaTool`）。`--page/--per-page` 仅 list 类命令（见怪癖节）。
 - **多账号**：每 host 一令牌（config `hosts:` 每主机单 user），同 host 多账号不支持；临时换身份用 `GITLAB_TOKEN` 环境变量压钥匙串。
 

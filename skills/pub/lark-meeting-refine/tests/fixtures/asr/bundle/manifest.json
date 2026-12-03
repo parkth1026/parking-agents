@@ -1,0 +1,25 @@
+{
+ "minute_token": "mn000000000000000000000",
+ "title": "合成样例",
+ "note_id": "n1",
+ "docs": {
+  "minutes-doc": "docM0000000000000000000",
+  "transcript-doc": "docT0000000000000000000"
+ },
+ "revisions": {
+  "minutes-doc": 6,
+  "transcript-doc": 5
+ },
+ "fetched_at": "2026-01-01T01:00:00.000Z",
+ "media": [
+  {
+   "kind": "img",
+   "token": "img0000000000000000000",
+   "file": "img0000000000000000000.png",
+   "bytes": 10,
+   "ok": true
+  }
+ ],
+ "audio": null,
+ "warnings": []
+}
