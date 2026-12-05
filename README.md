@@ -46,10 +46,10 @@ gemini-extension.json    # Gemini CLI 扩展清单
 给**自己机器上的 agent** 用：双击仓库根的 `install-skills.cmd`（Windows）或 `install-skills.command`（macOS；git clone 直接可双击，zip 下载需先 `chmod +x`）进交互安装——真终端里是方向键 TUI（↑↓ 选择、回车取高亮推荐项：**默认目标 + default 档**、Ctrl-C 取消），管道/CI/哑终端自动回退纯文本菜单（每步回车=默认）。命令行等价：
 
 ```bash
-node scripts/install-skills.mjs --set default   # 目标缺省 = agents + claude +（检测到时）workbuddy
+node scripts/install-skills.mjs --set default   # 目标缺省 = agents + claude +（检测到时）workbuddy / gemini
 ```
 
-- `--target agents|claude|workbuddy|both|all` —— both=agents+claude（旧语义不变）；all=含 workbuddy 的全部目标；**缺省**为 agents + claude，另当 `~/.workbuddy/skills` 存在（说明装了 WorkBuddy）时自动附加 workbuddy
+- `--target agents|claude|workbuddy|gemini|both|all` —— both=agents+claude（旧语义不变）；all=含 workbuddy、gemini 的全部目标；**缺省**为 agents + claude，另当 `~/.workbuddy/skills` 存在时自动附加 workbuddy，当 `~/.gemini/config` 存在时自动附加 gemini（安装到 `~/.gemini/config/skills/<技能名>/SKILL.md`）
 - `--set default|progress|all` —— 三档套装：**default** 排除 deprecated + in-progress；**progress** 排除 deprecated；**all** 全装
 - `--only <分类>` / `--skills a,b,c` —— 显式选择，**绕过套档排除**（如 `--only deprecated`、`--skills cpu-monitor` 能选中 in-progress 里的技能）
 - `--dry-run` 只报告；`--list` 按分类列出技能与各套档是否包含

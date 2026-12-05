@@ -93,12 +93,14 @@ export const SETS = {
  * (Codex, Cursor, Gemini CLI, ... read it too); `claude` is Claude Code's
  * own personal skills dir (Claude Code does NOT read ~/.agents/skills —
  * verified against its 2.1.295 binary and official docs); `workbuddy` is the
- * WorkBuddy desktop app's user skills dir.
+ * WorkBuddy desktop app's user skills dir; `gemini` is the ~/.gemini/config
+ * skills dir (~/.gemini/config/skills/<name>/SKILL.md).
  */
 export const TARGET_DIRS = {
   agents: () => join(homedir(), ".agents", "skills"),
   claude: () => join(homedir(), ".claude", "skills"),
   workbuddy: () => join(homedir(), ".workbuddy", "skills"),
+  gemini: () => join(homedir(), ".gemini", "config", "skills"),
 };
 
 /**
@@ -111,10 +113,19 @@ export function workbuddyDetected() {
 }
 
 /**
+ * gemini opts into the default when ~/.gemini/config exists (the parent dir
+ * created by Gemini/Antigravity config setup; unlike WorkBuddy, the skills/
+ * subdirectory is not pre-created until skills are installed).
+ */
+export function geminiDetected() {
+  return existsSync(dirname(TARGET_DIRS.gemini()));
+}
+
+/**
  * Resolve the target selection:
- *   "all"   every known target, workbuddy detected-or-not
+ *   "all"   every known target, optional hosts detected-or-not
  *   "both"  agents + claude (historical meaning, kept for compatibility)
- *   null    the default: agents + claude, plus workbuddy when detected
+ *   null    the default: agents + claude, plus workbuddy/gemini when detected
  */
 export function resolveTargetKeys(requested) {
   if (requested === "all") return Object.keys(TARGET_DIRS);
@@ -122,6 +133,7 @@ export function resolveTargetKeys(requested) {
   if (requested !== null && requested !== undefined) return [requested];
   const keys = ["agents", "claude"];
   if (workbuddyDetected()) keys.push("workbuddy");
+  if (geminiDetected()) keys.push("gemini");
   return keys;
 }
 
@@ -250,7 +262,7 @@ export function installSkills({
     }
   }
 
-  mkdirSync(target, { recursive: true });
+  if (!dryRun) mkdirSync(target, { recursive: true });
 
   const display = (dir) => (labelBase ? relative(labelBase, dir) : dir);
   const created = [];
@@ -321,7 +333,8 @@ export function installSkills({
   const removedNames = new Set();
   const outOfSet = [];
   const anomalies = [];
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
+  const targetEntries = existsSync(target) ? readdirSync(target, { withFileTypes: true }) : [];
+  for (const entry of targetEntries) {
     if (byName.has(entry.name)) continue; // managed above
     if (isHostMetadata(entry.name)) continue; // host bookkeeping (_bm_*.json, .trash) — invisible to us
     const entryPath = join(target, entry.name);
@@ -354,7 +367,7 @@ export function installSkills({
     }
   }
 
-  const foreign = readdirSync(target, { withFileTypes: true })
+  const foreign = (existsSync(target) ? readdirSync(target, { withFileTypes: true }) : [])
     .filter((e) => !byName.has(e.name) && !removedNames.has(e.name) && !isHostMetadata(e.name))
     .map((e) => e.name);
 
