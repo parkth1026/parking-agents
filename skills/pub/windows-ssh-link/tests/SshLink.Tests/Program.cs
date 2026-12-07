@@ -107,8 +107,66 @@ static class Tests
         var mismatch = new Engine(paths, runner, host);
         await Fails(() => mismatch.Execute(Options.Parse(["connect", "test", "--target-file", t2, "--key-path", key])), "test rejects missing target alias before network");
         Assert(!mismatch.Report.Rows.Any(r => r.Stage == "TCP"), "wrong alias never progresses to network");
+
+        // Real localhost TCP, scripted SSH results. No server or remote settings change.
+        var testListener = new TcpListener(IPAddress.Loopback, 0);
+        testListener.Start();
+        try
+        {
+            var loopback = new Target
+            {
+                Ip = "127.0.0.1", Port = ((IPEndPoint)testListener.LocalEndpoint).Port,
+                Alias = "local-fixture", User = "worker", Computer = "fixture-host",
+                HostKeys = [new(pub.Line, pub.Fingerprint)],
+            };
+            string loopbackFile = Path.Combine(root, "loopback.json");
+            File.WriteAllText(loopbackFile, Json.Encode(loopback));
+            Files.AtomicWrite(paths.Config, Config.Client("", loopback, key));
+            var testArgs = Options.Parse(["connect", "test", "--target-file", loopbackFile, "--key-path", key, "--check-codex"]);
+            var passing = new Engine(paths, new LoginTestRunner(runner, "fixture-host\\worker"), host);
+            await passing.Execute(testArgs);
+            Assert(passing.Report.Success && passing.Report.Rows.Select(row => row.Stage).SequenceEqual(
+                new[] { "有效配置", "TCP", "严格主机校验与公钥登录", "whoami", "hostname", "codex --version" }),
+                "connection test reports all six stages in order");
+            var changedAccount = new Engine(paths, new LoginTestRunner(runner, "fixture-host\\wrong"), host);
+            await changedAccount.Execute(testArgs);
+            Assert(!changedAccount.Report.Success && changedAccount.Report.Rows.Any(row => row is { Stage: "whoami", State: "FAIL" }) &&
+                !changedAccount.Report.Rows.Any(row => row.Stage == "codex --version"), "wrong remote account fails before Codex check");
+            var changedHost = new Engine(paths, new LoginTestRunner(runner, "fixture-host\\worker", "different-host"), host);
+            await changedHost.Execute(testArgs);
+            Assert(!changedHost.Report.Success && changedHost.Report.Rows.Any(row => row is { Stage: "hostname", State: "FAIL" }),
+                "wrong remote computer name fails the login test");
+            var denied = new Engine(paths, new LoginTestRunner(runner, "fixture-host\\worker", Reject: true), host);
+            await denied.Execute(testArgs);
+            Assert(!denied.Report.Success && denied.Report.Rows.Last() is { Stage: "严格主机校验与公钥登录", State: "FAIL" },
+                "failed SSH authentication stops identity and Codex checks");
+            testListener.Stop();
+            var unreachable = new Engine(paths, new LoginTestRunner(runner, "fixture-host\\worker"), host);
+            await unreachable.Execute(testArgs);
+            Assert(!unreachable.Report.Success && unreachable.Report.Rows.Last() is { Stage: "SSH 认证", State: "SKIP" },
+                "unreachable TCP skips SSH authentication");
+        }
+        finally { testListener.Stop(); }
         Console.WriteLine($"ALL PASS: {passed} assertions. Temporary files: {root}");
         Console.WriteLine("No real Windows service/firewall/registry changes or remote target connections.");
+    }
+}
+sealed class LoginTestRunner(ICommandRunner real, string account, string computer = "fixture-host", bool Reject = false) : ICommandRunner
+{
+    public Task<CommandResult> Run(string file, IEnumerable<string> args, int timeoutSeconds = 20, IReadOnlyDictionary<string, string>? env = null)
+    {
+        var command = args.ToArray();
+        if (command.Contains("-G")) return real.Run(file, command, timeoutSeconds, env);
+        string[] required = ["BatchMode=yes", "StrictHostKeyChecking=yes", "PreferredAuthentications=publickey", "PasswordAuthentication=no", "ProxyJump=none"];
+        if (!required.All(command.Contains)) throw new Exception("missing strict, noninteractive SSH options");
+        if (Reject) return Task.FromResult(new CommandResult(255, "", "host key verification failed"));
+        return Task.FromResult(new CommandResult(0, command[^1] switch
+        {
+            "whoami" => account,
+            "hostname" => computer,
+            "codex --version" => "fixture Codex",
+            _ => throw new Exception("unexpected remote command"),
+        }, ""));
     }
 }
 sealed class MismatchRunner(ICommandRunner real) : ICommandRunner

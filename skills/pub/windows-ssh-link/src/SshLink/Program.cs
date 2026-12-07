@@ -6,6 +6,7 @@ public static class Program
 {
     const string Help = """
         ssh-link 2.0 — Windows SSH 单连接工具（C# 核心）
+        双击或不带参数打开中文向导，也可显式运行 ssh-link wizard。
         ssh-link <connect|accept> <action> [options]
 
         connect check                         检查本机客户端/密钥 ACL
@@ -34,8 +35,13 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
-        if (args.Length == 0 || args is ["--help"] or ["help"]) { Console.WriteLine(Help); return 0; }
+        if (args.Length == 0 || args is ["wizard"]) return await new Wizard(Paths.Current).Run();
+        if (args is ["--help"] or ["help"]) { Console.WriteLine(Help); return 0; }
         if (args is ["--version"]) { Console.WriteLine("ssh-link 2.0.0"); return 0; }
+        return await RunCommand(args);
+    }
+    internal static async Task<int> RunCommand(string[] args)
+    {
         Report report = new(); Options? options = null;
         try
         {

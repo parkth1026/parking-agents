@@ -54,8 +54,10 @@ public static class Config
         var t = Json.Read<Target>(path);
         if (t.Format is not ("WindowsSshLinkTarget" or "WindowsSshWizardTarget") || t.Version != 1) throw new InvalidDataException("目标文件格式不支持。");
         Validate(t);
-        if (t.HostKeys.Count is < 1 or > 10) throw new InvalidDataException("主机密钥数量异常。");
-        foreach (var key in t.HostKeys) if (PublicKey.Parse(key.Line).Fingerprint != key.Fingerprint) throw new InvalidDataException("目标文件公钥/指纹不一致。");
+        if (t.HostKeys is not { Count: >= 1 and <= 10 }) throw new InvalidDataException("主机密钥数量异常。");
+        foreach (var key in t.HostKeys)
+            if (key == null || string.IsNullOrEmpty(key.Line) || PublicKey.Parse(key.Line).Fingerprint != key.Fingerprint)
+                throw new InvalidDataException("目标文件公钥/指纹不一致。");
         return t;
     }
     public static string Client(string existing, Target t, string key)

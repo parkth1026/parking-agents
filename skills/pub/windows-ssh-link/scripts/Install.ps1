@@ -3,6 +3,9 @@
 param([string]$Destination,[switch]$Update)
 $ErrorActionPreference='Stop'
 $source=Split-Path -Parent $PSScriptRoot
+# 必须在创建目录或备份已有安装之前验证交付物。
+& node (Join-Path $PSScriptRoot 'check-install.mjs')
+if($LASTEXITCODE -ne 0){throw '安装前检查失败；安装目录与旧版本未改动。'}
 if(-not $Destination){
     $base=Join-Path $env:USERPROFILE '.agents'
     $Destination=Join-Path $base 'skills\windows-ssh-link'
@@ -28,5 +31,7 @@ Get-ChildItem -LiteralPath $source -Recurse -File -Force | ForEach-Object {
     New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
     Copy-Item -LiteralPath $_.FullName -Destination $target
 }
+& node (Join-Path $dest 'scripts\check-install.mjs')
+if($LASTEXITCODE -ne 0){throw '复制后检查失败；不得将本次安装视为成功。若是更新，旧目录已保存在上方备份路径。'}
 Write-Output ('Installed full skill, C# sources and CLI: '+$dest)
 Write-Output 'Use $windows-ssh-link in a new Codex session; bin/ssh-link.exe is immediately available.'

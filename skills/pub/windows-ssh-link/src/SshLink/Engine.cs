@@ -185,12 +185,28 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
         List<string> args = ["-F", paths.Config];
         foreach (string option in new[] { "BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=5", "ConnectionAttempts=1", "PreferredAuthentications=publickey", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "IdentitiesOnly=yes", "UpdateHostKeys=no", "ForwardAgent=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "ControlMaster=no", "ControlPath=none", "ProxyCommand=none", "ProxyJump=none" }) { args.Add("-o"); args.Add(option); }
         args.AddRange(["-i", Key(o), t.Alias]);
-        foreach (string command in o.Has("check-codex") ? new[] { "whoami", "hostname", "codex --version" } : ["whoami", "hostname"])
+        var identity = await runner.Run(ssh, args.Concat(["whoami"]), 25);
+        Report.Add("严格主机校验与公钥登录", identity.ExitCode == 0 ? "PASS" : "FAIL",
+            identity.ExitCode == 0 ? "已通过严格主机校验，并使用公钥完成非交互登录。" : identity.Stderr,
+            identity.ExitCode == 0 ? null : "先查主机指纹，再查账号、公钥路径/ACL、密钥助手与服务日志。");
+        if (identity.ExitCode != 0) return;
+
+        string remoteUser = identity.Stdout.Split('\\').Last();
+        string expectedUser = t.User.Split('\\').Last();
+        bool userMatches = remoteUser.Equals(expectedUser, StringComparison.OrdinalIgnoreCase);
+        Report.Add("whoami", userMatches ? "PASS" : "FAIL", identity.Stdout,
+            userMatches ? null : $"登录账号与预期的 {t.User} 不一致。");
+
+        var machine = await runner.Run(ssh, args.Concat(["hostname"]), 25);
+        bool machineMatches = machine.ExitCode == 0 && (string.IsNullOrEmpty(t.Computer) ||
+            machine.Stdout.Equals(t.Computer, StringComparison.OrdinalIgnoreCase));
+        Report.Add("hostname", machineMatches ? "PASS" : "FAIL", machine.ExitCode == 0 ? machine.Stdout : machine.Stderr,
+            machineMatches ? null : "确认目标电脑名与导出连接文件一致。");
+        if (o.Has("check-codex") && userMatches && machineMatches)
         {
-            var result = await runner.Run(ssh, args.Concat([command]), 25);
-            Report.Add(command, result.ExitCode == 0 ? "PASS" : "FAIL", result.ExitCode == 0 ? result.Stdout : result.Stderr,
-                result.ExitCode == 0 ? null : command.StartsWith("codex", StringComparison.Ordinal) ? "SSH 已通过；检查远端登录用户安装与非交互 PATH。" : "先查主机指纹；再查账号、公钥路径/ACL、agent 与服务日志。不要关闭主机校验。");
-            if (result.ExitCode != 0) break;
+            var result = await runner.Run(ssh, args.Concat(["codex --version"]), 25);
+            Report.Add("codex --version", result.ExitCode == 0 ? "PASS" : "FAIL", result.ExitCode == 0 ? result.Stdout : result.Stderr,
+                result.ExitCode == 0 ? null : "SSH 已通过，检查远端登录用户安装和非交互 PATH。");
         }
     }
     async Task<Dictionary<string, string>> Effective(ServiceInfo s, LocalAccount? account = null, string? peer = null)

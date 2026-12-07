@@ -5,6 +5,7 @@
 | 模块 | 职责 |
 |---|---|
 | Contracts / Program | 严格的角色、子命令、长参数解析；稳定 JSON SchemaVersion=2；退出码、报告 |
+| Wizard | 无参数进入中文菜单，复用原角色命令；原生文件选择窗口 |
 | Engine | 单目标检查/计划/执行、有效 SSH 配置、信任、公钥部署、回退 |
 | KeysAndConfig | 公钥格式和 SHA256、保留原限制的合并、按别名独立的客户端配置 |
 | Infrastructure | ArgumentList 子进程调用、超时终止树、TCP、ACL、原子文本写入 |
@@ -22,4 +23,4 @@
 
 运行时更新：自包含 EXE 内含 .NET 运行时，更新运行时需用受支持且更新后的 SDK/运行时包重新构建并替换 EXE。仅在开发电脑安装 SDK，使用方只复制 bin/ssh-link.exe 即可运行 CLI；要让代理执行完整流程则复制整个 Skill。
 
-部署整个 Skill：`scripts/Install.ps1`，已有版本加 `-Update` 会先将旧目录完整保存为日期备份，不删除。打包 `scripts/Package.ps1`；归档包含源码/测试/构建脚本/EXE/文档及许可证，排除 obj、开发输出和历史 ZIP。
+部署整个 Skill：`scripts/Install.ps1`，已有版本加 `-Update` 会先将旧目录完整保存为日期备份。独立安装、仓库安装和打包共用启动检查。打包 `scripts/Package.ps1`；归档包含源码、测试、构建脚本、EXE、文档和许可证，并附 EXE 的 SHA256 校验值。`bin/ssh-link.exe` 是 Git 跟踪的交付物；更新 C# 源码时同时重建和提交。运行 `node run-tests.mjs` 验证安装故障、向导入口和取消行为。

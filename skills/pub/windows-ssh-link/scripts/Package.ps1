@@ -2,7 +2,8 @@
 param([string]$OutFile)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-if(-not (Test-Path (Join-Path $root 'bin\ssh-link.exe'))){throw 'Run scripts/Build.ps1 first.'}
+& node (Join-Path $PSScriptRoot 'check-install.mjs')
+if($LASTEXITCODE -ne 0){throw '打包前检查失败；先构建并验证 EXE。'}
 if(-not $OutFile){$OutFile=Join-Path $root 'dist\windows-ssh-link.zip'}
 $archive=[IO.Path]::GetFullPath($OutFile)
 New-Item -ItemType Directory -Force (Split-Path -Parent $archive) | Out-Null

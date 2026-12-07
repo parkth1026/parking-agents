@@ -6,6 +6,8 @@
 
 ## A：准备客户端
 
+手动使用可直接打开 EXE，按中文向导选择角色；以下参数命令供代理自动执行和排障。使用 RDM 时，在 B 的远程桌面里执行 `accept`，回 A 的本地终端执行 `connect`。
+
 ```powershell
 .\ssh-link.exe connect check
 ```

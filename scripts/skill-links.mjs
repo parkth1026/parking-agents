@@ -72,6 +72,7 @@ import {
   statSync,
   symlinkSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -247,6 +248,19 @@ export function installSkills({
       } else {
         byName.set(skill.name, skill);
       }
+    }
+  }
+
+  const sshLink = byName.get("windows-ssh-link");
+  if (sshLink && process.platform === "win32") {
+    const check = spawnSync(process.execPath, [join(sshLink.dir, "scripts", "check-install.mjs")], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 70000,
+    });
+    if (check.status !== 0) {
+      const detail = check.error?.message || check.stderr?.trim() || "未取得检查结果";
+      return selectionFailure("windows-ssh-link 安装前检查失败，安装目录未改动。\n" + detail);
     }
   }
 
