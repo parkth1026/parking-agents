@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { EVAL_GATE_FILES } from "../../scripts/run-evals.mjs";
+import { EVAL_GATE_FILES, MANUAL_EVAL_GATE_FILES } from "../../scripts/run-evals.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "run-evals-test-"));
 const script = resolve("scripts/run-evals.mjs");
@@ -23,11 +23,16 @@ const check = (condition, message) => {
   console.error(`  ✗ ${message}`);
 };
 
-function makeSkill(segments, { files = EVAL_GATE_FILES, exitCode = 0 } = {}) {
+function makeSkill(segments, { files = EVAL_GATE_FILES, exitCode = 0, manual = false, halfManual = false } = {}) {
   const dir = join(root, ...segments);
   const name = segments.at(-1);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: fixture\n---\n`);
+  const frontSwitch = manual || halfManual ? "disable-model-invocation: true\n" : "";
+  writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: fixture\n${frontSwitch}---\n`);
+  if (manual) {
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(join(dir, "agents", "openai.yaml"), `policy:\n  allow_implicit_invocation: false\n`);
+  }
   for (const file of files) {
     if (file === "run-tests.mjs") {
       writeFileSync(join(dir, file), `console.log("${name} self-test"); process.exit(${exitCode});\n`);
@@ -44,6 +49,8 @@ try {
   makeSkill(["skills", "deprecated", "tree-fail"], { exitCode: 7 });
   makeSkill(["skills", "in-progress", "partial"], { files: ["run-tests.mjs", "history.json"] });
   makeSkill(["skills", "ue", "no-evals"], { files: [] });
+  makeSkill(["skills", "pub", "manual-ok"], { files: MANUAL_EVAL_GATE_FILES, manual: true });
+  makeSkill(["skills", "pub", "manual-half"], { files: MANUAL_EVAL_GATE_FILES, halfManual: true });
 
   const listed = execFileSync(process.execPath, [script, "--root", root, "--list"], { encoding: "utf8" });
   check(listed.includes("评测产物齐全度"), "--list 缺齐全度列");
@@ -68,6 +75,28 @@ try {
 
   const missing = spawnSync(process.execPath, [script, "--root", root, "--skill", "ghost"], { encoding: "utf8" });
   check(missing.status === 1 && missing.stderr.includes("技能不存在"), "未知技能未按名字报错");
+
+  // 手动专用双开关豁免：3/3 即达标且退出码 0；单开关不豁免
+  const manualOk = spawnSync(process.execPath, [script, "--root", root, "--skill", "manual-ok"], { encoding: "utf8" });
+  check(
+    manualOk.status === 0 && manualOk.stdout.includes("3/3 (手动专用)") && manualOk.stdout.includes("✅ 达标"),
+    "手动专用双开关技能 3/3 未判达标"
+  );
+  const manualHalf = spawnSync(process.execPath, [script, "--root", root, "--skill", "manual-half"], { encoding: "utf8" });
+  check(
+    manualHalf.status === 1 && manualHalf.stdout.includes("3/5") && manualHalf.stdout.includes("⚠️ 五件套不齐"),
+    "单开关技能被错误豁免"
+  );
+
+  // npm 11 --skill 被吞为 npm_config_skill=true + 位置参数时仍可正常解析
+  const npmSkillCompat = spawnSync(process.execPath, [script, "--root", root, "tree-complete"], {
+    encoding: "utf8",
+    env: { ...process.env, npm_config_skill: "true" },
+  });
+  check(
+    npmSkillCompat.status === 0 && npmSkillCompat.stdout.includes("tree-complete") && npmSkillCompat.stdout.includes("✅ 达标"),
+    "npm_config_skill=true 兼容路径未正确解析技能名"
+  );
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

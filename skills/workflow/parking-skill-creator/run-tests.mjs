@@ -720,6 +720,36 @@ try {
   rmSync(root63, { recursive: true, force: true });
 }
 
+// ---- 导入硬伤前置拦截（嵌套 .git 判 FAIL + 本地相对断链出警告） ----
+console.log("导入预检·嵌套 .git 与相对断链：");
+{
+  const { pathToFileURL } = await import("node:url");
+  const { validateSkill } = await import(pathToFileURL(join(SCRIPTS, "quick-validate.mjs")).href);
+  const rootImp = mkdtempSync(join(tmpdir(), "psc-import-check-"));
+  try {
+    const gitSkill = join(rootImp, "nested-git");
+    mkdirSync(join(gitSkill, ".git"), { recursive: true });
+    writeFileSync(join(gitSkill, "SKILL.md"), "---\nname: nested-git\ndescription: nested git fixture\n---\n");
+    const rGit = validateSkill(gitSkill);
+    check("嵌套 .git 目录直接判 FAIL", !rGit.valid && rGit.errors.some((e) => e.includes("嵌套 .git")));
+
+    const linkSkill = join(rootImp, "broken-link");
+    mkdirSync(join(linkSkill, "references"), { recursive: true });
+    writeFileSync(join(linkSkill, "references", "ok.md"), "# ok\n[missing](../CHANGELOG.md)\n");
+    writeFileSync(
+      join(linkSkill, "SKILL.md"),
+      "---\nname: broken-link\ndescription: link fixture\n---\n" +
+        "[ok](references/ok.md)\n[ext](https://example.com/x)\n`[code](not-a-link.md)`\n"
+    );
+    const rLink = validateSkill(linkSkill);
+    check("有效链接/外链/行内代码不误报，references 断链报警告", rLink.valid
+      && rLink.warnings.length === 1
+      && rLink.warnings[0].includes("references/ok.md -> ../CHANGELOG.md"));
+  } finally {
+    rmSync(rootImp, { recursive: true, force: true });
+  }
+}
+
 // ---- 全仓复扫防腐化（issue #63：单技能 fixture 看不见门禁腐化） ----
 // 门禁规则腐化只有在真实语料上才暴露——本条正是这么发现的（曾拒掉 58 个技能里的 24 个）。
 // 本仓之外的宿主没有这个目录结构，此时跳过而不是失败，保持技能可移植。

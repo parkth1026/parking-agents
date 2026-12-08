@@ -2,8 +2,8 @@
 // quick-validate.mjs — 技能快速校验（官方 quick_validate.py 规则集逐字移植，去 PyYAML）
 // 用法: node quick-validate.mjs <技能目录>
 // 退出码: 0 合法 / 1 校验失败 / 2 用法错 / 3 无法判定（frontmatter 含解析器支持子集外的构造）
-import { readFileSync, existsSync, statSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, existsSync, statSync, realpathSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseSkillMdFile } from "./lib/frontmatter.mjs";
 import { machineTreeOffenders } from "./lib/path-gate.mjs";
 
@@ -112,6 +112,46 @@ function detectTriggerMode(skillDir, name, desc, values) {
   return { mode, form, declared, warn };
 }
 
+function findBrokenRelativeLinks(skillDir) {
+  const mdFiles = [join(skillDir, "SKILL.md")];
+  const refsDir = join(skillDir, "references");
+  if (existsSync(refsDir) && statSync(refsDir).isDirectory()) {
+    for (const entry of readdirSync(refsDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".md")) {
+        mdFiles.push(join(refsDir, entry.name));
+      }
+    }
+  }
+  const broken = [];
+  for (const file of mdFiles) {
+    if (!existsSync(file) || !statSync(file).isFile()) continue;
+    const raw = readFileSync(file, "utf8");
+    // 剔除围栏代码块与行内代码，避免把示例/命令里的 [a](b) 当成真实链接。
+    const stripped = raw
+      .replace(/```[\s\S]*?```/g, "")
+      .replace(/`[^`\r\n]+`/g, "");
+    const re = /!?\[[^\]]*\]\(([^)\r\n]+)\)/g;
+    let m;
+    while ((m = re.exec(stripped)) !== null) {
+      let target = m[1].trim();
+      // 去掉可选标题，如 (foo.md "title")
+      const spaceIdx = target.search(/\s/);
+      if (spaceIdx !== -1) target = target.slice(0, spaceIdx);
+      if (!target || target.startsWith("#")) continue;
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) continue;
+      if (/[<>{}$*]/.test(target)) continue;
+      const cleanPath = target.split("#")[0].split("?")[0];
+      if (!cleanPath) continue;
+      const resolved = resolve(dirname(file), decodeURIComponent(cleanPath));
+      if (!existsSync(resolved)) {
+        const relFile = relative(skillDir, file).replace(/\\/g, "/");
+        broken.push(`断链引用: ${relFile} -> ${target}（目标文件不存在）`);
+      }
+    }
+  }
+  return broken;
+}
+
 function usage() {
   console.log("用法: node quick-validate.mjs <技能目录>");
   console.log("示例: node quick-validate.mjs ../my-skill");
@@ -212,10 +252,20 @@ export function validateSkill(skillDir) {
     }
   }
 
+  // 嵌套 .git 门禁：防止外部技能整目录直拷时带入独立 git 仓库。
+  if (existsSync(join(skillDir, ".git"))) {
+    errors.push("技能目录内存在嵌套 .git（请移除 .git 后再入库，避免产生嵌套 git 仓库）");
+  }
+
   // 机器盘树出厂门禁（2026-09-11 绝对路径审计对策）：分发件 .md/.mjs 不得携带本机真实
   // 工程树绝对路径；占位符与降级句写法豁免，design/evidence*/report 溯源载体不扫。
   for (const hit of machineTreeOffenders(skillDir)) {
     errors.push(`分发件含本机工程树绝对路径: ${hit}（占位/示例/降级句写法见 scripts/lib/path-gate.mjs 豁免口径）`);
+  }
+
+  // 相对链接断链检测（警告不挡退出码）：前置暴露外部技能裁剪外围文档后遗留的死链。
+  for (const broken of findBrokenRelativeLinks(skillDir)) {
+    warnings.push(broken);
   }
 
   // 触发模式检测：信息性输出，不挡退出码（检测失败保持沉默，不让它变成新的假红）。
