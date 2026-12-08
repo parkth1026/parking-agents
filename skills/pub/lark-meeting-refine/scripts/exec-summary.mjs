@@ -3,11 +3,14 @@
 // 两个模式：
 //   --scaffold  机械抽取修正稿的「待办 / 未决分歧标题 / 统计 / 修正说明」生成骨架，
 //               已定事项与关键数字留 TODO 由 Agent 补（语义提炼）
-//   --verify    质量门：①必备节齐全 ②每个全精度时间戳必须同时存在于修正稿与逐字稿
+//   --verify    质量门：①必备节齐全 ②修正稿全部全精度时间戳均存在于逐字稿，且摘要全部时间戳双源命中
 //               ③待决策条数 === 修正稿未决分歧条数；待办条数 === 修正稿待办 checkbox 条数（不许丢项）
-// 用法: node exec-summary.mjs --slug <YYYY-MM-DD-slug> (--scaffold|--verify) [--evidence-root agent/evidence] [--repo-root <目录>]
+//               ④若存在环境层域文件（--env / $SKILL_ENV / ~/.config/parking-agents/lark-meeting-refine.json），
+//                 校验修正稿正文（对照表前）与摘要无未加注的确定域词表错字（--no-glossary 跳过）
+// 用法: node exec-summary.mjs --slug <YYYY-MM-DD-slug> (--scaffold|--verify) [--evidence-root agent/evidence] [--repo-root <目录>] [--env <域文件>] [--no-glossary]
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +32,7 @@ if (!SLUG || !MODE) {
 const here = path.dirname(fileURLToPath(import.meta.url));
 // 仓库根 = cwd（契约），或 --repo-root。技能可能经 junction 链接到别处，不按脚本位置向上推。
 const repoRoot = args['repo-root'] ? path.resolve(args['repo-root']) : process.cwd();
-const dir = path.join(repoRoot, EVIDENCE);
+const dir = path.resolve(repoRoot, EVIDENCE);
 const cmPath = path.join(dir, `${SLUG}-corrected-minutes.md`);
 const trPath = path.join(dir, `${SLUG}-meeting-transcript.md`);
 const esPath = path.join(dir, `${SLUG}-executive-summary.md`);
@@ -129,6 +132,8 @@ if (/TODO\(Agent\)/.test(es)) fail('仍有 TODO 占位未补');
 
 const cmTs = new Set(tsOf(cm));
 const trTsCheck = (x) => tr.includes(x);
+const cmMissTR = [...cmTs].filter((t) => !trTsCheck(t));
+if (cmMissTR.length) fail(`修正稿时间戳不在逐字稿中: ${cmMissTR.join(',')}（每个 HH:MM:SS 必须在逐字稿真实存在）`);
 const missCM = [], missTR = [];
 for (const t of new Set(tsOf(es))) {
   if (!cmTs.has(t)) missCM.push(t);
@@ -136,5 +141,44 @@ for (const t of new Set(tsOf(es))) {
 }
 if (missCM.length) fail(`时间戳不在修正稿中: ${missCM.join(',')}（摘要只允许收录修正稿已核实的时间戳）`);
 if (missTR.length) fail(`时间戳不在逐字稿中: ${missTR.join(',')}`);
-console.log(`ok: ${path.relative(repoRoot, esPath)}（已定 ${esDecided.length} / 待决策 ${esPending.length} / 待办 ${esTodos.length}，时间戳 ${new Set(tsOf(es)).size} 个双源命中）`);
+
+// 域词表残留门：排除对照表节与括号内「原转写…」引述，拦截已知确定错字（非「视语境」）
+function loadGlossary() {
+  if (args['no-glossary']) return [];
+  const candidates = [];
+  if (args.env && args.env !== true) candidates.push(path.resolve(args.env));
+  else if (process.env.SKILL_ENV) {
+    try {
+      candidates.push(fs.statSync(process.env.SKILL_ENV).isDirectory() ? path.join(process.env.SKILL_ENV, 'lark-meeting-refine.json') : process.env.SKILL_ENV);
+    } catch { /* ignore */ }
+  }
+  candidates.push(path.join(os.homedir(), '.config', 'parking-agents', 'lark-meeting-refine.json'));
+  const file = candidates.find((p) => fs.existsSync(p));
+  if (!file) return [];
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(j.glossary) ? j.glossary.filter((g) => g && g.wrong) : [];
+  } catch { return []; }
+}
+const stripQuotedWrong = (s) => s
+  .replace(/（[^（）]*(?:原转写|误转|错字|烙有)[^（）]*）/g, '')
+  .replace(/〔[^〔〕]*(?:原转写|误转|错字|烙有)[^〔〕]*〕/g, '')
+  .replace(/(?:原转写|误转|错字|烙有)[：:\s]*「[^「」]+」/g, '');
+const cmMain = stripQuotedWrong(cm.replace(/^#\s*修正对照表[\s\S]*$/m, '').replace(/^>.*$/gm, ''));
+const esMain = stripQuotedWrong(es.replace(/^>.*$/gm, ''));
+const glossary = loadGlossary();
+const gErrors = [], gWarns = [];
+for (const g of glossary) {
+  const inCm = cmMain.includes(g.wrong);
+  const inEs = esMain.includes(g.wrong);
+  if (!inCm && !inEs) continue;
+  const where = [inCm ? '修正稿正文' : null, inEs ? '摘要' : null].filter(Boolean).join('/');
+  const msg = `「${g.wrong}」→「${g.right || '?'}」（${where}）`;
+  if (/视语境/.test(g.note || '')) gWarns.push(msg);
+  else gErrors.push(msg);
+}
+for (const w of gWarns) console.warn(`WARN(视语境词表命中，请复核): ${w}`);
+if (gErrors.length) fail(`正文/摘要残留已知域词表错字（须用正字，原转写请放括号或对照表）: ${gErrors.join('；')}`);
+
+console.log(`ok: ${path.relative(repoRoot, esPath)}（已定 ${esDecided.length} / 待决策 ${esPending.length} / 待办 ${esTodos.length}，修正稿时间戳 ${cmTs.size} 全命中，摘要时间戳 ${new Set(tsOf(es)).size} 双源命中${glossary.length ? `，域词表 ${glossary.length} 条 0 误留` : ''}）`);
 process.exit(0);

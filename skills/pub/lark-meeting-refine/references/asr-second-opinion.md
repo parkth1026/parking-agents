@@ -16,16 +16,25 @@
 
 ```bash
 PY="C:/…/python.exe"; MODELS="G:/…/faster-whisper"; X=extras/asr-python
+# 推荐：一键双路并排对照（读域文件 asr 节的 GPU/cudaDllDirs/funasr 配置，幂等复用缓存）
+$PY -I -X utf8 $X/multi_compare.py --dir <bundle_dir> --out <compare.md>
+# 仅合并已有第二意见 JSON：
+$PY -I -X utf8 $X/multi_compare.py --dir <bundle_dir> --out <compare.md> --inputs "large-v3=a.json,paraformer=b.json"
+
+# 单引擎分步命令：
 # 解码（任意音频 → 16 kHz 单声道 PCM WAV）
 $PY -I -X utf8 $X/decode_audio.py <audio.m4a> <audio16k.wav>
 # 全片（后台跑）
 $PY -I -X utf8 $X/asr_run.py <audio16k.wav> $MODELS/turbo <second.json> --device cpu --compute int8
+# 可选 FunASR Paraformer-VAD（须在含 funasr 的 venv 中运行）
+$FUNASR_PY -X utf8 $X/paraformer_vad_run.py <audio16k.wav> <ms_cache> <second-paraformer.json>
 # 定向复核（清单由 asr-fix.mjs clips 生成）
 $PY -I -X utf8 $X/recheck.py <audio16k.wav> $MODELS <clips.json> <recheck.md> --models large-v3 --names "会议录音，参会人：…"
 ```
 
 - 脚本在 `-I`（隔离模式）下运行，自己补回 user site 以加载依赖。读下载件的脚本一律 `-I`。
-- 全片用 turbo，复核用 large-v3：turbo 快 3 倍，全片质量与 large-v3 持平（见第 4 节）。
+- 双路互补（2026-12-08 实测，23 分钟录音）：GPU `large-v3`（141 s）擅长英文术语与专名（如 `scaling law`），CPU `Paraformer-VAD`（55 s）擅长中文短词纠错（唯一抓出「我们可以」被误转「我不可以」的语义反转与「具身」）；按段落并排对照比单路 `align.md` 噪音更低且不易漏错。
+- 域文件 `asr` 节可配置结构化字段 `model`、`device`、`compute`、`cudaDllDirs`、`funasr: { python, modelsDir }`，由 `multi_compare.py` 自动读取并注入 `ASR_DLL_PATH`。
 - GPU：ctranslate2 需 CUDA 12 运行库 + cuDNN 9。缺 `cublas64_12.dll` 时用环境变量 `ASR_DLL_PATH`（os.pathsep 分隔的目录）补 DLL 目录，否则退到 CPU。
 - 联网下载模型前先确认出站可达；单连接被限速时脚本自动多连接。
 

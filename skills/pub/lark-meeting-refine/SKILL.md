@@ -42,15 +42,15 @@ node .agents/skills/lark-meeting-refine/scripts/run.mjs --minutes <token> --tran
    - **删除**：逐字稿零命中（含整节臆造）→ 从正文删除，对照表注明「全文检索无命中」。
 2. **四项编辑裁定（用户裁定口径，不可擅改）**：① 无依据即删；② 推论（非会上原话、由上下文推得）保留但显式标注「推论」；③ 修正稿全量补时间戳；④ 删除/修正决策全部进文末对照表。
 3. **修正稿结构**（五节，`# 总结` 为标题锚定）：修正说明（blockquote 置顶：基准、核对范围、三分类统计）→ `# 总结`（保留原纪要骨架与节序；补「未决分歧」类内容见下）→ `# 未决分歧`（原稿把挂起/争议写成已定的一律移此，防搁置被误读为共识）→ `# 待办` → `# 修正对照表`（编号表格：# / 位置 / 原稿内容 / 问题 / 修正 / 逐字稿依据；每行至少一条全精度时间戳，零命中删除行写「全文检索无命中」）。frontmatter 含 `correction_stats`（原稿 N 条 → 保留 x / 修正 y / 删除 z）。
-4. **质量门槛**（写完后自检）：修正稿出现的每个 HH:MM:SS 必须在逐字稿镜像中真实存在；对照表数据行数 ≤ 全稿不重复全精度时间戳数。
+4. **质量门槛**（写完后由 `exec-summary.mjs --verify` 机械把关）：修正稿与摘要出现的每个 HH:MM:SS 必须在逐字稿镜像中真实存在；修正稿正文（对照表前）与摘要不得残留环境层域词表的已知错字；对照表数据行数 ≤ 全稿不重复全精度时间戳数。
 5. 结构与措辞参照 golden 样例（上文路径）；尾段与议题无关的闲聊不臆造为规则/结论，替换为一句说明 + 对照表记录。
-6. **转写错字**：逐字稿里的人名、外文术语有疑似错字时，在修正稿对照表记录（位置、原转写、疑似正确写法、依据），不擅改镜像正文；用户要求原地修时转模式 B。
+6. **域词表 / 知识库正字与转写错字**：动笔写修正稿前，先读环境层域文件（`~/.config/parking-agents/lark-meeting-refine.json`）与项目知识库名册 / 近期群聊；逐字稿里的人名、术语有已证实错字时，修正稿正文与摘要一律用**正字**（括号注原转写），并记入文末对照表（镜像正文逐字不动）。遇人名冲突、语义矛盾或 ≥5 处疑似转写错字，须主动询问用户是否拉原音跑第二意见（模式 B）。
 
 ### 第 3 步：一页纸摘要（决策导向浓缩层，2026-09-19 用户裁定新增）
 
 ```bash
 node .agents/skills/lark-meeting-refine/scripts/exec-summary.mjs --slug <slug> --scaffold   # 机械抽取待办/未决分歧/统计
-node .agents/skills/lark-meeting-refine/scripts/exec-summary.mjs --slug <slug> --verify     # 质量门
+node .agents/skills/lark-meeting-refine/scripts/exec-summary.mjs --slug <slug> --verify     # 质量门（含修正稿时间戳与域词表残留校验）
 ```
 
 scaffold 生成 `agent/evidence/<slug>-executive-summary.md` 骨架（待决策标题+时间戳、待办、统计已机械抽取）；Agent 补两个语义节后跑 verify：
@@ -59,25 +59,26 @@ scaffold 生成 `agent/evidence/<slug>-executive-summary.md` 骨架（待决策�
 - **关键数字**：3–6 条量化口径，每条带时间戳。
 - 待决策每项补一句话现状（条数必须与修正稿未决分歧一一对应，不许丢项/加项）。
 
-verify 门（全过才算完成）：①必备节齐全（已定事项/待决策/# 待办）；②全精度时间戳必须**同时存在于修正稿与逐字稿**（摘要只允许收录修正稿已核实的断言，不得引入新事实）；③待决策条数 === 修正稿未决分歧数、待办条数 === 修正稿待办 checkbox 数；④无 TODO 占位残留。
+verify 门（全过才算完成）：①必备节齐全（已定事项/待决策/# 待办）；②**修正稿全部全精度时间戳**均存在于逐字稿，且摘要时间戳**同时存在于修正稿与逐字稿**；③待决策条数 === 修正稿未决分歧数、待办条数 === 修正稿待办 checkbox 数；④无 TODO 占位残留；⑤若存在域文件，修正稿正文与摘要无未加注的确定域词表错字。
 
 ### 第 4 步：报告
 
-交付时报告：镜像路径与 revision、媒体清单（含降级）、三分类统计、修正稿与一页纸摘要路径；抽 5 条修正决策（删除/修正/保留三类各 ≥1）回逐字稿逐条展示依据。
+交付时报告：镜像路径与 revision、媒体清单（含降级）、三分类统计、修正稿与一页纸摘要路径；抽 5 条修正决策（删除/修正/保留三类各 ≥1）回逐字稿逐条展示依据。未核原音频时须在报告首部显式注明「本稿仅对照飞书逐字稿，未核原音频」。
 
 ## 模式 B：转写纠错
 
-一条命令的脚本 `scripts/asr-fix.mjs`（node + lark-cli，除 `apply --yes` 外全部只读）：
+一条命令的脚本 `scripts/asr-fix.mjs`（node + lark-cli，除 `apply --yes` / `speakers --bind --yes` 外全部只读）：
 
 ```bash
 # cwd 任意；--out 目录是修前留底，也是回读校验的基准
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs fetch  --minutes <妙记URL> --out <目录> --audio
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs scan   --dir <目录>            # 词表命中（7 处分别计数）/ 外文 token / 说话人标签 / 媒体
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs align  --dir <目录> --second <second.json>   # 可选：内容差异候选
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs clips  --dir <目录> --at "HH:MM:SS@术语;…"      # 可选：定向复核清单
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs plan   --dir <目录> --spec replacements.json
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs apply  --dir <目录> [--yes]    # 默认只打印
-node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs verify --dir <目录>
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs fetch    --minutes <妙记URL> --out <目录> --audio
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs speakers --dir <目录> [--bind "Speaker 1=ou_xxx;…" [--yes]]  # 查/绑妙记说话人（免疫 MSYS）
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs scan     --dir <目录>            # 词表命中（7 处分别计数）/ 外文 token / 说话人标签 / 媒体
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs align    --dir <目录> --second <second.json>   # 可选：内容差异候选（双路并排见 multi_compare.py）
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs clips    --dir <目录> --at "HH:MM:SS@术语;…"      # 可选：定向复核清单
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs plan     --dir <目录> --spec replacements.json  # 含双端不对称 ASYM 告警
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs apply    --dir <目录> [--yes]    # 默认只打印
+node .agents/skills/lark-meeting-refine/scripts/asr-fix.mjs verify   --dir <目录>
 ```
 
 Agent 负责语义部分，脚本只做机械部分：

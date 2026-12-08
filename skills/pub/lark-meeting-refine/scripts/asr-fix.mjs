@@ -12,6 +12,8 @@
 //   node asr-fix.mjs payload --dir <dir> [--spec <replacements.json>]          只读：预览妙记总结/待办/章节的写回载荷（产物包快照）
 //   node asr-fix.mjs apply  --dir <dir> [--spec <replacements.json>] [--yes]    写：默认只打印，--yes 才写飞书
 //   node asr-fix.mjs verify --dir <dir> [--spec <replacements.json>]            只读：回读各处产物并校验
+//   node asr-fix.mjs speakers (--dir <dir> | --minutes <URL|token>)             只读：列出妙记说话人（免疫 MSYS 路径转换）
+//                            [--bind "Speaker 1=ou_xxx;Speaker 2=ou_yyy" [--yes]]  写：绑定说话人，默认干跑，--yes 才写飞书
 //
 // 替换清单 replacements.json：[{"id","old","new","grade":"A|B|C","why"}]，时间戳等说明字段原样带入对照表。
 // 域文件（词表/名册，可选）：--env > $SKILL_ENV（目录→<目录>/lark-meeting-refine.json；文件→该文件）
@@ -32,8 +34,8 @@ for (let i = 2; i < process.argv.length; i++) {
 }
 const CMD = process.argv[2];
 const AS = typeof args.as === 'string' ? args.as : 'user';
-const HELP = '用法见文件头：fetch | scan | align | clips | plan | payload | apply | verify';
-if (!['fetch', 'scan', 'align', 'clips', 'plan', 'payload', 'apply', 'verify'].includes(CMD)) { console.error(HELP); process.exit(2); }
+const HELP = '用法见文件头：fetch | scan | align | clips | plan | payload | apply | verify | speakers';
+if (!['fetch', 'scan', 'align', 'clips', 'plan', 'payload', 'apply', 'verify', 'speakers'].includes(CMD)) { console.error(HELP); process.exit(2); }
 const die = (msg, code = 2) => { console.error(msg); process.exit(code); };
 const need = (v, msg) => { if (!v || v === true) die(msg); return v; };
 
@@ -452,7 +454,8 @@ const tableOf = (items) => items.map((it) => `${it.id}\t${it.status}\t${it.targe
 function cmdPlan() {
   const dir = path.resolve(need(args.dir, '需要 --dir <产物包目录>'));
   const { path: specPath, spec } = loadSpec();
-  const { items, chain, overlap } = planBundle(loadBundle(dir), spec);
+  const bundle = loadBundle(dir);
+  const { items, chain, overlap } = planBundle(bundle, spec);
   const n = (key) => items.filter((it) => it.targets.some((t) => t.key === key && t.raw > 0)).length;
   const plan = {
     generated_at: new Date().toISOString(), spec: path.relative(dir, specPath).replace(/\\/g, '/'), specItems: spec,
@@ -467,6 +470,21 @@ function cmdPlan() {
   console.log(tableOf(items));
   console.log(`\n出现处计数：${Object.entries(plan.counts).map(([k, v]) => `${k}=${v}`).join(' ')}`);
   console.log(`条目 ${items.length}：OK ${items.filter((i) => i.status === 'OK').length} / STALE ${plan.stale.length}${plan.stale.length ? `（${plan.stale.join(',')}）` : ''} / SPLIT ${plan.split.length}${plan.split.length ? `（${plan.split.join(',')}，需 block 级编辑）` : ''} / 仅只读产物 ${plan.readonly.length}${plan.readonly.length ? `（${plan.readonly.join(',')}）` : ''}`);
+  // 双端不对称（ASYM）告警：未限定 targets 的条目若仅命中妙记逐字稿或仅命中文字记录 docx，提示排查中英/中数空格差异（不动 plan.json 结构）
+  const plainTr = stripTags(bundle.transcriptXml);
+  const asym = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    if (Array.isArray(spec[idx].targets) && spec[idx].targets.length) continue;
+    const it = items[idx];
+    const mHit = it.targets.some((t) => t.key === 'miaoji-transcript' && t.plain > 0);
+    const dHit = it.targets.some((t) => t.key === 'transcript-doc' && t.plain > 0);
+    if (mHit === dHit) continue;
+    const alt = noSpaceVariant(it.old);
+    const altHit = !dHit ? countAll(plainTr, alt) : countAll(bundle.miaojiText, alt);
+    const tip = alt !== it.old && altHit > 0 ? `（去空格变体「${alt}」在缺失端命中 ×${altHit}，建议缩短 old 或配 miaoji 字段）` : '（请核查两端文本差异）';
+    asym.push(`${it.id}「${it.old}」仅命中 ${mHit ? 'miaoji-transcript' : 'transcript-doc'}${tip}`);
+  }
+  if (asym.length) console.log(`⚠️ 双端不对称（ASYM，${asym.length} 条）：\n  ${asym.join('\n  ')}`);
   if (chain.length || overlap.length) console.log(`顺序约束：\n  ${[...chain, ...overlap].join('\n  ')}`);
   console.log(`\n计划: ${path.join(dir, 'plan.json')}；对照表骨架: ${path.join(dir, '对照表.md')}`);
   console.log('下一步：Agent 定稿清单（证据分级、时间戳、待确认项）→ apply --yes → verify。');
@@ -605,6 +623,49 @@ function cmdVerify() {
   process.exit(blocking.length || !summaryMatch ? 1 : 0);
 }
 
+// ---------- speakers：查询与绑定妙记说话人（免疫 Git Bash MSYS 路径转换） ----------
+function cmdSpeakers() {
+  let token = args.minutes && args.minutes !== true ? minuteToken(args.minutes) : null;
+  let dir = null;
+  if (!token) {
+    dir = path.resolve(need(args.dir, '需要 --dir <产物包目录> 或 --minutes <妙记URL|token>'));
+    token = loadBundle(dir).manifest.minute_token;
+  }
+  if (!token) die('解析不出 minute_token');
+  const fetchList = () => {
+    const r = lark(['api', 'GET', `/open-apis/minutes/v1/minutes/${token}/transcript/speakerlist`]);
+    if (!r.ok) die(`查询 speakerlist 失败：${JSON.stringify(r).slice(0, 300)}`, 1);
+    return r.data?.speakers || [];
+  };
+  const speakers = fetchList();
+  console.log(`妙记 ${token} 说话人（${speakers.length}）：`);
+  for (const s of speakers) console.log(`  - ${s.name}\t${s.speaker_id}`);
+  if (!args.bind || args.bind === true) return;
+
+  const pairs = String(args.bind).split(';').map((s) => s.trim()).filter(Boolean).map((entry) => {
+    const eq = entry.indexOf('=');
+    if (eq < 1) die(`--bind 格式须为 "展示名=ou_xxx;..."：${entry}`);
+    const name = entry.slice(0, eq).trim();
+    const uid = entry.slice(eq + 1).trim();
+    if (!/^ou_[A-Za-z0-9]+$/.test(uid)) die(`目标用户必须是 ou_ 开头的 open_id：${entry}`);
+    const matched = speakers.filter((s) => s.name === name);
+    if (!matched.length) die(`speakerlist 中未找到展示名「${name}」`);
+    if (matched.length > 1) die(`speakerlist 中「${name}」存在 ${matched.length} 条同名记录，请人工核对后再单条绑定`);
+    return { name, speaker_id: matched[0].speaker_id, to_user_id: uid };
+  });
+  const live = args.yes === true;
+  console.log(`\n[${live ? 'live' : 'dry-run'}] 绑定计划（${pairs.length} 条）：`);
+  for (const p of pairs) console.log(`  ${p.name} (${p.speaker_id.slice(0, 12)}…) → ${p.to_user_id}`);
+  if (!live) { console.log('未写飞书。确认后加 --yes。'); return; }
+  for (const p of pairs) {
+    const r = lark(['minutes', '+speaker-replace', '--minute-token', token, '--from-speaker-id', p.speaker_id, '--to-user-id', p.to_user_id]);
+    if (!r.ok) die(`speaker-replace 失败（${p.name}）：${JSON.stringify(r).slice(0, 300)}`, 1);
+    console.log(`  ✓ ${p.name} → ${p.to_user_id}`);
+  }
+  const after = fetchList();
+  console.log(`\n回读说话人（${after.length}）：${after.map((s) => s.name).join('、')}`);
+}
+
 // ---------- 分发 ----------
 if (CMD === 'fetch') cmdFetch();
 else if (CMD === 'scan') cmdScan();
@@ -614,3 +675,4 @@ else if (CMD === 'plan') cmdPlan();
 else if (CMD === 'payload') cmdPayload();
 else if (CMD === 'apply') cmdApply();
 else if (CMD === 'verify') cmdVerify();
+else if (CMD === 'speakers') cmdSpeakers();

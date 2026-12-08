@@ -24,15 +24,16 @@
 基线：2026-11-30 一场 27 分钟会议，手工流程 1 小时 50 分；按本流程目标 45–55 分钟。耗时数据见 `asr-second-opinion.md`。
 
 1. **留底**：`node scripts/asr-fix.mjs fetch --minutes <妙记 URL> --out <目录> --audio`。产物包是修前快照，也是回读校验的基准。脚本一条命令拉齐 7 处中的 1–6 与媒体。
-2. **列候选**：`scan --dir <目录>` → `candidates.md`。三类：词表命中（按 7 处分别计数）、逐字稿外文/数字 token、说话人标签。
-3. **第二意见**（可选）：后台跑 turbo 全片；跑完后 `align --dir --second <json>` → `align.md`。只读「内容差异候选」一节。
-4. **定向复核**：把 scan 的可疑 token 与 align 的可疑处合成时间点清单：`clips --dir --at "HH:MM:SS@术语;HH:MM:SS@术语"` → `extras/asr-python/recheck.py`。只复核这些片段，不做全片人工听。
-5. **外部核实**：每个外文术语查知识库 / 官网 / 论文。真名（人名、公司名、产品名）以用户标记与名册为准。
-6. **定稿清单** `replacements.json`（字段见第 5 节）。长模式带 ≥ 6 字上下文，防误伤。拿不准的标 C 级，不默认改。
-7. **出计划**：`plan --dir --spec`。各处计数须与 scan 对得上；STALE = old 写错或已修；SPLIT = 模式跨标签，行内替换够不着。
-8. **用户确认后写回**：`apply --dir --yes`。默认只打印；写回顺序 = 妙记逐字稿 → 妙记总结/待办 → docx；章节/关键词只落文本。
-9. **回读校验**：`verify --dir`。可写产物残留须为 0；只读产物残留列给用户。docx 结构计数（cite、span、br、block）须与留底一致。
-10. **报告与回填**：报告写了几处、残留几处、哪几处需手工；新证实的错字模式回填域文件词表。
+2. **查说话人**（可选，需具名时）：`node scripts/asr-fix.mjs speakers --dir <目录>`（Node 直调 `speakerlist`，免疫 Git Bash 路径转换坑）。注意：**视频会议**可另查 `vc +detail` 取参会人，**本地「新录音」**无 VC 记录、直接查 `speakers`。
+3. **列候选**：`scan --dir <目录>` → `candidates.md`。三类：词表命中（按 7 处分别计数）、逐字稿外文/数字 token、说话人标签。
+4. **第二意见**（可选，推荐双路并排）：`python -I -X utf8 extras/asr-python/multi_compare.py --dir <目录> --out <compare.md>`（读域文件配置，自动跑 Whisper GPU + 可选 Paraformer-VAD 并按飞书段落生成并排对照，替代高噪音单路 `align.md`）；单引擎旧路仍可用 `align --dir --second <json>`。
+5. **定向复核**：把 scan 的可疑 token 与并排对照的可疑处合成时间点清单：`clips --dir --at "HH:MM:SS@术语;HH:MM:SS@术语"` → `extras/asr-python/recheck.py`。只复核这些片段，不做全片人工听。
+6. **外部核实**：每个外文术语查知识库 / 官网 / 论文。真名（人名、公司名、产品名）以用户标记与名册为准。
+7. **定稿清单** `replacements.json`（字段见第 5 节）。长模式带 ≥ 6 字上下文，防误伤。拿不准的标 C 级，不默认改。
+8. **出计划**：`plan --dir --spec`。各处计数须与 scan 对得上；STALE = old 写错或已修；SPLIT = 模式跨标签，行内替换够不着；**`⚠️ 双端不对称（ASYM）`** = 未限定 targets 的条目仅命中妙记或仅命中文字记录 docx（常见于中英/中数空格差异，缩短 `old` 或配 `miaoji` 字段消除漏改）。
+9. **用户确认后写回**：先绑定说话人（如需，`speakers --dir <目录> --bind "Speaker 1=ou_xxx;Speaker 2=ou_yyy" --yes`，默认干跑），再 `apply --dir --yes`（默认只打印；写回顺序 = 妙记逐字稿 → 妙记总结/待办 → docx；章节/关键词只落文本）。
+10. **回读校验**：`verify --dir`。可写产物残留须为 0；只读产物残留列给用户。docx 结构计数（cite、span、br、block）须与留底一致。
+11. **报告与回填**：报告写了几处、残留几处、哪几处需手工；新证实的错字模式回填域文件词表。
 
 ## 3. 证据分级
 
