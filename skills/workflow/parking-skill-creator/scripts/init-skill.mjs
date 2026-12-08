@@ -294,5 +294,8 @@ for (const res of resources) {
   console.log(`  ${res}/README.md     (占位说明，语言无关)`);
 }
 console.log(`模板通用，不带本仓库假设；结构模式: ${args.structure} = ${STRUCTURES[args.structure].label}`);
+if (!/^[a-z]+(-[a-z0-9]+)*$/.test(skillName) || !/^(sync|build|compile|package|query|run|make|fix|check|plan|extract|generate|create|update|delete|list|get|set|use|eval)\b/.test(skillName)) {
+  console.log(`提示: 技能名动词开头优先（sync-x / build-x / package-x …，writing guide 规范）——当前名 "${skillName}" 若不合意，现在改名最便宜（目录与文件还未填实内容）`);
+}
 console.log("下一步: 完成 SKILL.md 的待办占位 → 把测试用例固化进 run-tests.mjs → 删除「结构选择指南」节 → 运行 quick-validate.mjs 与 run-tests.mjs");
 process.exit(0);
