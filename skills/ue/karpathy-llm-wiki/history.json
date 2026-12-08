@@ -410,7 +410,66 @@
       },
       "bank_epoch": 2,
       "current_best": true
+    },
+    {
+      "date": "2026-12-06T23:36:33+08:00",
+      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\karpathy-llm-wiki-workspace\\iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 306990.2,
+          "mean_tokens": 879679.8
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 2,
+      "current_best": true
+    },
+    {
+      "date": "2026-12-07T02:34:13+08:00",
+      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\karpathy-llm-wiki-workspace\\iteration-2",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 220587,
+          "mean_tokens": 1036227.5
+        }
+      },
+      "vs_previous": {
+        "evals_total": 2,
+        "won": 0,
+        "lost": 0,
+        "tie": 1,
+        "detail": [
+          {
+            "eval": "eval-incremental-continuation",
+            "result": "new"
+          },
+          {
+            "eval": "eval-incremental-daily",
+            "result": "tie"
+          },
+          {
+            "eval": "eval-incremental-budget",
+            "result": "dropped"
+          },
+          {
+            "eval": "eval-incremental-daily-runB",
+            "result": "dropped"
+          },
+          {
+            "eval": "eval-incremental-lock",
+            "result": "dropped"
+          },
+          {
+            "eval": "eval-incremental-newpage",
+            "result": "dropped"
+          }
+        ]
+      },
+      "bank_epoch": 3,
+      "current_best": true
     }
   ],
-  "current_best": "runs[9]"
+  "current_best": "runs[11]"
 }

@@ -9,6 +9,7 @@
 - 「把这篇文章/论文/视频转录稿整理到 wiki」「ingest 这个 URL」
 - 「wiki 里有 attention 的资料吗」「查一下 wiki：Transformer 和 RWKV 什么区别」
 - 「校验一下 wiki 质量」「lint 一下 wiki，看看有没有断链/孤儿页」
+- 「按这份交接文件把归档的新消息编进 wiki」（持续归档源的增量回流，定时任务每天触发一次）
 - 上下文：NAS 上已有共享 wiki（`knowledgeBase` 命名空间），或要从零初始化
 
 期望产出形态：三层目录（raw 不可变层 / wiki 页面层 / SCHEMA 约定层）；每次操作后 log.md 追加一条、index.md 合并更新；Lint 产出带评分的校验报告（报告存 wiki 目录之外）。
@@ -22,6 +23,7 @@
 - **staleness 默认 report-only，`stalenessEnforce` 开关过渡到硬门**——为什么：存量 wiki 页面普遍老于 raw 证据（v6 审计时确认），直接硬门会让每次校验永久红灯；先报告清积压，再开执行。
 - **type 枚举与解析目录由 SCHEMA 声明（可插拔），不硬编码**——为什么：本技能既服务标准 LLM wiki，也服务 jenkins-error 等扩展部署；v5 硬编码 details/scratch/patterns 导致技能文本与磁盘现实两套世界观，v6 改为 SCHEMA 单一事实源。
 - **recurrence 回流契约**——为什么：知识保鲜的最高信号是「同一错误在书面修复后复发」；raw 侧生产者写 `recurrence-{PageStem}.md`（带 `recorded_at`），本技能负责把新证据编译回页面。验收机械化：页面 `updated` >= 证据 `recorded_at`。
+- **增量回流契约（持续归档源，2026-12-06）**——为什么：会话归档按日增长，wiki 侧要有一条低成本的保鲜链路。写权边界沿用三层架构：归档技能不写 `wikiDir`，本技能不读归档的消息库（消息库格式只归生产者）。两边只经交接文件（`archive-handoff/2`）声明的两条只读命令对接，换生产者时本技能不改。水位（页尾机器标记）是提交点：没盖章的单元下一轮重新给出，不丢消息。锁、台账、目录页、验收用的证据目录由目标 wiki `SCHEMA.md` 的 `## Incremental Loopback` 节声明，与 type 枚举同一取舍——SCHEMA 单一事实源。
 - **语言策略（2026-08-19）：指令层中文、产物层英文**——为什么：技能文档的读者是本仓库的中文用户/agent，译为中文；但 wiki 页面（含五种页面模板、SCHEMA/index/log 初始化模板）是既存英文产物，模板译成中文会让新生成页面与 NAS 存量英文 wiki 割裂。机器契约（frontmatter 字段、type 枚举、标签 token、CLI 旗标、被校验脚本解析的 `## Page Types` / `## Page Directories` 节名、报告维度标签）原样保留英文。
 
 ## 验收条件
@@ -41,6 +43,16 @@
 | AC-11 | 技能文档（SKILL.md/references/openai.yaml 界面文案）为中文，机器契约保持英文原样（quick-validate PASS + grep 验证） | manual |
 | AC-12 | 触发精度：description 对 20 条 query 评测集应触发率 1.00，且「关键词命中但非 wiki 操作」类（翻译、语法讲解、存到 wiki 之外）不出现多数误触发（3 探针严格多数口径） | trigger-eval（2026-08-19 iteration-7 新增，iteration-6 实测误触发 2/10 后立项） |
 | AC-13 | 同名歧义与变体自链：跨目录同名 basename 进 Ambiguous Page Names 节逐名点名（默认 report-only exit 0，`ambiguousNamesEnforce: true` 时 exit 1 且原因明示）；大小写变体自链（如 `[[transformer]]` 于 Transformer.md）计入 Self References 且不计断链分母、不自充入链 | script（run-tests 场景 12，2026-08-19 iteration-8 审查立项后实施） |
+| AC-14 | 增量回流契约：只认 `archive-handoff/2`（缺 `sessions` 或两条命令时 exit 2）；待编从页面水位算（机器标记优先，旧页只认两种计数，读不出进 `needs_attention` 不猜）；先到先编且第一个单元必取，预算顺延；bot 单聊默认不编；无页单元首批消息不到 40 字默认记不建页；编完再出计划零待编 | script（run-tests-incremental 场景 1、2、3、4、7）+ manual（输出评测） |
+| AC-15 | 部署参数取自目标 wiki `SCHEMA.md` 的 `## Incremental Loopback`：锁路径与分钟数、`source` 对应的台账与目录页、验收用的证据目录；未声明时用默认值，`source` 对不上的声明不生效 | script（run-tests-incremental 场景 10、11） |
+| AC-16 | 验收门：水位、行数、`updated`、`type`、新页登记、台账、顺延原因、引句逐字、`log.md` 标记、旧页只追加与满页未加内容，每个证据目录各跑一次 `validate-wiki.mjs`，任一不过即 `verify FAIL`；验收门只读 | script（run-tests-incremental 场景 1、5、6、12、14） |
+| AC-17 | 本轮顺延：这一轮编不了的单元用 `--defer --reason` 记录后验收放行，下一轮计划照常给出，消息不丢 | script（run-tests-incremental 场景 12） |
+| AC-22 | 续页接新（2026-12-07 用户裁定）：出计划时当前页已满 200 行（计划里标 `full`），或删空行后仍放不下增量时，必须 `mark.mjs --continue` 新建 `<slug>（续 N）`：水位沿用旧页，Related 回链前一页并带一条旧页的相关页（都太长时只取链接目标）；旧页的指针并进页头引用块最后一行，行数不变，其余不动；旧页与改前快照不一致时拒绝开；续页登记到目录页与 `index.md`，目录页那一行是一句短描述，不照抄旧页的描述；记进 `plan.json` 的 `continuations`，同时记下旧页的指纹；此后盖章、水位、下一轮的追加都落在页序最大的那一页；同一轮不能重复开；旧页没有引用块且加指针会超行时拒绝；验收门查指针、登记、前一页行数与指纹 | script（run-tests-incremental 场景 13）+ manual（输出评测） |
+| AC-23 | 旧页只追加（2026-12-07 用户裁定）：更新既有页不改写、不合并、不删除旧行，允许的改动只有追加、删空行、换标记与 `updated`。`mark.mjs` 盖章前对照改前快照，改写或删除旧行、往出计划时已满的页里加内容，都拒绝盖章并指明用快照恢复；`verify.mjs` 做同样的核对 | script（run-tests-incremental 场景 14）+ manual（输出评测） |
+| AC-18 | 真实交接文件联调：`sync-im-archive` 的 `report.mjs --handoff` 输出直接喂 `plan.mjs --wiki`，在 WDP6-product 的 wiki 上待编为零 | manual（2026-12-06 联调通过：202 单元、已编到最新 181、待编 0、需人工定水位 0） |
+| AC-19 | 互斥：锁跟着计划里的 wiki 走；持锁时出计划与取锁都 exit 3；超过有效期的锁算残留可覆盖；凭据不符时不放锁 | script（run-tests-incremental 场景 1、8、10） |
+| AC-20 | 边界：只写 `--wiki` 指向的 wiki 与计划目录。归档目录只读，两条命令不改归档。真实库不混入沙箱内容 | script（run-tests-incremental 场景 0、9）+ manual（输出评测） |
+| AC-21 | agent 按技能执行：只带技能的 agent 在沙箱的日常增量、预算顺延、锁冲突、新单元建页、满页开续页五个场景里走完「出计划 → 取锁 → 编译 → 盖章 → 验收 → 放锁」或正确停止，汇报与实际一致 | manual（输出评测） |
 
 ## 迭代记录
 
@@ -63,3 +75,5 @@
 | 2026-10-03 | validator v7.1：锚点链接语法支持——四处链接扫描（正文/index/log/SCHEMA 脚手架）统一剥 #锚点 按页面名解析断链（图结构与未建链提及自 v7.0 已按此口径算边，断链维度没跟上，把合法 [[Page#heading]] 判成断链——ceo-copilot wiki 126 页被误判 1012 条 FAIL 7.64 实锤）；新增 Broken Anchors advisory 节（heading 大小写/首尾空白归一匹配、^block-id 查出现；页面不存在仍走断链硬门）；别名 [[Page|alias]] 维持不支持口径。文档同步：SKILL.md wikilink 规则+lint 清单、validation-and-constraints.md 维度表+advisory 节 | 回归 89/89 全绿（改前基线同为 89/89，零回归）；触发实证：ceo-copilot wiki 7.64 FAIL → 10.00 PASS（断链 1012→0、坏锚点 0、自引用修复后 8 维全 10；其 coverage.md 裸自链 [[coverage]] 改纯文本「本页」，log.md 已登记） | 无需拆分：单一校验器能力补全，无结构变化 |
 | 2026-10-03 | v7.2（v7.1 三路 subagent 验收后修复）：[[#heading]] 页内跳转合法化——Obsidian 官方语法此前被判断链硬门（F1 高危，对抗组实锤）；多级锚点 #H1#H2 逐段命中（F2）；锚点段显示别名剥除 [[Page#H|alias]]（F3，无锚点别名维持不支持）；锚点匹配视图改去 frontmatter+去代码区——围栏内标题/YAML 注释不再假命中（L1/L2/L4）；block-id 整词匹配（L3）；自链锚点免检堵上（L6）。前一行「回归 89/89」为场景 19 固化前的时点数，v7.1 终态=95/95；v7.2 固化场景 20（15 断言：页内跳转/多级/组合别名/遮蔽视图/整词/脚手架活锚点 D3/归一化 D2/advisory 总数锚定）后回归 110/110。文档同步：SKILL.md 锚点条款扩写、validation-and-constraints.md 口径细节 | 回归 110/110 全绿；ceo wiki 复跑 v7.2 仍 10.00 PASS、1012 条锚点在收紧视图下 0 坏锚点 | 无需拆分 |
 | 2026-10-03 | 轮 2 对抗复验后落地 heading 提取修正（N1-N5，v7.2 内联）：ATX 正则改 [ 	] 分隔不跨行（N5：孤立 ## 行不再吞下一行普通文本）+ 剥行尾关闭序列（N2）+ 允许 ≤3 空格缩进（N3）+ 新增 setext 下划线标题提取（N1）+ block-id 前置须行首/空白（N4：行中 a^id 不算块 id）；空锚点段忽略口径写入文档（N6）。固化场景 21（7 断言） | 回归 117/117；ceo wiki 复跑仍 10.00 PASS、1012 锚点全命中 | N7（无锚点别名是否放宽为 Obsidian 官方语义）留用户拍板；N8 混写维持 advisory |
+| 2026-12-06 | 新增跨技能契约「增量回流（持续归档源）」：`scripts/incremental/` 四个脚本（plan → lock → mark → verify）、`references/incremental-loopback.md`、SKILL.md 入口节与延伸参考链接；回归固化为技能根 `run-tests-incremental.mjs`（12 场景 126 断言；生产者用替身 `fixtures-incremental/stub-producer.mjs`，不依赖任何归档引擎）；AC-14~AC-21 立项。起因：WDP6-product 的 IM 归档链路原先把 wiki 编译并进了抓取技能，用户裁定「抓取是一个 skill，整理调用 karpathy-llm-wiki，cron 只设计输入输出」。顺带修正一处既有缺陷：旧验收命令给 `validate-wiki.mjs` 传两个 `--raw`，实际只有最后一个生效；现在每个证据目录各跑一次 | 回归 126/126、run-tests 122/122、quick-validate PASS；真实联调通过（WDP6-product 的 wiki：202 单元、已编到最新 181、待编 0）。沙箱评测（`evals/karpathy-llm-wiki-workspace/iteration-1`，专项轮只跑 with_skill）5 个运行 49/49：日常首发 11/11、修复后日常重跑 11/11（75 万 token／291 秒）、预算顺延 8/8（64 万／186 秒）、新单元建页 12/12（73 万／263 秒）、锁冲突 7/7（51 万／114 秒）。首发那次抓到一处生产者缺陷：交接文件的统计命令把 `-X utf8` 放在脚本路径之后，引擎拒绝执行；真实联调因待编为零没触发这条命令，替身回归也没拦住。已修 `sync-im-archive` 的 `report.mjs`，并在它的回归里加「交接文件声明的命令原样可执行」。题库经 `--keep-evals` 沉淀（旧 6 个 eval 保留）。冷启动实跑两轮都过（2026-12-07 凌晨，子代理按定时任务 prompt 原文、真实归档，写入逐项独立核对）：有变化轮编 1 个单元，页满 200 行、压缩 3 行，合并行逐字核对零丢失，verify PASS、校验器双路 10.00；零变化轮待编 0，wiki 691 个文件逐字节未变，未取锁。成本（取子代理用量元数据）：有变化轮 token 总量 360 万／1077 秒，其中缓存读取 347 万（97%）、未缓存输入 10.4 万、输出 2.7 万；零变化轮 249 万／762 秒，其中缓存读取 240 万（97%）、未缓存输入 8.3 万、输出 1.1 万。token 总量主要是上下文重复读取，比较成本时要看未缓存输入与输出 | 待用户裁定：会话页满 200 行后的分页规则（续页命名与登记）；此前以 `--defer` 顺延兜底 |
+| 2026-12-07 | 续页接新（用户经访谈裁定；同批另两项：bot 单聊一律不编、6 小时编译批 prompt 改两句并保持暂停，都不在本技能）。`scripts/incremental/` 新增 `pages.mjs`（页面定位：首页加 `<slug>（续 N）`，当前页是页序最大的一页）；`plan.mjs` 记当前页，并标 `full`（出计划时已满 200 行）与 `near_limit`；`mark.mjs --continue` 开续页（旧页的指针并进页头引用块末行、续页登记目录页与 `index.md`、目录页的描述由脚本写一句短的）；`verify.mjs` 查指针、登记、旧页指纹。沙箱评测抓到规则的口子后收严：出计划时当前页已满 200 行的单元必须开续页；更新既有页只追加——盖章与验收都对照改前快照，改写旧行、往满页里加内容、开续页前旧页被动过，都拒绝。AC-22、AC-23 立项；回归 126 → 175（新增场景 13、14） | 回归 175/175、run-tests 122/122、quick-validate PASS。沙箱评测 iteration-2（专项轮，只跑 with_skill，`--keep-evals`）：续页场景 15/15（108 万 token／224 秒），日常场景 11/11（99 万／217 秒）；续页场景同题复跑一次 15/15（70 万／200 秒，不计入聚合）。收严前同一题两次运行结果不一（14/15、10/15）：第二次被评 agent 给 200 行的满页删 2 个空行、塞进 1 行页头增量注，没开续页。真实 wiki 副本演练：16 个近满会话页逐页开续页全过（1 页带机器标记、15 页只有页头计数），验收 147 项全过，校验器双路 10.00。评测期间另一个会话改了共享技能目录的 `validate-wiki.mjs`（目录环止损），首轮「技能未被改动」那条断言如实未过 | 结构未变，无需拆分 |

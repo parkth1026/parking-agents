@@ -81,7 +81,7 @@
 
 import { fileURLToPath } from "node:url";
 import { dirname, join, basename, extname, relative, resolve, sep } from "node:path";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 
 // ---- ANSI 颜色（等价 PowerShell Write-Host -ForegroundColor）----
@@ -111,14 +111,22 @@ function parseArgs(argv) {
 }
 
 // ---- 工具函数 ----
-function walkMd(dir) {
+function walkMd(dir, _seen) {
+  // _seen: 每次顶层调用独立的 realpath 集合，目录环止损（junction 快照链会造成
+  // realpath 重复，如 top5-wiki-workspace/eval oracle/snapshot 内的回链）
+  const seen = _seen || new Set();
   const out = [];
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
+    let rp; try { rp = realpathSync(p); } catch { continue; }
+    if (seen.has(rp)) continue;
+    seen.add(rp);
     const st = statSync(p);
     if (st.isDirectory()) {
       if (name === "raw" || name === "node_modules" || name.startsWith(".")) continue;
-      out.push(...walkMd(p));
+      // 循环 push 取代 spread：子树 .md 数可达 30 万级（PM 仓实测），
+      // 超过 V8 spread 实参上限（~65k）会抛 RangeError
+      for (const m of walkMd(p, seen)) out.push(m);
     } else if (name.endsWith(".md")) {
       out.push(p);
     }

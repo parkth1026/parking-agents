@@ -1,0 +1,12 @@
+{
+ "groups": [
+  { "slug": "测试群", "chat_id": "oc_seed_group", "name": "测试群" },
+  { "slug": "p2p-张三", "chat_id": "oc_seed_p2p", "name": "张三", "kind": "p2p" },
+  { "slug": "静默群", "chat_id": "oc_seed_quiet", "name": "静默群" },
+  { "slug": "旧群", "chat_id": "oc_retired", "name": "旧群", "retired": true },
+  { "slug": "新项目群_A", "chat_id": "oc_new_group", "name": "新项目群/A" },
+  { "slug": "p2p-日历助手", "chat_id": "oc_new_bot", "name": "日历助手", "kind": "p2p", "peer_type": "bot" },
+  { "slug": "测试群-1111aaaa", "chat_id": "oc_1111aaaa", "name": "测试群" },
+  { "slug": "空群", "chat_id": "oc_empty", "name": "空群" }
+ ]
+}

@@ -316,6 +316,32 @@ recurrence 记录本身一经记录也不再编辑。
 
 ---
 
+## 增量回流（跨技能契约：持续归档源）
+
+另一种保鲜信号是**持续归档源来了新消息**：别的技能按日把群聊、私聊
+归档下来，wiki 侧的会话页要跟着长。归档技能不写 `wikiDir`，本技能不读
+归档的消息库。两边只经一份交接文件（`archive-handoff/2`）对接。
+
+**触发**：用户或定时任务给出交接文件，要求把新消息编进 wiki。
+
+1. **出计划**：`node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir>`。
+   计划从页面水位算出每个单元还没编的消息，按预算挑出本轮要编的单元，
+   并导出增量文件。
+2. **取锁、编译、盖章**：按
+   [references/incremental-loopback.md](references/incremental-loopback.md)
+   的流程与页面约定做。编完一个单元就用 `mark.mjs` 盖水位。盖章是提交点，
+   没盖章的单元下一轮会重新给出，不丢消息。当前页已满 200 行的单元先
+   `mark.mjs --continue` 开续页：增量都写进续页，旧页只加一句指针。
+   更新已有页只追加。改写旧行或往满页里加内容会被拒绝盖章。
+3. **验收并放锁**：`verify.mjs` 输出 `verify PASS` 才算完成。它核水位、
+   登记、引句逐字与 `log.md`，再跑 `validate-wiki.mjs`。
+
+锁、台账、目录页、验收用的证据目录，都写在目标 wiki `SCHEMA.md` 的
+`## Incremental Loopback` 节，是这个 wiki 的单一事实源。交接文件的形状、
+取舍规则与页面约定都在上面那份参考文件里。做这一步之前先读它。
+
+---
+
 ## 页面格式
 
 每个 wiki 页面必须带 YAML frontmatter 并遵循一致的结构。这让页面可
@@ -506,3 +532,7 @@ LLMs, deep learning, AI research, ML systems, and related topics.
 ## 延伸参考
 
 实现或审查 wiki 流水线时，读 [references/validation-and-constraints.md](references/validation-and-constraints.md) 获取校验脚本说明、详细参考与操作约束。
+
+持续归档源的增量回流（交接文件、四个脚本、页面约定与验收契约）在
+[references/incremental-loopback.md](references/incremental-loopback.md)；
+改动或审查这条链路时读它，回归跑 `run-tests-incremental.mjs`。
