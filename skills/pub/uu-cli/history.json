@@ -1,0 +1,25 @@
+{
+  "skill": "uu-cli",
+  "runs": [
+    {
+      "date": "2026-12-08T19:00:42+08:00",
+      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\uu-cli-workspace\\iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": null,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.3333,
+          "mean_ms": null,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[0]"
+}

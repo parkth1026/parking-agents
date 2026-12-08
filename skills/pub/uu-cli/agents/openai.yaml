@@ -1,0 +1,7 @@
+interface:
+  display_name: uu-cli
+  short_description: "Operate remote Windows PCs via UU Remote CLI"
+  default_prompt: "Use $uu-cli to operate a remote Windows PC through UU Remote command line."
+
+policy:
+  allow_implicit_invocation: false
