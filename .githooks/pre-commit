@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# pre-commit — 暂存区里有技能目录的改动时，跑该技能自己的 check.mjs（语法＋测试＋技能结构校验）。
+#   暂存内容只有文档（.md 等）：跑 check.mjs --fast，只做语法检查，几秒。
+#   暂存内容含代码（.mjs/.js/.cjs/.py）：跑完整的 check.mjs。
+#   技能目录没有 check.mjs，或本机没有 node：放行。
+# 启用（仓库根执行一次）：git config core.hooksPath .githooks
+# 临时跳过：git commit --no-verify
+command -v node >/dev/null 2>&1 || exit 0
+root="$(git rev-parse --show-toplevel)" || exit 0
+staged="$(git diff --cached --name-only -z --diff-filter=ACMR | tr '\0' '\n')"
+[ -n "$staged" ] || exit 0
+skills="$(printf '%s\n' "$staged" | grep -E '^skills/[^/]+/[^/]+/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
+[ -n "$skills" ] || exit 0
+failed=0
+while IFS= read -r skill; do
+  [ -f "$root/$skill/check.mjs" ] || continue
+  if printf '%s\n' "$staged" | grep -E "^$skill/.*\.(mjs|js|cjs|py)$" >/dev/null; then mode=""; else mode="--fast"; fi
+  echo "pre-commit: $skill → node check.mjs $mode"
+  ( cd "$root/$skill" && node check.mjs $mode ) || failed=1
+done <<< "$skills"
+exit $failed

@@ -536,3 +536,5 @@ LLMs, deep learning, AI research, ML systems, and related topics.
 持续归档源的增量回流（交接文件、四个脚本、页面约定与验收契约）在
 [references/incremental-loopback.md](references/incremental-loopback.md)；
 改动或审查这条链路时读它，回归跑 `run-tests-incremental.mjs`。
+
+改过技能的脚本后跑技能根的 `check.mjs`：一条命令做语法检查、两套回归、技能结构校验（只查语法加 `--fast`）。
