@@ -12,13 +12,15 @@
  *   node scripts/install-skills.mjs --target all --set default   non-interactive
  *   node scripts/install-skills.mjs --target agents --set progress --dry-run
  *   node scripts/install-skills.mjs --target workbuddy --only deprecated --dry-run
+ *   node scripts/install-skills.mjs --target gemini --dry-run
  *   node scripts/install-skills.mjs --skills cpu-monitor --dry-run
  *   node scripts/install-skills.mjs --list
  *
  * Any argument switches to pure non-interactive mode (CI/agent safe) with
  * defaults set=default and target = agents + claude (+ workbuddy when
- * ~/.workbuddy/skills exists). Zero arguments opens an interactive menu
- * (readline). Exit codes: 0 ok, 1 failure, 2 usage error.
+ * ~/.workbuddy/skills exists, + gemini when ~/.gemini/config exists). Zero
+ * arguments opens an interactive menu (readline). Exit codes: 0 ok, 1 failure,
+ * 2 usage error.
  *
  * --only <category> / --skills a,b,c are explicit selections that BYPASS the
  * set exclusion (--only deprecated installs deprecated; --skills can reach
@@ -33,6 +35,7 @@ import {
   SETS,
   TARGET_DIRS,
   discoverRepoSkills,
+  geminiDetected,
   installSkills,
   repoRoot,
   repoSources,
@@ -43,18 +46,23 @@ import {
 const TARGETS = TARGET_DIRS;
 
 function usage() {
-  const wbNote = workbuddyDetected()
-    ? "检测到 ~/.workbuddy/skills —— 默认（不带 --target）会附带安装"
-    : "未检测到 ~/.workbuddy/skills —— 默认不装 workbuddy";
+  const detected = [];
+  if (workbuddyDetected()) detected.push("workbuddy (~/.workbuddy/skills)");
+  if (geminiDetected()) detected.push("gemini (~/.gemini/config)");
+  const detectNote = detected.length > 0
+    ? `检测到 ${detected.join("、")} —— 默认（不带 --target）会附带安装`
+    : "未检测到 workbuddy / gemini —— 默认仅装 agents + claude";
   console.log(`用法: node scripts/install-skills.mjs [选项]
 
 不带参数进入交互安装（真终端为方向键 clack TUI，回车取高亮推荐项；
 管道/CI/哑终端自动退回 plain 菜单，每步直接回车即取默认）。带任意参数则
 纯非交互。目标解析规则：--target 缺省 = agents + claude +（检测到
-~/.workbuddy/skills 时附加 workbuddy）；当前机器：${wbNote}。
+~/.workbuddy/skills 时附加 workbuddy、检测到 ~/.gemini/config 时附加 gemini）；
+当前机器：${detectNote}。
 
-  --target agents|claude|workbuddy|both|all   安装目标（both=agents+claude 旧语义不变；
-                                               all=含 workbuddy 在内的全部目标）
+  --target agents|claude|workbuddy|gemini|both|all
+                                安装目标（both=agents+claude 旧语义不变；
+                                 all=含 workbuddy、gemini 在内的全部目标）
   --set default|progress|all    套档（默认 default；deprecated/in-progress 默认不装；
                                  整档安装会收走套装外的本仓旧链接）
   --only <分类>                 只装某个分类（绕过套档排除，如 --only deprecated；
@@ -70,6 +78,7 @@ const TARGET_LABELS = {
   agents: "~/.agents/skills",
   claude: "~/.claude/skills",
   workbuddy: "~/.workbuddy/skills",
+  gemini: "~/.gemini/config/skills",
 };
 const keysLabel = (keys) => keys.map((k) => TARGET_LABELS[k]).join(" + ");
 
@@ -181,7 +190,10 @@ async function interactiveTui() {
       ...(workbuddyDetected()
         ? [{ value: "workbuddy", label: "只装 ~/.workbuddy/skills" }]
         : []),
-      { value: "both", label: "agents + claude", hint: "不含 workbuddy" },
+      ...(geminiDetected()
+        ? [{ value: "gemini", label: "只装 ~/.gemini/config/skills" }]
+        : []),
+      { value: "both", label: "agents + claude", hint: "不含可选宿主" },
       { value: "all", label: "全部目标", hint: keysLabel(TARGET_KEYS) },
     ],
   });
@@ -257,15 +269,24 @@ async function interactivePlain() {
     const wbLine = workbuddyDetected()
       ? "  [4] 只装 ~/.workbuddy/skills"
       : "  [4] 只装 ~/.workbuddy/skills（未检测到，不推荐）";
+    const gmLine = geminiDetected()
+      ? "  [5] 只装 ~/.gemini/config/skills"
+      : "  [5] 只装 ~/.gemini/config/skills（未检测到，不推荐）";
+    const missingOptional = [
+      ...(!workbuddyDetected() ? ["workbuddy"] : []),
+      ...(!geminiDetected() ? ["gemini"] : []),
+    ];
+    const allHint = missingOptional.length > 0 ? `（含未检测到的 ${missingOptional.join(" / ")}）` : "";
     console.log("一路直接回车 = 默认安装（" + keysLabel(defaultKeys) + " + default 档）。\n");
     console.log("① 安装目标:");
     console.log("  [1] ~/.agents/skills");
     console.log("  [2] ~/.claude/skills");
+    console.log("  [3] agents + claude（不含 workbuddy / gemini）");
     console.log(wbLine);
-    console.log("  [3] agents + claude（不含 workbuddy）");
-    console.log("  [5] 全部目标" + (workbuddyDetected() ? "" : "（含未检测到的 workbuddy）"));
+    console.log(gmLine);
+    console.log("  [6] 全部目标" + allHint);
     console.log("  [0] 默认 = " + keysLabel(defaultKeys) + "（回车）");
-    const targetAnswer = await ask("选择 [0-5]（回车=0）: ", ["0", "1", "2", "3", "4", "5"], "0");
+    const targetAnswer = await ask("选择 [0-6]（回车=0）: ", ["0", "1", "2", "3", "4", "5", "6"], "0");
 
     console.log("\n② 套档:");
     console.log(`  [1] 默认       (${setCount("default")} 个，排除 deprecated + in-progress)（默认）`);
@@ -275,7 +296,7 @@ async function interactivePlain() {
 
     const target =
       targetAnswer === "0" ? null
-        : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "all" }[targetAnswer];
+        : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "gemini", "6": "all" }[targetAnswer];
     const set = { "1": "default", "2": "progress", "3": "all" }[setAnswer];
     const targetKeys = resolveTargetKeys(target);
 
@@ -314,7 +335,7 @@ try {
     listMode(discoverRepoSkills());
     process.exit(0);
   }
-  const target = options.target ?? null; // null = default: agents+claude+(workbuddy if detected)
+  const target = options.target ?? null; // null = default: agents+claude+(workbuddy/gemini if detected)
   const set = options.set ?? "default";
   if (set !== "default" && (options.only || options.skillNames)) {
     console.warn("warning: --only / --skills 为显式选择，忽略 --set 套档排除（只动选中项，不做套装外清除）");

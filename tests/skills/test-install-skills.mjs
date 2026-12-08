@@ -53,15 +53,15 @@ const isLink = (p) => lstatSync(p).isSymbolicLink();
 const root = mkdtempSync(join(tmpdir(), "install-skills-test-"));
 
 // --- resolveTargetKeys: selection semantics, no real home dirs touched ------
-// The default is environment-dependent (workbuddy detected or not), so only
-// assert its agents+claude base and that the optional third key is workbuddy.
+// The default is environment-dependent (workbuddy/gemini detected or not), so
+// only assert its agents+claude base and that optional keys are known.
 const defaultKeys = resolveTargetKeys(null);
 expect(
   defaultKeys.slice(0, 2).join(",") === "agents,claude",
   `default targets must start with agents,claude (got: ${defaultKeys.join(",")})`
 );
 expect(
-  defaultKeys.every((k) => ["agents", "claude", "workbuddy"].includes(k)),
+  defaultKeys.every((k) => ["agents", "claude", "workbuddy", "gemini"].includes(k)),
   `default targets contain an unknown key: ${defaultKeys.join(",")}`
 );
 expect(
@@ -69,10 +69,10 @@ expect(
   "both must stay agents+claude"
 );
 expect(
-  resolveTargetKeys("all").join(",") === "agents,claude,workbuddy",
+  resolveTargetKeys("all").join(",") === "agents,claude,workbuddy,gemini",
   `all must expand to every target (got: ${resolveTargetKeys("all").join(",")})`
 );
-for (const key of ["agents", "claude", "workbuddy"]) {
+for (const key of ["agents", "claude", "workbuddy", "gemini"]) {
   expect(
     resolveTargetKeys(key).join(",") === key,
     `explicit target '${key}' must resolve to itself`
@@ -323,7 +323,7 @@ try {
     "backup folder deleted or emptied by uninstall"
   );
 
-  // --- stage G: interactive CLI hand-off regression -------------------------------
+  // --- stage G: interactive CLI hand-off + gemini detection regression ------------
   // ea57581 handed runInstall()/runUninstall() an already-resolved keys array,
   // which resolveTargetKeys() wrapped again -> "TARGETS[key] is not a function"
   // on every interactive run. Drive both plain menus (piped stdin = defaults)
@@ -342,9 +342,14 @@ try {
     `interactive install exited ${installRun.status}: ${(installRun.stderr || installRun.stdout || "").slice(-400)}`
   );
   const agentsFake = join(fakeHome, ".agents", "skills");
+  const geminiFake = join(fakeHome, ".gemini", "config", "skills");
   expect(
     existsSync(agentsFake) && readdirSync(agentsFake).length > 0,
     "interactive install created no links in the fake home"
+  );
+  expect(
+    !existsSync(geminiFake),
+    "gemini target should not be created when ~/.gemini/config does not exist"
   );
   const uninstallRun = spawnSync(process.execPath, [join(scriptsDir, "uninstall-skills.mjs")], {
     input: "\n\n", // plain menu: default targets / confirm
@@ -354,6 +359,52 @@ try {
   expect(
     uninstallRun.status === 0,
     `interactive uninstall exited ${uninstallRun.status}: ${(uninstallRun.stderr || uninstallRun.stdout || "").slice(-400)}`
+  );
+
+  // dry-run on a non-existent target dir must not create it on disk.
+  const dryGeminiRun = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", "gemini", "--dry-run"],
+    { encoding: "utf8", env: childEnv }
+  );
+  expect(
+    dryGeminiRun.status === 0,
+    `--target gemini --dry-run exited ${dryGeminiRun.status}: ${(dryGeminiRun.stderr || dryGeminiRun.stdout || "").slice(-400)}`
+  );
+  expect(!existsSync(geminiFake), "--target gemini --dry-run created ~/.gemini/config/skills on disk");
+
+  // Once ~/.gemini/config exists, default install/uninstall automatically includes gemini.
+  mkdirSync(join(fakeHome, ".gemini", "config"), { recursive: true });
+  const installWithGemini = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
+    input: "\n\n\n",
+    encoding: "utf8",
+    env: childEnv,
+  });
+  expect(
+    installWithGemini.status === 0,
+    `interactive install (with ~/.gemini/config) exited ${installWithGemini.status}: ${(installWithGemini.stderr || installWithGemini.stdout || "").slice(-400)}`
+  );
+  expect(
+    existsSync(geminiFake) && readdirSync(geminiFake).length > 0,
+    "default install did not populate ~/.gemini/config/skills when ~/.gemini/config exists"
+  );
+  const sampleGeminiSkill = readdirSync(geminiFake)[0];
+  expect(
+    existsSync(join(geminiFake, sampleGeminiSkill, "SKILL.md")),
+    `installed gemini skill '${sampleGeminiSkill}' does not resolve to SKILL.md`
+  );
+  const uninstallWithGemini = spawnSync(process.execPath, [join(scriptsDir, "uninstall-skills.mjs")], {
+    input: "\n\n",
+    encoding: "utf8",
+    env: childEnv,
+  });
+  expect(
+    uninstallWithGemini.status === 0,
+    `interactive uninstall (with ~/.gemini/config) exited ${uninstallWithGemini.status}: ${(uninstallWithGemini.stderr || uninstallWithGemini.stdout || "").slice(-400)}`
+  );
+  expect(
+    readdirSync(geminiFake).length === 0,
+    `default uninstall left links in ~/.gemini/config/skills: ${readdirSync(geminiFake).join(", ")}`
   );
 } finally {
   rmSync(root, { recursive: true, force: true });

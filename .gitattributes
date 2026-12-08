@@ -3,6 +3,7 @@
 # bootstrap is ever injected — on every non-Windows machine.
 *.sh text eol=lf
 hooks/session-start text eol=lf
+.githooks/* text eol=lf
 
 # macOS double-click launchers — same shebang/CRLF failure mode as *.sh above.
 *.command text eol=lf

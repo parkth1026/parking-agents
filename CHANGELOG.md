@@ -2,6 +2,11 @@
 
 本文件记录仓库面向使用者可感知的变化。
 
+## v0.3.1 - 2026-12-04
+
+- 安装器/卸载器新增 `gemini` 安装目标（`~/.gemini/config/skills`，对应 `~/.gemini/config/skills/<技能名>/SKILL.md`）：`--target gemini` 单独安装，`--target all` 装全部目标；**缺省目标**在检测到 `~/.gemini/config` 存在时自动附加 `gemini`（与 WorkBuddy 不同，Gemini 不会预先建好 `skills/` 子目录，故探测其父目录 `~/.gemini/config`）。
+- 交互菜单（TUI 与纯文本）同步新增 `gemini` 选项；同时修正 `--dry-run` 在目标目录尚不存在时仍会建空目录的小问题。
+
 ## v0.3.0 - 2026-10-18
 
 - 安装器/卸载器新增 `workbuddy` 安装目标（`~/.workbuddy/skills`，WorkBuddy 桌面版的用户级技能目录）：`--target workbuddy` 单独安装，`--target all` 装全部目标；**缺省目标**由"固定 both"改为 agents + claude +（检测到 `~/.workbuddy/skills` 存在时）workbuddy——只探测 skills 目录本身，卸载残留不会误判。`both` 保持 agents+claude 旧语义，已有脚本不受影响。

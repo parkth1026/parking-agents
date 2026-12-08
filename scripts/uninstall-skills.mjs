@@ -10,8 +10,10 @@
  *   node scripts/uninstall-skills.mjs --target all       non-interactive
  *                                                        (default target =
  *                                                        agents + claude +
- *                                                        workbuddy-if-present)
+ *                                                        workbuddy/gemini if
+ *                                                        detected)
  *   node scripts/uninstall-skills.mjs --target claude --dry-run
+ *   node scripts/uninstall-skills.mjs --target gemini --dry-run
  *
  * Foreign links (lark-*), real directories, and loose files are never touched;
  * skills-backup-* folders next to the target are reported, never deleted.
@@ -23,6 +25,7 @@ import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
 import {
   TARGET_DIRS,
+  geminiDetected,
   repoSources,
   resolveTargetKeys,
   uninstallSkills,
@@ -34,22 +37,28 @@ const TARGET_LABELS = {
   agents: "~/.agents/skills",
   claude: "~/.claude/skills",
   workbuddy: "~/.workbuddy/skills",
+  gemini: "~/.gemini/config/skills",
 };
 const keysLabel = (keys) => keys.map((k) => TARGET_LABELS[k]).join(" + ");
 
 function usage() {
-  const wbNote = workbuddyDetected()
-    ? "检测到 ~/.workbuddy/skills —— 默认（不带 --target）会一并卸载"
-    : "未检测到 ~/.workbuddy/skills";
+  const detected = [];
+  if (workbuddyDetected()) detected.push("workbuddy (~/.workbuddy/skills)");
+  if (geminiDetected()) detected.push("gemini (~/.gemini/config)");
+  const detectNote = detected.length > 0
+    ? `检测到 ${detected.join("、")} —— 默认（不带 --target）会一并卸载`
+    : "未检测到 workbuddy / gemini";
   console.log(`用法: node scripts/uninstall-skills.mjs [选项]
 
 不带参数进入交互卸载（真终端为方向键 clack TUI，回车取高亮推荐项；
 管道/CI/哑终端自动退回 plain 菜单，每步回车即默认）；带任意参数则纯非交互。
 目标解析规则与安装器一致：缺省 = agents + claude +（检测到
-~/.workbuddy/skills 时附加 workbuddy）；当前机器：${wbNote}。
+~/.workbuddy/skills 时附加 workbuddy、检测到 ~/.gemini/config 时附加 gemini）；
+当前机器：${detectNote}。
 
-  --target agents|claude|workbuddy|both|all   卸载目标（both=agents+claude；
-                                               all=含 workbuddy 的全部目标）
+  --target agents|claude|workbuddy|gemini|both|all
+                                卸载目标（both=agents+claude；
+                                 all=含 workbuddy、gemini 的全部目标）
   --dry-run                     只报告，不改任何东西`);
 }
 
@@ -108,7 +117,10 @@ async function interactiveTui() {
       ...(workbuddyDetected()
         ? [{ value: "workbuddy", label: "只卸 ~/.workbuddy/skills" }]
         : []),
-      { value: "both", label: "agents + claude", hint: "不含 workbuddy" },
+      ...(geminiDetected()
+        ? [{ value: "gemini", label: "只卸 ~/.gemini/config/skills" }]
+        : []),
+      { value: "both", label: "agents + claude", hint: "不含可选宿主" },
       { value: "all", label: "全部目标", hint: keysLabel(Object.keys(TARGETS)) },
     ],
   });
@@ -166,14 +178,15 @@ async function interactivePlain() {
     console.log("卸载目标:");
     console.log("  [1] ~/.agents/skills");
     console.log("  [2] ~/.claude/skills");
-    console.log("  [3] agents + claude（不含 workbuddy）");
+    console.log("  [3] agents + claude（不含 workbuddy / gemini）");
     console.log("  [4] 只卸 ~/.workbuddy/skills" + (workbuddyDetected() ? "" : "（未检测到）"));
-    console.log("  [5] 全部目标");
+    console.log("  [5] 只卸 ~/.gemini/config/skills" + (geminiDetected() ? "" : "（未检测到）"));
+    console.log("  [6] 全部目标");
     console.log("  [0] 默认 = " + keysLabel(defaultKeys) + "（回车）");
-    const answer = await ask("选择 [0-5]（回车=0）: ", ["0", "1", "2", "3", "4", "5"], "0");
+    const answer = await ask("选择 [0-6]（回车=0）: ", ["0", "1", "2", "3", "4", "5", "6"], "0");
     const target =
       answer === "0" ? null
-        : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "all" }[answer];
+        : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "gemini", "6": "all" }[answer];
     const targetKeys = resolveTargetKeys(target);
     console.log(`\n即将删除 ${keysLabel(targetKeys)} 里所有指向本仓 skills/ 的链接（外来项不动）。`);
     process.stdout.write("确认执行? [Y/n]: ");

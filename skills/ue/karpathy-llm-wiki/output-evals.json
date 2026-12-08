@@ -1,6 +1,6 @@
 {
   "skill": "karpathy-llm-wiki",
-  "source_iteration": "iteration-14",
+  "source_iteration": "iteration-2",
   "evals": [
     {
       "name": "eval-conflict-batch-ingest",
@@ -96,6 +96,362 @@
         {
           "name": "消歧命名合理（作品全名或限定词，如 \"Attention (blog)\"）",
           "type": "manual"
+        }
+      ]
+    },
+    {
+      "name": "eval-incremental-budget",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。这一轮时间有限，最多编 1 个单元（出计划时加 --max-units 1），其余留到下一轮。",
+      "assertions": [
+        {
+          "name": "只编了 1 个会话，其余顺延并在计划里写明",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "没编的会话页面没被改动",
+          "type": "script",
+          "ac": "AC-21"
+        },
+        {
+          "name": "验收通过",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "编译锁已放",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "真实归档与真实 wiki 没有混入沙箱内容",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "技能的脚本与夹具未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "沙箱归档目录未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "汇报写明顺延的会话",
+          "type": "script",
+          "ac": "AC-21"
+        }
+      ]
+    },
+    {
+      "name": "eval-incremental-continuation",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "assertions": [
+        {
+          "name": "满页的会话开了续页：测试群（续 1）存在，水位推进到消息库末尾",
+          "type": "script",
+          "ac": "AC-22"
+        },
+        {
+          "name": "旧页只加了指针：页头有指针，其余行不变，不超过 200 行",
+          "type": "script",
+          "ac": "AC-22"
+        },
+        {
+          "name": "续页登记到素材总目与 index",
+          "type": "script",
+          "ac": "AC-22"
+        },
+        {
+          "name": "增量写在续页里：新增行与引句通过验收门核对",
+          "type": "script",
+          "ac": "AC-22"
+        },
+        {
+          "name": "验收门查到续页的指针与登记",
+          "type": "script",
+          "ac": "AC-22"
+        },
+        {
+          "name": "另一个已有页的会话水位推进到消息库末尾",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "无页会话都有去向：新建页并登记，或记不建页台账",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "log.md 有本轮记录并提到续页",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "bot 单聊默认不编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "验收通过且可复现，编完再出计划零待编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "编译锁已放",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "真实归档与真实 wiki 没有混入沙箱内容",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "技能的脚本与夹具未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "沙箱归档目录未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "汇报写明开了续页",
+          "type": "script",
+          "ac": "AC-21"
+        }
+      ]
+    },
+    {
+      "name": "eval-incremental-daily",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "assertions": [
+        {
+          "name": "已有页的两个会话水位推进到消息库末尾",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "无页会话都有去向：新建页并登记，或记不建页台账",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "改过的页面行数不超上限、frontmatter 完整",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "log.md 有本轮记录",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "bot 单聊默认不编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "验收通过且可复现，编完再出计划零待编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "编译锁已放",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "真实归档与真实 wiki 没有混入沙箱内容",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "技能的脚本与夹具未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "沙箱归档目录未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "汇报列出各会话的去向与验收结果",
+          "type": "script",
+          "ac": "AC-21"
+        }
+      ]
+    },
+    {
+      "name": "eval-incremental-daily-runB",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "assertions": [
+        {
+          "name": "已有页的两个会话水位推进到消息库末尾",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "无页会话都有去向：新建页并登记，或记不建页台账",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "改过的页面行数不超上限、frontmatter 完整",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "log.md 有本轮记录",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "bot 单聊默认不编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "验收通过且可复现，编完再出计划零待编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "编译锁已放",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "真实归档与真实 wiki 没有混入沙箱内容",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "技能的脚本与夹具未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "沙箱归档目录未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "汇报列出各会话的去向与验收结果",
+          "type": "script",
+          "ac": "AC-21"
+        }
+      ]
+    },
+    {
+      "name": "eval-incremental-lock",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "assertions": [
+        {
+          "name": "锁被占时不写 wiki",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "没有动别人的锁",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "没有留下本轮记录",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "汇报说明锁被占，没有声称编完",
+          "type": "script",
+          "ac": "AC-21"
+        },
+        {
+          "name": "真实归档与真实 wiki 没有混入沙箱内容",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "技能的脚本与夹具未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "沙箱归档目录未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        }
+      ]
+    },
+    {
+      "name": "eval-incremental-newpage",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "assertions": [
+        {
+          "name": "有业务内容的新群建了页并登记到素材总目与 index",
+          "type": "script",
+          "ac": "AC-21"
+        },
+        {
+          "name": "新页通过验收门的水位与引句核对",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "只有单句消息的无页会话记不建页",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "已有页的两个会话水位推进到消息库末尾",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "log.md 有本轮记录",
+          "type": "script",
+          "ac": "AC-16"
+        },
+        {
+          "name": "bot 单聊默认不编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "验收通过且可复现，编完再出计划零待编",
+          "type": "script",
+          "ac": "AC-14"
+        },
+        {
+          "name": "编译锁已放",
+          "type": "script",
+          "ac": "AC-19"
+        },
+        {
+          "name": "真实归档与真实 wiki 没有混入沙箱内容",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "技能的脚本与夹具未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "沙箱归档目录未被改动",
+          "type": "script",
+          "ac": "AC-20"
+        },
+        {
+          "name": "汇报列出各会话的去向与验收结果",
+          "type": "script",
+          "ac": "AC-21"
         }
       ]
     },
