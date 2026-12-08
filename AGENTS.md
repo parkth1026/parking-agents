@@ -15,6 +15,8 @@
 
 ## Agent skills
 
+建设项目 Harness 或评估 pstack 技能时，从[首批技能与项目样本](skills/pstack/README.md)进入。
+
 ### Issue tracker
 
 Issues and specs are tracked in GitHub Issues. See `docs/agents/issue-tracker.md`.

@@ -1,0 +1,17 @@
+# 卸载本仓技能
+
+## Sub-features
+
+移除本仓链接并保留用户已有的外部技能。
+
+## How to get to it (user POV)
+
+卸载 CLI 的 `--target agents`。
+
+## Driving it with Node
+
+Preconditions: 仅在驱动新建的临时用户目录中，已有本仓 why 链接和外部技能。执行 `node scripts/uninstall-skills.mjs --target agents`。重新列出目录，并打开外部 SKILL.md 与卸载前比较。
+
+## Gotchas
+
+卸载命令处理该目标中属于本仓的所有链接。复现实验请运行技能提供的隔离驱动。
