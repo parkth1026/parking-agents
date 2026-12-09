@@ -167,6 +167,29 @@ test('plugin layout archives only the scoped paths and publishes the selected sk
   assert.deepEqual(discoverSkills(path.join(f.workspace, 'skills')).map(s => s.name), ['core']);
 });
 
+test('excluded upstream files are neither archived nor published, and a stale exclude fails loudly', t => {
+  const f = fixture(t, 'plugin');
+  f.put('.claude/skills/core/scripts/.coverage', 'coverage junk');
+  f.put('.claude/skills/core/fonts/a.ttf', 'font');
+  const ref = f.commit();
+  f.config.sources.fixture.exclude = ['.claude/skills/core/scripts/.coverage'];
+  const p = f.plan(ref); assert.deepEqual(p.blockers, []); f.apply(p);
+  for (const root of ['third-party/upstream/fixture/.claude/skills', 'skills/plugin']) {
+    assert.ok(!fs.existsSync(path.join(f.workspace, root, 'core/scripts/.coverage')), root);
+    assert.ok(fs.existsSync(path.join(f.workspace, root, 'core/fonts/a.ttf')), root);
+  }
+  assert.match(fs.readFileSync(path.join(f.workspace, 'skills/plugin/UPSTREAM.md'), 'utf8'), /排除：\.claude\/skills\/core\/scripts\/\.coverage/);
+  assert.equal(checkSource({ workspace: f.workspace, config: f.config, sourceId: 'fixture', sourceRoot: f.sourceRoot }).failures.length, 0);
+  f.git('rm', '-q', '.claude/skills/core/scripts/.coverage');
+  assert.throws(() => f.plan(f.commit()), /Exclude drift: \.claude\/skills\/core\/scripts\/\.coverage/);
+  f.config.sources.fixture.exclude = ['../outside'];
+  assert.throws(() => f.plan(), /Unsafe exclude entry/);
+  f.config.sources.fixture.exclude = ['README.md'];
+  assert.throws(() => f.plan(), /exclude entry README.md is outside paths/);
+  f.config.sources.fixture.exclude = ['LICENSE', 'LICENSE'];
+  assert.throws(() => f.plan(), /exclude has duplicate entries/);
+});
+
 test('layout policy mistakes fail loudly instead of publishing nothing', t => {
   const f = fixture(t, 'plugin');
   f.config.sources.fixture.include = ['core/extra'];

@@ -5,5 +5,6 @@
 - commit 日期：2026-08-14T00:08:23+07:00
 - 仓库：https://github.com/nextlevelbuilder/ui-ux-pro-max-skill
 - 同步范围：. + .claude/skills + LICENSE
+- 排除：.claude/skills/ui-styling/scripts/.coverage
 
 由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改。

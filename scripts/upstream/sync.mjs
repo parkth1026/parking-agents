@@ -127,7 +127,13 @@ const pinTag = (snapshot, previous) => {
 
 /** Converter output plus the generated version record, shared by plan and apply. */
 function convertSnapshot(sourceId, source, snapshot) {
-  const converted = convert(source, snapshot.files);
+  // Excludes drop upstream junk from archive and publication alike.
+  const files = new Map(snapshot.files);
+  for (const p of source.exclude ?? []) {
+    if (snapshot.materializedLinks.some(link => link.path === p)) throw new Error(`Exclude entry is an upstream link: ${p}`);
+    if (!files.delete(p)) throw new Error(`Exclude drift: ${p} is not in the upstream snapshot; remove it from exclude`);
+  }
+  const converted = convert(source, files);
   const scope = [source.subdir, ...(source.paths ?? [])].join(' + ');
   const record = [
     `# ${sourceId} 上游版本`, '',
@@ -135,7 +141,8 @@ function convertSnapshot(sourceId, source, snapshot) {
     `- commit：${snapshot.commit}`,
     `- commit 日期：${snapshot.committedAt}`,
     `- 仓库：${source.url.replace(/\.git$/, '')}`,
-    `- 同步范围：${scope}`, '',
+    `- 同步范围：${scope}`,
+    ...(source.exclude ? [`- 排除：${source.exclude.join('、')}`] : []), '',
     '由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改。', ''
   ].join('\n');
   const recordPath = `${source.target}/UPSTREAM.md`;
@@ -144,20 +151,26 @@ function convertSnapshot(sourceId, source, snapshot) {
   return converted;
 }
 
+/** Optional policy lists must be non-empty when present, with every entry a safe relative path. */
+function optionalPathList(source, key, hint) {
+  const list = source[key];
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || !list.length) throw new Error(`${key} must be a non-empty list${hint}`);
+  for (const p of list) assertSafeRelative(p, `${key} entry`);
+  if (new Set(list).size !== list.length) throw new Error(`${key} has duplicate entries`);
+  return list;
+}
+
 function validateSource(source, workspace) {
   if (source.skillsRoot !== undefined) assertSafeRelative(source.skillsRoot, 'skillsRoot');
   const depth = source.skillDepth ?? 1;
   if (!Number.isInteger(depth) || depth < 1) throw new Error('skillDepth must be a positive integer');
-  if (source.paths !== undefined) {
-    if (!Array.isArray(source.paths) || !source.paths.length) throw new Error('paths must be a non-empty list');
-    for (const p of source.paths) assertSafeRelative(p, 'source path');
+  const paths = optionalPathList(source, 'paths', '');
+  for (const p of optionalPathList(source, 'exclude', ' of upstream file paths relative to subdir')) {
+    if (paths.length && !paths.some(scope => p === scope || p.startsWith(scope + '/'))) throw new Error(`exclude entry ${p} is outside paths`);
   }
-  if (source.include !== undefined) {
-    if (!Array.isArray(source.include) || !source.include.length) throw new Error('include must be a non-empty list; omit it to publish every skill');
-    for (const id of source.include) {
-      assertSafeRelative(id, 'include entry');
-      if (id.split('/').length !== depth) throw new Error(`include entry ${id} must have ${depth} path segment(s)`);
-    }
+  for (const id of optionalPathList(source, 'include', '; omit it to publish every skill')) {
+    if (id.split('/').length !== depth) throw new Error(`include entry ${id} must have ${depth} path segment(s)`);
   }
   if (typeof source.target !== 'string') throw new Error('Missing source target');
   safePath(workspace, source.target);
