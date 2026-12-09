@@ -93,3 +93,17 @@ behavior.md 转换规则变更时（契约「必须停下来问」项），D-01 
 - 期望侧来源：2026-11-30 首版脚本对合成包的输出，**逐项人工核对后冻结**（各处计数、判定、顺序均与手算一致），路径归一为 `<TMP>` / `<FX>`，`plan.json` 去掉 `generated_at`。门只读期望文件，不重新生成。
 - 防自指验证：篡改 `expected/plan.json`（stale 列表加一项）后门 exit 1，恢复后 exit 0。
 - **不覆盖**：`fetch`、`apply --yes`、`verify`（需飞书写权限与实网）。这三条路径的真实验证记录（2026-11-30，会议「项目推进与分工决策会」27 分钟）：`fetch` 一条命令拉齐两份 docx（JSON+MD）、妙记 AI 产物、妙记逐字稿、3 件媒体（白板按魔数识别为 JPEG）、24 MB 音频；`scan` 在修前快照上复现当日全部词表命中（蒲鸽：逐字稿 ×9、文字记录 docx ×10、智能纪要 docx ×7，并列出当日漏看的妙记待办 ×6、章节 ×2、总结 ×2）；`plan` 47 条全 OK（0 STALE、0 SPLIT）；`verify` 在修后状态抓到 1 处当日手工核验漏掉的残留（妙记逐字稿「AES 7」），`apply --yes` 补修后可写产物残留 0。
+
+## 附录三：token 提取与 L1 一键入口（2026-12-09 新增）
+
+门脚本仍是 `scripts/verify-asr-fixture.mjs`，被测新增两处：`scripts/tokens.mjs`（token 提取，期望手工写在门脚本 `TOKEN_CASES`）；`asr-fix.mjs prepare --dir` 加 `clips --append`（离线，跑在合成包的第二份拷贝上）。
+
+| 产物 | 路径（相对 skill 根） | sha256 |
+| --- | --- | --- |
+| L1 brief 期望 | `tests/fixtures/asr/expected/prepare-brief.md` | `e27b2ee1…fda9` |
+| 自动 + 追加片段期望 | `tests/fixtures/asr/expected/prepare-clips-append.json` | `aa0ba026…371e` |
+
+- 起因：`docToken` 对无捕获组的正则取 `[1]`，恒为 `undefined`，`--minutes-doc` / `--transcript-doc` 两个参数自 2026-11-30 起从未生效（静默回落到 note 查询）。2026-12-09 用真实会议冒烟测试 `prepare --minutes <纪要 docx 链接>` 时发现并修复，随后补进门。
+- L1 期望来源：2026-12-09 脚本对合成包的输出，逐项人工核对后冻结。核对项：4 组词表命中及各处计数与附录二冻结的 `candidates.md` 一致；外文 token 4 个 = `candidates.md` 的 8 个减去词表已覆盖的 3 个再减去纯数字 1 个；段间空档 178 秒（191.18 − 13.2）、按最慢语速约 12 秒（39 字 ÷ 3.2）手算一致；自动片段 181.18–195.18（空档前 10 秒到下一句开始后 4 秒，封顶 14 秒）；追加的手工片段编号接为 C02。路径归一为 `<TMP>`。
+- 防自指验证：篡改期望（命中 4 组改 3 组）后门 exit 1；把 `docToken` 改回取 `[1]` 后门 exit 1（token 3 例 FAIL）；恢复后 exit 0。
+- **不覆盖**：`prepare --minutes`（实网）。真实只读验证（2026-12-09，一场 23 分钟会议）：传智能纪要 docx 链接，脚本从标题解析出会议与日期，`minutes +search` 按所有者加 ±1 天搜到 1 条，`note +detail` 核对 docx token 一致；15 秒完成留底、说话人（3 人）、brief（38 行）、clips（12 条 154 秒）。

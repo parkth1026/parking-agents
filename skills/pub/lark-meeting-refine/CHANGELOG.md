@@ -1,5 +1,18 @@
 # 更新记录
 
+## 2026-12-09
+
+音频核验改为三层漏斗：L1 机械初筛 → L2 窄范围查证（读稿 + 知识库）→ L3 定向切片。全片重转降为可选。2026-12-08 会议（23 分钟）实测：切片只转 206 秒音频（占 15%），约 41 秒；差异报告 275 行（全量并排 809 行）；20 处 A / B 级真值里，切片读到 5 处，全片点到 15 处、读到 7 处。
+
+- **`asr-fix.mjs` 新增 `prepare`**：一条命令留底（默认不下音频）、查妙记说话人、写 `brief.md`（词表命中、称谓词、外文 token、启发式命中、派生媒体）与 `clips.json`。启发式取四种信号：句末悬空的半截句、句中孤立的否定句、否定后 45 字内接肯定、段间空档。「视语境」词条各取首现处做一片。`--dir` 离线重建，`--audio` 补下音频。`clips` 新增 `--append`。
+- **`apply --ai-edits`**：妙记总结（全文）、待办（按 `todo_id`）、docx 总结级行内改写统一收编。干跑写 `apply-plan.json`。写前对写时实况断言（每条 `old` 恰好命中 1 次、`todo_id` 存在、妙记总结自留底后未变），任一条不过则整体不写。`verify` 增加总结级改写的残留校验。
+- **`asr-fix.mjs prepare` 接受 docx 链接**：用户通常粘智能纪要或文字记录的 docx 链接。脚本从 docx 标题解析会议与日期，`minutes +search` 按所有者加 ±1 天搜，再用 `note +detail` 核对 docx token，唯一定位妙记。真实会议只读验证：15 秒完成留底、说话人、brief、clips。
+- **修复 `docToken`**：对无捕获组的正则取 `[1]`，恒为 `undefined`，`--minutes-doc` / `--transcript-doc` 自 2026-11-30 起从未生效。token 提取移到 `scripts/tokens.mjs`，回归门 `verify-asr-fixture.mjs` 补 4 例手工期望，并新增 `prepare --dir` 与 `clips --append` 的 2 份冻结期望（登记见 `tests/fixtures/fixture-verification.md` 附录三）。
+- **`recheck.py` 重写**：按片段起点 seek 解码，不解码全片；Whisper 与 Paraformer 双路；读域文件 `asr` 节；stdout 只列差异。新增 `recheck_paraformer.py`。
+- **`multi_compare.py` 默认只列实质差异**（`--all` 才写全量并排），分七节，同时打印 stdout。句界改由全文一次字符对齐映射：逐句窗口定不了句首、句尾被听错的词，而那正是证据。新增共享模块 `asr_text.py` 与回归自测 `selftest.py`。
+- **`SKILL.md` 改为渐进披露**（130 行）：模式 A 的流水线细节下沉到新文件 `references/mode-a-details.md`，模式 B 写三层漏斗。命令里的脚本路径统一用技能根目录变量 `K`（原写法 `.agents/skills/lark-meeting-refine/…` 相对 cwd，在证据仓库下不存在该链接，照抄必然报找不到模块）。`references/fix-asr.md`、`references/asr-second-opinion.md` 同步。
+- 新记的坑：Whisper 提示词会回声，可用格式只有「会议录音。会上提到了X。」；Python 的 `\s` 会删 `\x1c`–`\x1f`；Windows 排序键不是拼音。
+
 ## 2026-12-08
 
 来自 2026-12-08 一场 23 分钟研讨会全流程（模式 A + 4 路原音核验 + 模式 B 原地写回）复盘的 4 项加固：
