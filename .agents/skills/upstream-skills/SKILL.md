@@ -43,17 +43,17 @@ description: 收纳外部技能仓库到 skills/third-party/ 并持续巡检、�
 
 ## 分支 B：巡检与持续更新（Status & Update）
 
-1. **免克隆远端巡检**：
+1. **确认目标版本与 `<source-root>`**：
+   - **远端 HTTPS 巡检**（用户未指定本机参考克隆目录时）：
+     ```sh
+     node scripts/sync-upstream-skills.mjs status --source all
+     ```
+     （也可传单个 `--source <id>`。）输出每个来源当前锁定的 `lockedTag` / `lockedCommit`、远端最新语义化标签 `latestTag`、远端 `remoteHead` 以及 `upToDate`。若用户只是询问更新情况，汇总列出 `upToDate: false` 的来源、当前版本与远端目标版本，请用户确认要升级哪些来源；确认升级后运行 `node scripts/sync-upstream-skills.mjs fetch --source <id>`，以 `.upstream-sync/cache/<id>.git` 作为 `<source-root>`。
+   - **本机参考克隆升级**（用户已给出本机参考克隆目录时）：直接将该本机目录作为 `<source-root>`，**跳过 `status` 与 `fetch`**（避免无意义的联网请求），改用 `node .agents/skills/upstream-skills/scripts/inspect-repo.mjs --repo <source-root>` 读取 `latestMergedTag` 确认最新正式版 release tag。
+2. **锁定目标 `<ref>` 并生成升级计划**：
+   按来源接入原则，**有新正式版 release tag 时 `<ref>` 优先取该 release tag（如 `v1.1.0`），不要盲目锁在 tag 之后尚未发版的 `HEAD` 开发提交上**；仅当上游从不打 tag 或用户明确指定 commit 时才取 `HEAD` / commit：
    ```sh
-   node scripts/sync-upstream-skills.mjs status --source all
-   ```
-   （也可传单个 `--source <id>`。）输出每个来源当前锁定的 `lockedTag` / `lockedCommit`、远端最新语义化标签 `latestTag`、远端 `remoteHead` 以及 `upToDate`。
-   - 若用户只是询问更新情况：汇总列出 `upToDate: false` 的来源、当前版本与远端目标版本，请用户确认要升级哪些来源。
-2. **执行单源或按批升级**：
-   对每个确认升级的来源 `<id>`（有新 release tag 时目标 `<ref>` 取 `latestTag`，无 tag 来源取 `remoteHead` 或用户指定的 commit）：
-   ```sh
-   node scripts/sync-upstream-skills.mjs fetch --source <id>
-   node scripts/sync-upstream-skills.mjs plan --source <id> --source-root .upstream-sync/cache/<id>.git --ref <ref> --out .upstream-sync/<id>-update.json
+   node scripts/sync-upstream-skills.mjs plan --source <id> --source-root <source-root> --ref <ref> --out .upstream-sync/<id>-update.json
    ```
 3. **审阅计划与异常消解**：
    - 阅读计划输出中的 `changes`、`blockers` 与 `report`。
@@ -62,7 +62,7 @@ description: 收纳外部技能仓库到 skills/third-party/ 并持续巡检、�
    ```sh
    node scripts/sync-upstream-skills.mjs apply --plan .upstream-sync/<id>-update.json
    git add -A skills/third-party/<id> third-party/upstream/<id> config/upstream-skills.json config/upstream-skills.lock.json
-   node scripts/sync-upstream-skills.mjs check --source <id> --source-root .upstream-sync/cache/<id>.git
+   node scripts/sync-upstream-skills.mjs check --source <id> --source-root <source-root>
    ```
    注意：若上游删除了旧文件，必须用 `git add -A` 把受管目录下的删除一并暂存，确保工作区与暂存区一致以通过 `pre-commit` 钩子。
 

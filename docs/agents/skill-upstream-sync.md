@@ -88,11 +88,11 @@ node scripts/verify-upstream-sync.mjs --pstack-root 'G:\GIT\AI_WorkFlow_ref\0.sk
 
 源码目录保持 `tdd`、`teach`、`unslop`，只有 pstack 三个技能的声明与安装名分别为 `pstack-tdd`、`pstack-teach`、`pstack-unslop`。`.install-name` 是安装器读取的显式映射；不存在该文件时保持原有目录命名方式。
 
-因此 `../tdd/SKILL.md` 仍指向同一来源的目录，Matt 的 `tdd`、`teach` 和 pub 的 `unslop` 可以同时保留。转换器只改写已知形式的技能调用，保留普通英语、历史链接和原始目录引用；静态资源引用按来源到产物的路径映射重定位。
+因此 `../tdd/SKILL.md` 仍指向同一来源的目录，Matt 的 `tdd`、`teach` 和 `third-party/unslop` 的 `unslop` 可以同时保留。转换器只改写已知形式的技能调用，保留普通英语、历史链接和原始目录引用；静态资源引用按来源到产物的路径映射重定位。
 
 新增的未分类斜杠引用阻断更新。`reviewedSlashTokens` 记录为什么该词是外部能力、宿主指令或示例路径；列入表中不代表这个能力已在当前宿主可用。动态路径会列在报告里，不能用静态路径检查冒充实机验证。
 
-已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。例如 automate-me 的描述中 `create-skill + unslop` 也需要指向 pstack 的写作技能，而非 pub 的界面技能。
+已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。例如 automate-me 的描述中 `create-skill + unslop` 也需要指向 pstack 的写作技能，而非 `third-party/unslop` 的界面技能。
 
 ## 支持边界
 

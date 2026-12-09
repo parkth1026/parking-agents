@@ -5,7 +5,7 @@
 ## 目录结构
 
 ```
-skills/                  # ★ 唯一安装源：分类=顶层目录，63 个技能
+skills/                  # ★ 唯一安装源：分类=顶层目录（各分类数量见下表）
 ├── deprecated/ in-progress/    # 生命周期分类，默认不安装
 ├── life/ product/ pub/ third-party/ ue/ workflow/
 │   └── <分类>/<名字>/SKILL.md  （third-party 保持上游结构：third-party/<来源>/[<组>/]<名字>/）
