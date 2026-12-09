@@ -1,12 +1,20 @@
-# 更新 pstack 与 Matt 技能
+# 第三方技能上游同步
 
-关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)。同步由零依赖 Node 脚本执行，不需要模型。
+关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)。同步由零依赖 Node 脚本执行，不需要模型。当前来源：pstack、mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill。
+
+## 来源接入原则
+
+- **第三方技能一律走同步管线**：放进 `skills/third-party/<来源>/`，不手工复制进其他分类。手工副本会混入上游的不同版本，也绕开工具名豁免和版本记录。本地改过、已成为自有分支的副本（如 pub 的 `humanizer-zh`）不算第三方，留在原分类。
+- **名字用上游原名**：来源 id 与 `skills/third-party/` 下的目录用上游仓库名，技能目录用 SKILL.md 声明的 `name`，不缩写。
+- **结构保持上游原样**：技能根目录以下的分组照搬（如 `mattpocock-skills/engineering/tdd/`）；仓库根本身就是技能时（`"skillsRoot": "."`），发布到 `<来源>/<声明名>/`。
+- **发布范围以上游官方安装逻辑为准**：先读插件清单、CLI 安装模板或 README 的安装段，确认默认装哪些技能，把依据写进 `limitations`。上游默认装全部就省略 `include`；上游要求按需手动复制的（如 nuwa-skill 的人物示例）不发布。
+- **版本锁发布 tag**：有 release tag 就 `--ref <tag>`，没有才锁 commit。
 
 ## 文件的职责
 
 - `config/upstream-skills.json`：远端、初始 commit、选取策略、安装名映射、已分类的斜杠引用。
 - `config/upstream-skills.lock.json`：当前实际采用的 commit、转换器指纹和受管文件哈希。后续默认采用该版本，避免退回初始版本。
-- `third-party/upstream/<来源>/`：原版仓库里所需那个文件夹（`subdir` 加可选 `paths`）在锁定 commit 下的逐字节快照（`exclude` 列出的文件除外，写在 `UPSTREAM.md`）；安全的源内符号链接展开为普通文件，并在迁移报告中列明。发布产物引用的上游文档落在这里。三个来源都保留快照；发布产物打过补丁时（如 ui-ux-pro-max-skill 的 SKILL.md），快照是唯一与上游逐字节一致的原件。`"archive": false` 只用于确实不需要原件的来源。
+- `third-party/upstream/<来源>/`：原版仓库里所需那个文件夹（`subdir` 加可选 `paths`）在锁定 commit 下的逐字节快照（`exclude` 列出的文件除外，写在 `UPSTREAM.md`）；安全的源内符号链接展开为普通文件，并在迁移报告中列明。发布产物引用的上游文档落在这里。各来源都保留快照；发布产物打过补丁时（如 ui-ux-pro-max-skill 的 SKILL.md），快照是唯一与上游逐字节一致的原件。`"archive": false` 只用于确实不需要原件的来源。
 - `skills/third-party/<来源>/`：安装用产物，保持上游技能根目录下的原有结构（如 `mattpocock-skills/engineering/tdd/`）。`UPSTREAM.md` 记录同步版本：锁定 commit 上有 tag 记 tag，否则记 commit；lock 的 `tag` 字段同源。改 `target` 后重新 plan/apply，工具会删除旧位置的受管文件并在新位置写入。不要直接修改受管文件；修订转换规则后重新生成。目录内已有的手工 README、未纳管文件不会被批量清除。
 - `.upstream-sync/`：不提交的计划、缓存、互斥锁和失败恢复日志。
 
@@ -24,6 +32,8 @@ node scripts/sync-upstream-skills.mjs check --source pstack --source-root 'G:\GI
 
 Matt 使用相同流程，`--source mattpocock-skills`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills`。
 
+nuwa-skill 的仓库根就是 `huashu-nuwa` 技能，锁 `v2.0.2`；`paths` 只取 SKILL.md 及它链接到的 `references`、`scripts`、`COMMUNITY.md`、`CONTRIBUTING.md`、`LICENSE`。上游 README 让人按需复制 `examples/` 里的人物技能，所以不同步也不安装；发布技能内再出现 SKILL.md 时同步报 `Nested skill` 并停下。
+
 ui-ux-pro-max-skill 同理，`--source ui-ux-pro-max-skill`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\ui-ux-pro-max-skill`，锁定发版 tag（`--ref v2.15.0`）。`paths` 只取 `.claude/skills` 与 `LICENSE`，`exclude` 去掉误提交的 `.coverage`（上游 CLI 打包也剔除它），`canvas-fonts` 保留，7 个技能全部发布，与上游插件清单和 `uipro init` 一致。
 
 来源布局写在配置里：`skillsRoot`（技能所在目录，默认 `skills`）、`skillDepth`（技能标识占几段路径，默认 1，Matt 为 2）、`include`（省略即全部发布）、`paths`（快照只取原版仓库里的这些路径）、`exclude`（从快照和发布中剔除的上游文件，写相对 `subdir` 的完整文件路径，须落在 `paths` 内且不能是符号链接；上游删掉该文件后同步会报 `Exclude drift`，提醒你删掉这条，例如 ui-ux-pro-max-skill 误提交的 `ui-styling/scripts/.coverage`）、`archive`（快照目录，或 `false` 不留快照）、`limitations`（写进计划报告的已知限制）。来源 id 与目录名用上游原名。新增来源只改配置，不改转换器。
@@ -34,6 +44,18 @@ ui-ux-pro-max-skill 同理，`--source ui-ux-pro-max-skill`，参考根为 `G:\G
 
 首次迁移允许接管与原版完全相同、或仅换行符不同的旧文件；其他本地差异必须先转为明确规则。之后受管文件的本地修改或删除一律阻断。
 
+## 改了转换器或来源配置之后
+
+`check` 报 `Converter changed` 或 `Source policy changed` 时，按锁定 commit 重建全部来源：
+
+```powershell
+node scripts/sync-upstream-skills.mjs fetch --source <id>          # 每个来源首次需要，之后可跳过
+node scripts/sync-upstream-skills.mjs rebuild --source all          # 只刷新 lock 的直接应用；有文件变化的列出来，退出码 1
+node scripts/sync-upstream-skills.mjs rebuild --source all --apply  # 审过上一步列出的 changes 后再应用
+```
+
+`rebuild` 逐个来源当场规划、当场应用，不会出现一个来源的 apply 让其他来源的计划过期。手写 plan/apply 批量处理多个来源时，每次 apply 之后都要重新 plan。
+
 ## 新机器和 CI
 
 普通使用者拉取本仓即可获得已经适配的产物，不必获取两个参考仓库。
@@ -43,7 +65,7 @@ node scripts/sync-upstream-skills.mjs check --source all
 node --test tests/skills/test-upstream-sync.mjs
 ```
 
-第一条检查本地完整性；它不表示已联网重建上游。需要重建时：
+第一条检查本地完整性，也核对每个受管文件都在 git 索引里：上游带来的 `.coverage`、`__pycache__` 一类文件会被 `.gitignore` 挡住，新克隆就会缺文件，这时按提示 `git add -f`，或者用 `exclude` 排除。它不表示已联网重建上游。`npm test` 包含这两步；pre-commit 在暂存区涉及同步配置、转换器或第三方产物时自动运行它们，CI（`.github/workflows/test.yml`）每次推送运行完整 `npm test`。需要重建时：
 
 ```powershell
 node scripts/sync-upstream-skills.mjs fetch --source pstack

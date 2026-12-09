@@ -1,0 +1,17 @@
+# Runs the repository gate (npm test) on every push and pull request.
+# Windows matches the maintainer's box: junction installs and CRLF checkouts are exercised as used.
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test

@@ -96,6 +96,10 @@ const ALLOWLIST = [
 	// ("宿主没有该工具时退化为编号文本") — naming the tool is the information.
 	// check:repo does not scan workflow/.
 	"skills/workflow/workflow-interview/references/asking.md",
+	// Per-host recipe for pinning the eval model: the Codex spawn_agent call and
+	// its model/reasoning_effort parameters ARE the content. check:repo does not
+	// scan workflow/.
+	"skills/workflow/parking-skill-creator/references/eval-models.md",
 ];
 
 const failures = [];

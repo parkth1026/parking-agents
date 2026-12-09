@@ -99,6 +99,25 @@
         "ui-ux-pro-max/SKILL.md runs search.py relative to the skill folder instead of the Claude-plugin-only ${CLAUDE_PLUGIN_ROOT} path.",
         "Scripts need Python 3 (standard library only) as python, python3 or py -3; design needs third-party image API keys (GEMINI, MuAPI, UberLLM, Atlas)."
       ]
+    },
+    "nuwa-skill": {
+      "url": "https://github.com/alchaincyf/nuwa-skill.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "references", "scripts", "COMMUNITY.md", "CONTRIBUTING.md", "LICENSE"],
+      "ref": "1723347cb54bcfdd63908df141ac9d87a92f3f33",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/nuwa-skill",
+      "target": "skills/third-party/nuwa-skill",
+      "reviewedSlashTokens": {
+        "answers-a": "Path segment of [路径]/answers-a.md in the blind validation playbook, not a command",
+        "answers-b": "Path segment of [路径]/answers-b.md in the blind validation playbook, not a command",
+        "holdout": "Path segment of research/holdout.md, the sealed validation sample, not a command"
+      },
+      "limitations": [
+        "The repository root is the huashu-nuwa skill; only SKILL.md and the files it links (references, scripts, COMMUNITY.md, CONTRIBUTING.md, LICENSE) are synced.",
+        "The examples/ persona skills are not synced or installed: upstream README installs them by copying one folder on demand, so they stay in the upstream repository.",
+        "Scripts need Python 3 and, for subtitles, yt-dlp; research steps need a web search capability on the host."
+      ]
     }
   }
 }

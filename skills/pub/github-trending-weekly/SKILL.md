@@ -109,7 +109,7 @@ workspace 与 port/host 同走「配置」（CLI > 环境层 > 缺省）。
 
 - viewer：`http://127.0.0.1:8788/`（与双击 index.html 同一 viewer；`/data.js` 按请求实时生成，服务常开也能看到最新采集）
 - `/backfill/` — workspace 的 `backfill/index.html`（缺周回填 presence 页，自包含，存在才挂载）
-- JSON API（curl / agent 浏览器工具 / WebFetch 均可）：
+- JSON API（curl / agent 浏览器工具 / 网页抓取均可）：
   - `GET /api/weeks` — 全部周摘要（counts/top1/has_analysis）
   - `GET /api/weeks/:id` — 单周完整快照；`/api/weeks/:id/analysis` — 该周分析 markdown
   - `GET /api/repos` — 全部上榜仓库摘要；`GET /api/repos/:owner__repo` — 单仓库累计历史

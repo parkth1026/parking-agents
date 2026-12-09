@@ -37,7 +37,7 @@ CLI 定位链（PATH → 默认安装位 → 注册表 → 其他盘）是上游
 | AC-2 | 实机冒烟：XML 直写 + PNG 导出 + url 生成三条路径通过 | ✅ 2026-10-08（26.1.1 上即通过） |
 | AC-3 | Desktop 升级后 Mermaid 转换与 ELK 布局通过 | ✅ 2026-10-08 升级 32.3.0 后：mmd→drawio 6636B、ELK 坐标 100,100→12,12、mmd→drawio→png 23442B |
 | AC-4 | 安装器 `--target both --skills drawio` 双目标可见；`~/.codex/skills/drawio` junction 可达 | ✅ 2026-10-08 三路挂载 + junction 下 run-tests 28 项全绿 |
-| AC-5 | 仓级门禁：no-tool-names / discovery / check:repo 对本技能零命中 | ✅ drawio 无一条失败；仓内存量红（nuwa-skill 嵌套与命名、多技能 WebSearch/WebFetch 字样）系既有问题 |
+| AC-5 | 仓级门禁：no-tool-names / discovery / check:repo 对本技能零命中 | ✅ drawio 无一条失败；仓内存量红（nuwa-skill 嵌套与命名、多技能宿主工具名字样）系既有问题 |
 
 ## 迭代记录
 

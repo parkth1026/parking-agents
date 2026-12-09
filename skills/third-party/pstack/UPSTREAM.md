@@ -6,4 +6,4 @@
 - 仓库：https://github.com/cursor/plugins
 - 同步范围：pstack
 
-由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改。
+由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改；规则与操作见 `docs/agents/skill-upstream-sync.md`。

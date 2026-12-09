@@ -12,7 +12,13 @@ const runtime = '.upstream-sync';
 export const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const readJSON = p => JSON.parse(fs.readFileSync(p, 'utf8'));
-const git = (root, args, options = {}) => execFileSync('git', ['-C', root, ...args], { windowsHide: true, maxBuffer: 128 * 1024 * 1024, ...options });
+// Strip repo-binding Git variables (such as GIT_DIR set by hooks) so `git -C <root>` always targets `root`.
+export const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => ![
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_DIR', 'GIT_GRAFT_FILE',
+  'GIT_IMPLICIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS',
+  'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX', 'GIT_REPLACE_REF_BASE', 'GIT_SHALLOW_FILE', 'GIT_WORK_TREE'
+].includes(k)));
+const git = (root, args, options = {}) => execFileSync('git', ['-C', root, ...args], { env: gitEnv, windowsHide: true, maxBuffer: 128 * 1024 * 1024, ...options });
 const toolHash = () => hash(Buffer.concat([...['sync.mjs', 'adapters.mjs', '../skill-links.mjs'].map(p => new URL(p, import.meta.url)), ...runtimeInputs].map(p => fs.readFileSync(p))));
 const fold = p => p.normalize('NFC').toLowerCase();
 
@@ -143,7 +149,7 @@ function convertSnapshot(sourceId, source, snapshot) {
     `- 仓库：${source.url.replace(/\.git$/, '')}`,
     `- 同步范围：${scope}`,
     ...(source.exclude ? [`- 排除：${source.exclude.join('、')}`] : []), '',
-    '由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改。', ''
+    '由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改；规则与操作见 `docs/agents/skill-upstream-sync.md`。', ''
   ].join('\n');
   const recordPath = `${source.target}/UPSTREAM.md`;
   if (converted.outputs.has(recordPath)) throw new Error(`Generated version record collides with an output: ${recordPath}`);
@@ -162,7 +168,9 @@ function optionalPathList(source, key, hint) {
 }
 
 function validateSource(source, workspace) {
-  if (source.skillsRoot !== undefined) assertSafeRelative(source.skillsRoot, 'skillsRoot');
+  if (source.skillsRoot === '.') {
+    for (const key of ['include', 'skillDepth', 'installNames']) if (source[key] !== undefined) throw new Error(`A root skill source cannot set ${key}`);
+  } else if (source.skillsRoot !== undefined) assertSafeRelative(source.skillsRoot, 'skillsRoot');
   const depth = source.skillDepth ?? 1;
   if (!Number.isInteger(depth) || depth < 1) throw new Error('skillDepth must be a positive integer');
   const paths = optionalPathList(source, 'paths', '');
@@ -340,12 +348,38 @@ export function applyPlan({ workspace, config, plan }) {
   });
 }
 
-export function checkSource({ workspace, config, sourceId, sourceRoot }) {
-  const source = sourceFor(config, sourceId, workspace);
+/** Tracked paths under roots, or null outside a Git work tree (isolated fixtures, exported copies). */
+function gitIndex(workspace, roots) {
+  // An empty prefix means the workspace is the work tree root; asking Git avoids comparing path spellings.
+  try {
+    if (git(workspace, ['rev-parse', '--show-prefix'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== '') return null;
+  } catch { return null; }
+  return new Set(git(workspace, ['ls-files', '-z', '--', ...roots], { encoding: 'utf8' }).split('\0').filter(Boolean));
+}
+
+/** The fetch command's mirror for a source; rebuild reads it by default. */
+export const cachePath = (workspace, sourceId) => safePath(workspace, `.upstream-sync/cache/${sourceId}.git`);
+
+function lockedEntry(workspace, sourceId) {
   const locked = loadState(workspace).sources[sourceId];
   if (!locked) throw new Error(`No applied baseline for ${sourceId}`);
+  return locked;
+}
+
+/** Replays the locked commit. Applies when only the lock changes; output changes wait for applyChanges after review. */
+export function rebuildSource({ workspace, config, sourceId, sourceRoot, applyChanges = false }) {
+  const locked = lockedEntry(workspace, sourceId);
+  const plan = makePlan({ workspace, config, sourceId, sourceRoot, ref: locked.commit });
+  if (plan.blockers.length || (plan.changes.length && !applyChanges)) return { sourceId, applied: false, plan };
+  applyPlan({ workspace, config, plan });
+  return { sourceId, applied: true, plan };
+}
+
+export function checkSource({ workspace, config, sourceId, sourceRoot }) {
+  const source = sourceFor(config, sourceId, workspace);
+  const locked = lockedEntry(workspace, sourceId);
   const failures = [];
-  if (locked.generatorHash !== toolHash()) failures.push('Converter changed; rebuild and apply the locked commit');
+  if (locked.generatorHash !== toolHash()) failures.push('Converter changed; run `rebuild --source all`');
   if (locked.configHash !== hash(json(source))) failures.push('Source policy changed; regenerate and apply');
   for (const [p, expected] of Object.entries(locked.files)) {
     if (!inOutput(p, source)) {
@@ -354,12 +388,16 @@ export function checkSource({ workspace, config, sourceId, sourceRoot }) {
     }
     if (fileHash(workspace, p) !== expected) failures.push(`Modified/missing: ${p}`);
   }
+  const indexed = gitIndex(workspace, [source.archive, source.target].filter(Boolean));
+  if (indexed) for (const p of Object.keys(locked.files)) {
+    if (inOutput(p, source) && !indexed.has(p)) failures.push(`Managed file not in the git index (ignored by .gitignore? use git add -f): ${p}`);
+  }
   if (sourceRoot) {
     const rebuilt = makePlan({ workspace, config, sourceId, sourceRoot, ref: locked.commit });
     if (json(rebuilt.outputs) !== json(locked.files)) failures.push('Locked commit does not reproduce the managed output');
     failures.push(...rebuilt.blockers.map(b => `${b.path}: ${b.reason}`));
   }
-  return { sourceId, commit: locked.commit, files: Object.keys(locked.files).length, rebuilt: Boolean(sourceRoot), failures };
+  return { sourceId, commit: locked.commit, files: Object.keys(locked.files).length, rebuilt: Boolean(sourceRoot), indexChecked: indexed !== null, failures };
 }
 
 export const defaultWorkspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

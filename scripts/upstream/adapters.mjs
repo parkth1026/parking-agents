@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { runtimeFiles, runtimeBootstrap } from './runtime.mjs';
+import { declaredName } from '../skill-links.mjs';
 
 export const adapterVersion = 5;
 const posix = path.posix;
@@ -21,11 +22,16 @@ export function convert(source, files) {
     if (actual !== patch.count) throw new Error(`Patch drift: ${patch.path}; expected ${patch.count} occurrence(s), found ${actual}`);
   }
   if (source.archive) for (const [p, bytes] of files) add(`${source.archive}/${p}`, bytes, p);
-  const prefix = `${source.skillsRoot ?? 'skills'}/`;
+  // skillsRoot "." means the repository root is itself one skill; it publishes under its declared name.
+  const rootName = source.skillsRoot === '.' && files.has('SKILL.md') ? declaredName(files.get('SKILL.md').toString('utf8')) : null;
+  // The declared name becomes a directory and an install name, so it must be one safe segment.
+  if (rootName !== null && !/^[a-z0-9][a-z0-9-]*$/.test(rootName ?? '')) throw new Error(`Root SKILL.md declares an unusable skill name: ${rootName}`);
+  const prefix = source.skillsRoot === '.' ? '' : `${source.skillsRoot ?? 'skills'}/`;
   const depth = source.skillDepth ?? 1;
   const skillPattern = new RegExp(`^${escape(prefix)}(?:[^/]+/){${depth}}SKILL\\.md$`);
-  const available = [...files.keys()].filter(p => skillPattern.test(p)).map(p => p.slice(prefix.length, -'/SKILL.md'.length));
-  if (!available.length) throw new Error(`No skills found under ${prefix}; check skillsRoot, skillDepth and paths`);
+  const available = source.skillsRoot === '.' ? (rootName ? [rootName] : [])
+    : [...files.keys()].filter(p => skillPattern.test(p)).map(p => p.slice(prefix.length, -'/SKILL.md'.length));
+  if (!available.length) throw new Error(`No skills found under ${prefix || 'the source root'}; check skillsRoot, skillDepth and paths`);
   const selected = source.include ?? available; // Without include, every skill is published.
   // A removed directory can represent a legitimate upstream deletion. Report it;
   // the transaction only deletes previous managed, unmodified files.
@@ -34,9 +40,15 @@ export function convert(source, files) {
   // Upstream layout below skillsRoot is kept as-is (target/<group>/<skill>).
   const published = new Map();
   for (const p of files.keys()) {
+    if (rootName) { published.set(p, `${source.target}/${rootName}/${p}`); continue; }
     if (!p.startsWith(prefix)) continue;
     const relative = p.slice(prefix.length);
     if (selectedSet.has(relative.split('/').slice(0, depth).join('/'))) published.set(p, `${source.target}/${relative}`);
+  }
+  const skillFiles = new Set(rootName ? ['SKILL.md'] : [...selectedSet].map(id => `${prefix}${id}/SKILL.md`));
+  for (const p of published.keys()) {
+    // Discovery stops at the first SKILL.md, so a nested one would ship as dead weight or a surprise skill.
+    if (posix.basename(p).toLowerCase() === 'skill.md' && !skillFiles.has(p)) throw new Error(`Nested skill ${p} inside a published skill; narrow paths or exclude it`);
   }
   const idByFolder = new Map(available.map(id => [posix.basename(id), id]));
   const aliases = source.installNames ?? {};
@@ -73,9 +85,9 @@ export function convert(source, files) {
       let text = bytes.toString('utf8').replace(/\r\n/g, '\n');
       for (const patch of source.textPatches ?? []) if (patch.path === original) text = text.split(patch.from).join(patch.to);
       text = rewritePaths(rewrite(text, original), original, target);
-      if (original.endsWith('/SKILL.md')) {
-        const folder = posix.basename(posix.dirname(original));
-        const declared = text.match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, '');
+      if (skillFiles.has(original)) {
+        const folder = rootName ?? posix.basename(posix.dirname(original));
+        const declared = declaredName(text);
         if (declared !== folder) throw new Error(`Unknown skill identity: ${original} declares ${declared}`);
         const alias = aliases[folder] ?? folder;
         text = text.replace(/^name:.*$/m, `name: ${alias}`);

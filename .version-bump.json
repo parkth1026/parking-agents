@@ -17,6 +17,8 @@
       ".upstream-sync",
       "evals/upstream-runtime-workspace",
       "third-party/upstream",
+      "evals/ceo-copilot-workspace",
+      "skills/pub/github-trending-weekly/fixtures",
       ".version-bump.json",
       "scripts/bump-version.mjs"
     ]

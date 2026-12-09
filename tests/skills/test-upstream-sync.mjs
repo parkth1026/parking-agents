@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { makePlan, applyPlan, checkSource, safePath, recover, hash } from '../../scripts/upstream/sync.mjs';
+import { makePlan, applyPlan, checkSource, rebuildSource, safePath, recover, hash, gitEnv } from '../../scripts/upstream/sync.mjs';
 import { discoverSkills, installSkills } from '../../scripts/skill-links.mjs';
 
 function fixture(t, layout = 'pstack') {
@@ -13,7 +13,8 @@ function fixture(t, layout = 'pstack') {
   const workspace = path.join(root, 'workspace');
   const sourceRoot = path.join(root, 'source');
   fs.mkdirSync(workspace); fs.mkdirSync(sourceRoot);
-  const git = (...args) => execFileSync('git', ['-C', sourceRoot, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  const gitIn = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { env: gitEnv, encoding: 'utf8', windowsHide: true }).trim();
+  const git = (...args) => gitIn(sourceRoot, ...args);
   git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'core.autocrlf', 'false'); git('remote', 'add', 'origin', 'https://example.invalid/skills.git');
   const put = (p, text) => { const absolute = path.join(sourceRoot, p); fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, text); };
@@ -30,6 +31,12 @@ function fixture(t, layout = 'pstack') {
     put('.claude/skills/extra/SKILL.md', skill('extra'));
     put('README.md', 'Marketing readme.');
     put('screenshots/shot.png', 'binary');
+  } else if (layout === 'root') {
+    put('SKILL.md', skill('solo', 'Read [guide](references/guide.md).'));
+    put('references/guide.md', 'See [community](../COMMUNITY.md).');
+    put('COMMUNITY.md', 'Community index.');
+    put('examples/demo/SKILL.md', skill('demo'));
+    put('README.md', 'Marketing readme.');
   } else {
     put('skills/engineering/example/SKILL.md', skill('example'));
     put('skills/deprecated/old/SKILL.md', skill('old'));
@@ -42,10 +49,11 @@ function fixture(t, layout = 'pstack') {
     ...{
       pstack: { installNames: { tdd: 'pstack-tdd' } },
       matt: { skillDepth: 2, include: ['engineering/example'] },
-      plugin: { skillsRoot: '.claude/skills', paths: ['.claude/skills', 'LICENSE'], include: ['core'] }
+      plugin: { skillsRoot: '.claude/skills', paths: ['.claude/skills', 'LICENSE'], include: ['core'] },
+      root: { skillsRoot: '.', paths: ['SKILL.md', 'references', 'COMMUNITY.md', 'LICENSE'] }
     }[layout]
   } } };
-  return { workspace, sourceRoot, config, put, commit, skill, git,
+  return { workspace, sourceRoot, config, put, commit, skill, git, gitIn,
     plan: (ref) => makePlan({ workspace, sourceRoot, config, sourceId: 'fixture', ref }),
     apply: (plan) => applyPlan({ workspace, config, plan }) };
 }
@@ -66,6 +74,7 @@ test('original paths stay valid, aliases install separately, and second apply is
   assert.deepEqual(result.failures, []);
   assert.equal(fs.realpathSync(path.join(installed, 'pstack-tdd')), fs.realpathSync(path.join(target, 'tdd')));
   assert.deepEqual(f.plan().changes, []); assert.equal(f.apply(f.plan()).changed, 0);
+  assert.equal(checkSource({ ...f, sourceId: 'fixture' }).indexChecked, false);
   assert.deepEqual(checkSource({ ...f, sourceId: 'fixture' }).failures, []);
 });
 
@@ -190,6 +199,47 @@ test('excluded upstream files are neither archived nor published, and a stale ex
   assert.throws(() => f.plan(), /exclude has duplicate entries/);
 });
 
+test('a repository whose root is the skill publishes it under its declared name without the examples', t => {
+  const f = fixture(t, 'root'); const p = f.plan();
+  assert.deepEqual(p.blockers, []); f.apply(p);
+  assert.deepEqual(p.report.selected.map(s => s.name), ['solo']);
+  const skill = path.join(f.workspace, 'skills/root/solo');
+  for (const file of ['SKILL.md', 'references/guide.md', 'COMMUNITY.md', 'LICENSE']) assert.ok(fs.existsSync(path.join(skill, file)), file);
+  assert.match(fs.readFileSync(path.join(skill, 'references/guide.md'), 'utf8'), /\]\(\.\.\/COMMUNITY\.md\)/);
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/root/UPSTREAM.md')));
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/examples')));
+  assert.deepEqual(discoverSkills(path.join(f.workspace, 'skills')).map(s => s.name), ['solo']);
+  assert.deepEqual(f.plan().changes, []);
+  f.config.sources.fixture.paths.push('examples');
+  assert.throws(() => f.plan(), /Nested skill examples\/demo\/SKILL\.md/);
+  f.config.sources.fixture.paths.pop();
+  f.config.sources.fixture.include = ['solo'];
+  assert.throws(() => f.plan(), /root skill source cannot set include/);
+  delete f.config.sources.fixture.include;
+  f.put('references/skill.md', 'case-insensitive nested skill');
+  assert.throws(() => f.plan(f.commit()), /Nested skill references\/skill\.md/);
+  f.git('rm', '-q', 'references/skill.md');
+  f.put('SKILL.md', f.skill('Bad_Name'));
+  assert.throws(() => f.plan(f.commit()), /unusable skill name: Bad_Name/);
+});
+
+test('check reports managed files missing from the git index, such as ones swallowed by .gitignore', t => {
+  const f = fixture(t, 'plugin');
+  f.gitIn(f.workspace, 'init', '-q');
+  fs.writeFileSync(path.join(f.workspace, '.gitignore'), 'rules.md\n');
+  f.apply(f.plan());
+  const altCaseWorkspace = process.platform === 'win32'
+    ? f.workspace[0].toLowerCase() + f.workspace.slice(1)
+    : f.workspace;
+  const check = (ws = f.workspace) => checkSource({ workspace: ws, config: f.config, sourceId: 'fixture' });
+  f.gitIn(f.workspace, 'add', '.');
+  const report = check(altCaseWorkspace);
+  assert.equal(report.indexChecked, true);
+  assert.ok(report.failures.length > 0 && report.failures.every(x => /not in the git index/.test(x) && /rules\.md/.test(x)), report.failures.join('\n'));
+  f.gitIn(f.workspace, 'add', '-f', '.');
+  assert.deepEqual(check().failures, []);
+});
+
 test('layout policy mistakes fail loudly instead of publishing nothing', t => {
   const f = fixture(t, 'plugin');
   f.config.sources.fixture.include = ['core/extra'];
@@ -217,6 +267,26 @@ test('a lock entry outside the output roots cannot be planned for deletion', t =
   fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
   assert.throws(() => f.plan(), /not in this source's declared roots: AGENTS\.md/);
   assert.equal(fs.readFileSync(path.join(f.workspace, 'AGENTS.md'), 'utf8'), 'keep me');
+});
+
+test('rebuild refreshes a stale lock in place but leaves real output changes for review', t => {
+  const f = fixture(t);
+  f.apply(f.plan());
+  const lockFile = path.join(f.workspace, 'config/upstream-skills.lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+  lock.sources.fixture.generatorHash = 'stale';
+  fs.writeFileSync(lockFile, JSON.stringify(lock, null, 2) + '\n');
+  const args = { workspace: f.workspace, config: f.config, sourceId: 'fixture', sourceRoot: f.sourceRoot };
+  assert.match(checkSource(args).failures.join('\n'), /Converter changed; run `rebuild --source all`/);
+  assert.equal(rebuildSource(args).applied, true);
+  assert.deepEqual(checkSource(args).failures, []);
+  f.config.sources.fixture.textPatches = [{ path: 'skills/entry/SKILL.md', from: 'Keep the verb teach.', to: 'Reviewed.', count: 1 }];
+  const pending = rebuildSource(args);
+  assert.equal(pending.applied, false);
+  assert.deepEqual(pending.plan.changes.map(c => c.path), ['skills/pstack/entry/SKILL.md']);
+  assert.doesNotMatch(fs.readFileSync(path.join(f.workspace, 'skills/pstack/entry/SKILL.md'), 'utf8'), /Reviewed/);
+  assert.equal(rebuildSource({ ...args, applyChanges: true }).applied, true);
+  assert.match(fs.readFileSync(path.join(f.workspace, 'skills/pstack/entry/SKILL.md'), 'utf8'), /Reviewed/);
 });
 
 test('new installation name collisions block before publication', t => {
@@ -251,6 +321,7 @@ test('failed apply restores every earlier file and state', t => {
   finally { fs.renameSync = rename; }
   assert.equal(once, true);
   assert.deepEqual(fs.readFileSync(path.join(f.workspace, 'config/upstream-skills.lock.json')), baseline);
+  assert.equal(checkSource({ ...f, sourceId: 'fixture' }).indexChecked, false);
   assert.deepEqual(checkSource({ ...f, sourceId: 'fixture' }).failures, []);
   assert.ok(!fs.existsSync(path.join(f.workspace, '.upstream-sync/transaction.json')));
 });
@@ -273,8 +344,8 @@ test('bare Git caches rebuild the same outputs and uncommitted edits are reporte
   f.put('skills/entry/SKILL.md', 'uncommitted corruption');
   const dirty = f.plan(); assert.equal(dirty.report.sourceDirty, true); assert.deepEqual(dirty.outputs, before.outputs);
   const cache = path.join(path.dirname(f.sourceRoot), 'cache.git');
-  execFileSync('git', ['clone', '--bare', f.sourceRoot, cache], { stdio: 'pipe', windowsHide: true });
-  execFileSync('git', ['-C', cache, 'remote', 'set-url', 'origin', f.config.sources.fixture.url], { windowsHide: true });
+  execFileSync('git', ['clone', '--bare', f.sourceRoot, cache], { env: gitEnv, stdio: 'pipe', windowsHide: true });
+  execFileSync('git', ['-C', cache, 'remote', 'set-url', 'origin', f.config.sources.fixture.url], { env: gitEnv, windowsHide: true });
   const bare = makePlan({ ...f, sourceId: 'fixture', sourceRoot: cache });
   assert.deepEqual(bare.outputs, before.outputs); assert.equal(bare.report.sourceDirty, false);
 });
@@ -283,13 +354,23 @@ test('CLI plan/apply/check use the same public contract with isolated directorie
   const f = fixture(t); const config = path.join(f.workspace, 'sources.json');
   fs.writeFileSync(config, JSON.stringify(f.config));
   const cli = path.resolve('scripts/sync-upstream-skills.mjs');
-  const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--workspace', f.workspace, '--config', config], { encoding: 'utf8', windowsHide: true });
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--workspace', f.workspace, '--config', config], {
+    env: { ...process.env, GIT_DIR: path.join(f.workspace, 'bogus-hook-git-dir') },
+    encoding: 'utf8',
+    windowsHide: true
+  });
   const plan = path.join(f.workspace, 'plan.json');
   for (const args of [
     ['plan', '--source', 'fixture', '--source-root', f.sourceRoot, '--out', plan],
     ['apply', '--plan', plan],
-    ['check', '--source', 'all']
+    ['check', '--source', 'all'],
+    ['rebuild', '--source', 'fixture', '--source-root', f.sourceRoot]
   ]) { const r = run(...args); assert.equal(r.status, 0, r.stderr); }
+  assert.notEqual(run('check', '--source', 'all', '--source-root', f.sourceRoot).status, 0);
+  f.config.sources.fixture.textPatches = [{ path: 'skills/entry/SKILL.md', from: 'Keep the verb teach.', to: 'Patched.', count: 1 }];
+  fs.writeFileSync(config, JSON.stringify(f.config));
+  assert.equal(run('rebuild', '--source', 'fixture', '--source-root', f.sourceRoot).status, 1);
+  assert.equal(run('rebuild', '--source', 'fixture', '--source-root', f.sourceRoot, '--apply').status, 0);
 });
 
 test('unknown slash references stop an upgrade until explicitly classified', t => {
@@ -305,7 +386,7 @@ test('unknown slash references stop an upgrade until explicitly classified', t =
 test('tracked in-tree symlinks materialize safely; escape and cycles are refused', t => {
   const f = fixture(t);
   const trackedLink = (p, target) => {
-    const oid = execFileSync('git', ['-C', f.sourceRoot, 'hash-object', '-w', '--stdin'], { input: target, encoding: 'utf8', windowsHide: true }).trim();
+    const oid = execFileSync('git', ['-C', f.sourceRoot, 'hash-object', '-w', '--stdin'], { env: gitEnv, input: target, encoding: 'utf8', windowsHide: true }).trim();
     f.git('update-index', '--add', '--cacheinfo', `120000,${oid},${p}`);
   };
   trackedLink('AGENTS.md', 'docs/guide.md'); f.git('commit', '-qm', 'internal link');

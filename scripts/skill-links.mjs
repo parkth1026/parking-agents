@@ -149,6 +149,9 @@ function isHostMetadata(name) {
 }
 
 /** A directory holding SKILL.md is a skill; never descend past one. */
+/** The `name:` a SKILL.md declares, unquoted. */
+export const declaredName = (text) => text.match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "");
+
 export function discoverSkills(root) {
   const skills = [];
   const walk = (dir) => {
@@ -163,7 +166,7 @@ export function discoverSkills(root) {
         const installName = existsSync(aliasFile) ? readFileSync(aliasFile, "utf8").trim() : entry.name;
         if (existsSync(aliasFile) && !/^[a-z0-9][a-z0-9-]*$/.test(installName)) throw new Error(`Invalid installation identity: ${aliasFile}`);
         if (installName !== entry.name) {
-          const declared = readFileSync(join(dirPath, "SKILL.md"), "utf8").match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "");
+          const declared = declaredName(readFileSync(join(dirPath, "SKILL.md"), "utf8"));
           if (declared !== installName) throw new Error(`Installation alias does not match SKILL.md: ${dirPath}`);
         }
         skills.push({

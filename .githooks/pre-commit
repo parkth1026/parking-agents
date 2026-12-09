@@ -3,19 +3,47 @@
 #   暂存内容只有文档（.md 等）：跑 check.mjs --fast，只做语法检查，几秒。
 #   暂存内容含代码（.mjs/.js/.cjs/.py）：跑完整的 check.mjs。
 #   技能目录没有 check.mjs，或本机没有 node：放行。
+# 暂存区涉及上游同步（配置、转换器、第三方产物，含删除）时，另跑同步测试和 check：
+#   拦下手改的受管文件、被 .gitignore 吞掉的受管文件、改了转换器却没 rebuild。
 # 启用（仓库根执行一次）：git config core.hooksPath .githooks
 # 临时跳过：git commit --no-verify
 command -v node >/dev/null 2>&1 || exit 0
 root="$(git rev-parse --show-toplevel)" || exit 0
-staged="$(git diff --cached --name-only -z --diff-filter=ACMR | tr '\0' '\n')"
-[ -n "$staged" ] || exit 0
-skills="$(printf '%s\n' "$staged" | grep -E '^skills/[^/]+/[^/]+/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
-[ -n "$skills" ] || exit 0
 failed=0
+sync_roots=(config/upstream-skills.json config/upstream-skills.lock.json skills/third-party third-party/upstream)
+if [ -f "$root/config/upstream-skills.json" ]; then
+  extra_targets="$(node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const s of Object.values(c.sources??{}))if(typeof s.target==="string"&&!s.target.startsWith("skills/third-party/"))console.log(s.target)' "$root/config/upstream-skills.json" 2>/dev/null)"
+  if [ -n "$extra_targets" ]; then
+    while IFS= read -r t; do [ -n "$t" ] && sync_roots+=("$t"); done <<< "$extra_targets"
+  fi
+fi
+sync_pattern='^(config/upstream-skills|scripts/upstream/|scripts/sync-upstream-skills\.mjs|scripts/skill-links\.mjs|tests/skills/test-(upstream-sync|pstack-runtime)\.mjs'
+for r in "${sync_roots[@]}"; do
+  case "$r" in
+    config/upstream-skills*) ;;
+    *) sync_pattern="${sync_pattern}|${r}/" ;;
+  esac
+done
+sync_pattern="${sync_pattern})"
+if git -C "$root" diff --cached --name-only --diff-filter=ACMRD | grep -E "$sync_pattern" >/dev/null; then
+  echo "pre-commit: 上游同步 → npm run test:upstream-sync && npm run check:upstream-sync"
+  if ! git -C "$root" diff --quiet -- "${sync_roots[@]}"; then
+    echo "pre-commit: 上游同步配置、lock 或受管产物存在未暂存改动（暂存区与工作区不一致）："
+    git -C "$root" diff --name-only -- "${sync_roots[@]}" | sed 's/^/  /'
+    failed=1
+  elif ! out="$(unset $(git rev-parse --local-env-vars) && cd "$root" && npm run -s test:upstream-sync 2>&1 && npm run -s check:upstream-sync 2>&1)"; then
+    printf '%s\n' "$out"
+    echo "pre-commit: 上游同步测试或完整性检查未通过；规则见 docs/agents/skill-upstream-sync.md"
+    failed=1
+  fi
+fi
+staged="$(git diff --cached --name-only -z --diff-filter=ACMR | tr '\0' '\n')"
+skills="$(printf '%s\n' "$staged" | grep -E '^skills/[^/]+/[^/]+/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
+[ -n "$skills" ] || exit $failed
 while IFS= read -r skill; do
   [ -f "$root/$skill/check.mjs" ] || continue
   if printf '%s\n' "$staged" | grep -E "^$skill/.*\.(mjs|js|cjs|py)$" >/dev/null; then mode=""; else mode="--fast"; fi
   echo "pre-commit: $skill → node check.mjs $mode"
-  ( cd "$root/$skill" && node check.mjs $mode ) || failed=1
+  ( unset $(git rev-parse --local-env-vars) && cd "$root/$skill" && node check.mjs $mode ) || failed=1
 done <<< "$skills"
 exit $failed
