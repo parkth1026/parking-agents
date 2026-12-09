@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { runtimeFiles, runtimeBootstrap } from './runtime.mjs';
 
-export const adapterVersion = 4;
+export const adapterVersion = 5;
 const posix = path.posix;
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const markdown = (p) => /\.(md|mdc)$/i.test(p);
@@ -21,28 +21,27 @@ export function convert(source, files) {
     if (actual !== patch.count) throw new Error(`Patch drift: ${patch.path}; expected ${patch.count} occurrence(s), found ${actual}`);
   }
   for (const [p, bytes] of files) add(`${source.archive}/${p}`, bytes, p);
-  const skillFiles = [...files.keys()].filter(p => source.adapter === 'pstack'
-    ? /^skills\/[^/]+\/SKILL\.md$/.test(p)
-    : /^skills\/(engineering|productivity)\/[^/]+\/SKILL\.md$/.test(p));
-  const available = skillFiles.map(p => p.slice(7, -9));
-  const selected = source.adapter === 'pstack' ? available : source.include;
-  if (!Array.isArray(selected)) throw new Error('Matt include policy must be explicit');
+  const prefix = `${source.skillsRoot ?? 'skills'}/`;
+  const depth = source.skillDepth ?? 1;
+  const skillPattern = new RegExp(`^${escape(prefix)}(?:[^/]+/){${depth}}SKILL\\.md$`);
+  const available = [...files.keys()].filter(p => skillPattern.test(p)).map(p => p.slice(prefix.length, -'/SKILL.md'.length));
+  if (!available.length) throw new Error(`No skills found under ${prefix}; check skillsRoot, skillDepth and paths`);
+  const selected = source.include ?? available; // Without include, every skill is published.
   // A removed directory can represent a legitimate upstream deletion. Report it;
   // the transaction only deletes previous managed, unmodified files.
   const removedSelections = selected.filter(p => !available.includes(p));
   const selectedSet = new Set(selected.filter(p => available.includes(p)));
   const published = new Map();
   for (const p of files.keys()) {
-    if (!p.startsWith('skills/')) continue;
-    const parts = p.slice(7).split('/');
-    const dir = source.adapter === 'pstack' ? parts[0] : parts.slice(0, 2).join('/');
-    if (selectedSet.has(dir)) published.set(p, `${source.target}/${p.slice(7)}`);
+    if (!p.startsWith(prefix)) continue;
+    const relative = p.slice(prefix.length);
+    if (selectedSet.has(relative.split('/').slice(0, depth).join('/'))) published.set(p, `${source.target}/${relative}`);
   }
   const aliases = source.installNames ?? {};
   const rewrite = (text, originalPath) => {
     for (const [original, alias] of Object.entries(aliases)) {
       // Skill references only: keep English verbs, historical source links and paths intact.
-      const physical = posix.relative(posix.dirname(originalPath), `skills/${original}/SKILL.md`);
+      const physical = posix.relative(posix.dirname(originalPath), `${prefix}${original}/SKILL.md`);
       text = text.replace(new RegExp(`\\*\\*${escape(original)}\\*\\*`, 'g'), `**${alias}** ([source](${physical}))`);
       text = text.replace(new RegExp(`(?<![\\w/:.-])/${escape(original)}(?=[\\s\x60\\](),.!?]|$)`, 'g'), `/${alias}`);
       text = text.replace(new RegExp(`\x60${escape(original)}\x60(?= skill|[, ]+cite)`, 'g'), `\x60${alias}\x60`);
@@ -109,11 +108,7 @@ export function convert(source, files) {
       references,
       externalCommands: [...commands].filter(name => !names.some(item => item.name === name)).sort(),
       dynamicReferences,
-      limitations: source.adapter === 'pstack' ? [
-        'Content and static references migrated; host behavior is NOT_RUN until exercised on that host.',
-        'Cursor agents and Benny Automations are archived in full, not registered or activated by this script.',
-        'Cursor-only tools, role models, dynamic paths and cross-vendor panels require host-specific validation.'
-      ] : ['Only explicit include selections are published; other upstream content remains in the source archive.']
+      limitations: source.limitations ?? []
     }
   };
 }

@@ -24,6 +24,10 @@ node scripts/sync-upstream-skills.mjs check --source pstack --source-root 'G:\GI
 
 Matt 使用相同流程，`--source matt`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills`，计划另存 `matt-plan.json`。
 
+ui-ux-pro-max 同理，`--source uupm`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\ui-ux-pro-max-skill`。它的 `paths` 只快照 `.claude/skills` 与 `LICENSE`，`include` 只发布 `ui-ux-pro-max`；其余 6 个技能只进归档。要发布其中某个，先在 `installNames` 给它起带前缀的别名（如 `uupm-slides`），再加进 `include`。
+
+来源布局写在配置里：`skillsRoot`（技能所在目录，默认 `skills`）、`skillDepth`（技能标识占几段路径，默认 1，Matt 为 2）、`include`（省略即全部发布）、`limitations`（写进计划报告的已知限制）。新增来源只改配置，不改转换器。
+
 先阅读 plan 的 `changes`、`blockers` 和 `report`。遇到阻断，apply 不会执行；plan 退出码非零。apply 重建计划，确认来源、目标、规则和版本锁都没变，才写入。新版本写入后再次 plan 不传 `--ref`，应为零变更。
 
 来源存在未提交改动时会报告，但只读取指定 commit 的 Git 对象。远端地址与来源配置不一致会拒绝执行。

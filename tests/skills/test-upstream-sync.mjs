@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { makePlan, applyPlan, checkSource, safePath, recover, hash } from '../../scripts/upstream/sync.mjs';
 import { discoverSkills, installSkills } from '../../scripts/skill-links.mjs';
 
-function fixture(t, adapter = 'pstack') {
+function fixture(t, layout = 'pstack') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-sync-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const workspace = path.join(root, 'workspace');
@@ -19,10 +19,17 @@ function fixture(t, adapter = 'pstack') {
   const put = (p, text) => { const absolute = path.join(sourceRoot, p); fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, text); };
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture change'); return git('rev-parse', 'HEAD'); };
   const skill = (name, text = '') => `---\nname: ${name}\ndescription: Fixture ${name}\n---\n${text}\n`;
-  if (adapter === 'pstack') {
+  if (layout === 'pstack') {
     put('skills/entry/SKILL.md', skill('entry', 'Read [target](../tdd/SKILL.md). Apply **tdd**. Run /tdd. Keep the verb teach.'));
     put('skills/tdd/SKILL.md', skill('tdd', 'Read [support](../../docs/guide.md).'));
     put('docs/guide.md', 'The source guide.');
+  } else if (layout === 'plugin') {
+    put('.claude/skills/core/SKILL.md', skill('core', 'Run `python scripts/search.py`. Read [rules](references/rules.md).'));
+    put('.claude/skills/core/references/rules.md', 'Rules.');
+    put('.claude/skills/core/data/table.csv', 'a,b\n');
+    put('.claude/skills/extra/SKILL.md', skill('extra'));
+    put('README.md', 'Marketing readme.');
+    put('screenshots/shot.png', 'binary');
   } else {
     put('skills/engineering/example/SKILL.md', skill('example'));
     put('skills/deprecated/old/SKILL.md', skill('old'));
@@ -30,9 +37,13 @@ function fixture(t, adapter = 'pstack') {
   put('LICENSE', 'MIT fixture license\n');
   const ref = commit();
   const config = { schemaVersion: 1, sources: { fixture: {
-    url: 'https://example.invalid/skills.git', adapter, subdir: '.', ref,
-    archive: 'third-party/upstream/fixture', target: `skills/${adapter}`,
-    ...(adapter === 'pstack' ? { installNames: { tdd: 'pstack-tdd' } } : { include: ['engineering/example'] })
+    url: 'https://example.invalid/skills.git', subdir: '.', ref,
+    archive: 'third-party/upstream/fixture', target: `skills/${layout}`,
+    ...{
+      pstack: { installNames: { tdd: 'pstack-tdd' } },
+      matt: { skillDepth: 2, include: ['engineering/example'] },
+      plugin: { skillsRoot: '.claude/skills', paths: ['.claude/skills', 'LICENSE'], include: ['core'] }
+    }[layout]
   } } };
   return { workspace, sourceRoot, config, put, commit, skill, git,
     plan: (ref) => makePlan({ workspace, sourceRoot, config, sourceId: 'fixture', ref }),
@@ -101,6 +112,33 @@ test('Matt imports explicit selections and reports candidates without publishing
   assert.equal(p.report.selected.length, 1);
   assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/deprecated/old/SKILL.md')));
   assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/matt/deprecated/old/SKILL.md')));
+});
+
+test('plugin layout archives only the scoped paths and publishes the selected skill with its license', t => {
+  const f = fixture(t, 'plugin'); const p = f.plan();
+  assert.deepEqual(p.blockers, []); f.apply(p);
+  assert.deepEqual(p.report.selected.map(s => s.name), ['core']);
+  assert.deepEqual(p.report.unselected, ['extra']);
+  const archive = path.join(f.workspace, 'third-party/upstream/fixture');
+  assert.ok(fs.existsSync(path.join(archive, '.claude/skills/extra/SKILL.md')));
+  assert.ok(fs.existsSync(path.join(archive, 'LICENSE')));
+  assert.ok(!fs.existsSync(path.join(archive, 'README.md')));
+  assert.ok(!fs.existsSync(path.join(archive, 'screenshots')));
+  const target = path.join(f.workspace, 'skills/plugin');
+  for (const file of ['core/SKILL.md', 'core/references/rules.md', 'core/data/table.csv', 'core/LICENSE']) assert.ok(fs.existsSync(path.join(target, file)), file);
+  assert.ok(!fs.existsSync(path.join(target, 'extra')));
+  assert.match(fs.readFileSync(path.join(target, 'core/SKILL.md'), 'utf8'), /^name: core$/m);
+  assert.deepEqual(f.plan().changes, []);
+  assert.deepEqual(discoverSkills(path.join(f.workspace, 'skills')).map(s => s.name), ['core']);
+});
+
+test('layout policy mistakes fail loudly instead of publishing nothing', t => {
+  const f = fixture(t, 'plugin');
+  f.config.sources.fixture.include = ['core/extra'];
+  assert.throws(() => f.plan(), /must have 1 path segment/);
+  f.config.sources.fixture.include = ['core'];
+  f.config.sources.fixture.skillsRoot = 'skills';
+  assert.throws(() => f.plan(), /No skills found under skills\//);
 });
 
 test('new installation name collisions block before publication', t => {

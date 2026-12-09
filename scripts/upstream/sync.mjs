@@ -16,9 +16,14 @@ const git = (root, args, options = {}) => execFileSync('git', ['-C', root, ...ar
 const toolHash = () => hash(Buffer.concat([...['sync.mjs', 'adapters.mjs', '../skill-links.mjs'].map(p => new URL(p, import.meta.url)), ...runtimeInputs].map(p => fs.readFileSync(p))));
 const fold = p => p.normalize('NFC').toLowerCase();
 
+/** Refuse traversal and Windows special names in a POSIX-style relative path. */
+export function assertSafeRelative(relative, label = 'relative path') {
+  if (typeof relative !== 'string' || !relative || relative.includes('\\') || relative.includes(':') || relative.includes('\0') || relative.startsWith('/') || relative.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /[<>"|?*\x00-\x1f]/.test(p) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw new Error(`Unsafe ${label}: ${relative}`);
+}
+
 /** Refuse traversal, Windows special paths, junctions, and symlinks at any depth. */
 export function safePath(root, relative) {
-  if (typeof relative !== 'string' || !relative || relative.includes('\\') || relative.includes(':') || relative.includes('\0') || relative.startsWith('/') || relative.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /[<>"|?*\x00-\x1f]/.test(p) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw new Error(`Unsafe relative path: ${relative}`);
+  assertSafeRelative(relative);
   const base = path.resolve(root);
   if (fs.existsSync(base) && fs.lstatSync(base).isSymbolicLink()) throw new Error(`Linked workspace: ${base}`);
   const destination = path.resolve(base, ...relative.split('/'));
@@ -63,8 +68,9 @@ export function readSnapshot(sourceRoot, source, ref) {
   if (typeof ref !== 'string' || !ref || ref.startsWith('-') || /[\x00-\x20]/.test(ref)) throw new Error('Invalid Git ref');
   const commit = git(sourceRoot, ['rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
   const subdir = source.subdir === '.' ? '' : source.subdir + '/';
-  const args = ['ls-tree', '-rz', '--full-tree', commit];
-  if (subdir) args.push('--', source.subdir);
+  const args = ['--literal-pathspecs', 'ls-tree', '-rz', '--full-tree', commit];
+  const scopes = source.paths?.map(p => subdir + p) ?? (subdir ? [source.subdir] : []);
+  if (scopes.length) args.push('--', ...scopes);
   const entries = git(sourceRoot, args).toString('utf8').split('\0').filter(Boolean).map(line => {
     const tab = line.indexOf('\t');
     const [mode, type, oid] = line.slice(0, tab).split(' ');
@@ -110,14 +116,27 @@ export function readSnapshot(sourceRoot, source, ref) {
 }
 
 function validateSource(source, workspace) {
-  if (!['pstack', 'matt'].includes(source.adapter)) throw new Error('Unknown adapter');
+  if (source.skillsRoot !== undefined) assertSafeRelative(source.skillsRoot, 'skillsRoot');
+  const depth = source.skillDepth ?? 1;
+  if (!Number.isInteger(depth) || depth < 1) throw new Error('skillDepth must be a positive integer');
+  if (source.paths !== undefined) {
+    if (!Array.isArray(source.paths) || !source.paths.length) throw new Error('paths must be a non-empty list');
+    for (const p of source.paths) assertSafeRelative(p, 'source path');
+  }
+  if (source.include !== undefined) {
+    if (!Array.isArray(source.include) || !source.include.length) throw new Error('include must be a non-empty list; omit it to publish every skill');
+    for (const id of source.include) {
+      assertSafeRelative(id, 'include entry');
+      if (id.split('/').length !== depth) throw new Error(`include entry ${id} must have ${depth} path segment(s)`);
+    }
+  }
   for (const key of ['archive', 'target']) {
     if (typeof source[key] !== 'string') throw new Error(`Missing source ${key}`);
     safePath(workspace, source[key]);
   }
   if (!source.target.startsWith('skills/') || !source.archive.startsWith('third-party/upstream/')) throw new Error('Output roots must be skills/ and third-party/upstream/');
   if (!/^https:\/\/[^\s]+\.git$/.test(source.url)) throw new Error('Expected an HTTPS Git source URL');
-  if (source.subdir !== '.' && (source.subdir.startsWith('/') || source.subdir.includes('\\') || source.subdir.split('/').some(p => !p || p === '.' || p === '..'))) throw new Error('Unsafe source subtree');
+  if (source.subdir !== '.') assertSafeRelative(source.subdir, 'source subtree');
   for (const [key, value] of Object.entries(source.installNames ?? {})) if (![key, value].every(n => /^[a-z0-9][a-z0-9-]*$/.test(n))) throw new Error('Unsafe install identity');
 }
 function sourceFor(config, id, workspace) {

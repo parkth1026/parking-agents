@@ -5,7 +5,6 @@
       "url": "https://github.com/cursor/plugins.git",
       "subdir": "pstack",
       "ref": "a19705b938adff9da71d626b13e8c7901370f8ef",
-      "adapter": "pstack",
       "runtime": "codex",
       "archive": "third-party/upstream/pstack",
       "target": "skills/pstack",
@@ -33,13 +32,18 @@
           "to": "via create-skill + pstack-unslop,",
           "count": 1
         }
+      ],
+      "limitations": [
+        "Content and static references migrated; host behavior is NOT_RUN until exercised on that host.",
+        "Cursor agents and Benny Automations are archived in full, not registered or activated by this script.",
+        "Cursor-only tools, role models, dynamic paths and cross-vendor panels require host-specific validation."
       ]
     },
     "matt": {
       "url": "https://github.com/mattpocock/skills.git",
       "subdir": ".",
       "ref": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
-      "adapter": "matt",
+      "skillDepth": 2,
       "archive": "third-party/upstream/matt",
       "target": "skills/matt-skills",
       "reviewedSlashTokens": {
@@ -63,6 +67,26 @@
         "engineering/to-tickets", "engineering/triage", "engineering/wayfinder", "engineering/wizard",
         "productivity/grill-me", "productivity/grilling", "productivity/handoff", "productivity/teach",
         "productivity/to-questionnaire", "productivity/wait-what", "productivity/writing-for-agents"
+      ],
+      "limitations": ["Only explicit include selections are published; other upstream content remains in the source archive."]
+    },
+    "uupm": {
+      "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git",
+      "subdir": ".",
+      "paths": [".claude/skills", "LICENSE"],
+      "ref": "9ea32acb021f2a8cc1389cc941f9219c75d16e8e",
+      "skillsRoot": ".claude/skills",
+      "archive": "third-party/upstream/uupm",
+      "target": "skills/third-party/ui-ux-pro-max",
+      "reviewedSlashTokens": {
+        "largest": "Prose separator in \"Dynamic Type/largest system text size\", not a command",
+        "native": "Prose separator in \"`disabled`/native disabled props\", not a command",
+        "preview": "Path segment of design-system/<project-slug>/preview.html, not a command"
+      },
+      "include": ["ui-ux-pro-max"],
+      "limitations": [
+        "search.py and its siblings need Python 3 (standard library only) on PATH as python, python3 or py -3.",
+        "banner-design, brand, design, design-system, slides and ui-styling stay archived only: generic names overlap existing skills, and design needs third-party image API keys."
       ]
     }
   }
