@@ -1,0 +1,25 @@
+{
+  "skill": "rdm-cli",
+  "runs": [
+    {
+      "date": "2026-12-09T14:11:40+08:00",
+      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\rdm-cli-workspace\\iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 58253.6667,
+          "mean_tokens": 27801.3333
+        },
+        "without_skill": {
+          "pass_rate": 0.25,
+          "mean_ms": 45859.3333,
+          "mean_tokens": 21187.6667
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[0]"
+}

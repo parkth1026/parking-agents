@@ -1,0 +1,7 @@
+interface:
+  display_name: "rdm-cli"
+  short_description: "本地 RDM 命令行操作（通过 devo CLI 与 rdm-bridge.mjs 查询台账、免明文执行 SSH 命令或驱动无头 RDP）"
+  default_prompt: "使用 $rdm-cli 先检查并同步本地 RDM 加密库镜像，再解析目标机器端口状态并按最优协议连接或移交 windows-ssh-link。"
+
+policy:
+  allow_implicit_invocation: true

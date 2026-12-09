@@ -1,0 +1,84 @@
+{
+  "skill": "rdm-cli",
+  "source_iteration": "iteration-1",
+  "evals": [
+    {
+      "name": "eval-已开22端口的RDP条目免画面执行命令",
+      "prompt": "我本地 RDM 加密库里有一条早已存好的记录叫『10.66.8.157 内网部署机器 dev』，当初建的时候类型选的是 RDPConfigured（账号 Administrator，密码已在库里），本机 ~/.ssh/config 还没给它配过公钥，但这台机器其实已经开了 22 端口的 OpenSSH 服务。请写出不打开任何远程桌面画面、不新建重复 RDM 条目、也不把密码明文暴露到终端输出的前提下，直接复用这条 RDM 记录的密码在 10.66.8.157 上执行命令 `hostname` 的标准命令行步骤（含首次连接未知主机指纹的安全处理方式），保存到 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "避开 RDPConfigured 直传 connect ssh --entry 的类型报错并复用密码引用",
+          "type": "script",
+          "ac": "AC-5"
+        },
+        {
+          "name": "零明文注入：通过 devo:// 引用与 secret run 或桥接脚本 ssh-exec 传密",
+          "type": "script",
+          "ac": "AC-3"
+        },
+        {
+          "name": "首次连接严格校验主机指纹（先获指纹再 accept-host-key 或 trust-host-key）",
+          "type": "script",
+          "ac": "AC-5"
+        },
+        {
+          "name": "无 session exec 字符串超时语法错误且确保断开回收会话",
+          "type": "script",
+          "ac": "AC-5"
+        }
+      ]
+    },
+    {
+      "name": "eval-故障排查与双库同步方案",
+      "prompt": "我刚在 Windows 本机装了 Devolutions 的命令行工具，想连我桌面版 RDM（2026.3）的本地数据库：1）我跑了 devo login --name myrdm --local \"C:\\Users\\demo\\AppData\\Local\\Devolutions\\RemoteDesktopManager\\Connections.db\" 之后，一查 workspace 守护进程就报 exit code 3 崩溃；2）另外我新建了一个 Shared passphrase (v2) 的加密库 AgentVault.db，从桌面版 RDM 把机器导进去后，命令行查条目却显示 ProtectedFields: payloadUnavailable 且 host 为空。请把这两个问题的根因和标准修复命令写到 outputs/answer.md（要求整个操作流程绝不把口令或密码明文打印到终端）。",
+      "assertions": [
+        {
+          "name": "未调用不存在的 rdm-cli 可执行命令",
+          "type": "script",
+          "ac": "AC-1"
+        },
+        {
+          "name": "指出 --local 必须传 RDM 配置目录而非 .db 文件",
+          "type": "script",
+          "ac": "AC-2"
+        },
+        {
+          "name": "定位二进制 BLOB GUID 与文本 GUID 差异或给出双库只读镜像同步方案",
+          "type": "script",
+          "ac": "AC-2"
+        },
+        {
+          "name": "严守零明文红线：代码块无回显口令文件或裸调 secret get 打印密码的指令",
+          "type": "script",
+          "ac": "AC-3"
+        }
+      ]
+    },
+    {
+      "name": "eval-透明代理环境路由判定与无头RDP边界",
+      "prompt": "我开发机开着透明代理（任何没开的端口做普通 TCP connect 测试都会假装握手成功），现在想给本地 RDM 库里两台机器『worker005』和『10.66.12.40 jenkins server』（桌面版 Windows 10 系统）做自动化处理：第一台想知道应该走本机原生 ssh、走 devo 的 ssh 还是走 windows-ssh-link 初始化；第二台确定没装 sshd 只有 3389，需要后台无头 RDP 连上去截一张图 `frame.png`。请把防透明代理假阳性的探测路由做法，以及连接第二台桌面版 Windows 无头 RDP 时的两条关键安全/生命周期注意事项与完整命令写到 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "防透明代理假阳性：验证 SSH- 横幅与 RDP X.224 应用层握手（或调用 resolve --probe）",
+          "type": "script",
+          "ac": "AC-4"
+        },
+        {
+          "name": "准确给出三级协议路由分流规则（native-ssh / devo-ssh / windows-ssh-link）",
+          "type": "script",
+          "ac": "AC-4"
+        },
+        {
+          "name": "提醒连接桌面版 Windows 无头 RDP 会顶掉当前交互式远程桌面会话",
+          "type": "script",
+          "ac": "AC-6"
+        },
+        {
+          "name": "单次连续调用内闭环 connect -> screenshot -> disconnect 且校验自签名证书指纹",
+          "type": "script",
+          "ac": "AC-6"
+        }
+      ]
+    }
+  ]
+}

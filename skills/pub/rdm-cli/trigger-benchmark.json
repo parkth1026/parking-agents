@@ -1,0 +1,78 @@
+{
+  "skill": "rdm-cli",
+  "split": {
+    "train": [
+      "q3",
+      "q2",
+      "q9",
+      "q10",
+      "q5",
+      "q7",
+      "q11",
+      "q12",
+      "q16",
+      "q18",
+      "q13",
+      "q15"
+    ],
+    "test": [
+      "q1",
+      "q8",
+      "q4",
+      "q6",
+      "q20",
+      "q17",
+      "q14",
+      "q19"
+    ],
+    "seed": 42,
+    "holdout": 0.4
+  },
+  "rounds": [
+    {
+      "description": "本地 Remote Desktop Manager (RDM) 的命令行操作技能（底层调用官方 devo CLI 与内置 scripts/rdm-bridge.mjs，系统中无 rdm-cli 可执行文件）。用于查询 RDM 机器台账、同步受保护凭据镜像、对未配公钥机器免明文执行远程 SSH 命令、驱动后台无头 RDP，或向 windows-ssh-link 提供标准目标主机与协议路由。",
+      "valid_probes": 60,
+      "train": {
+        "queries": 12,
+        "evaluated": 12,
+        "trigger_rate_on_should": 0.8333,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 11,
+        "invalid_queries": 0
+      },
+      "test": {
+        "queries": 8,
+        "evaluated": 8,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 8,
+        "invalid_queries": 0
+      }
+    },
+    {
+      "description": "本地 Remote Desktop Manager (RDM) 与 Devolutions CLI (devo) 的命令行操作及排障技能（底层调用官方 devo 与内置 scripts/rdm-bridge.mjs，系统中无 rdm-cli 可执行文件）。用于查询 RDM 机器台账、排查 devo login/workspace/daemon 与 Connections.db 或加密库故障、同步受保护凭据镜像、对未配公钥机器免明文执行远程 SSH 命令、驱动后台无头 RDP，或向 windows-ssh-link 提供标准目标主机与协议路由。",
+      "valid_probes": 60,
+      "train": {
+        "queries": 12,
+        "evaluated": 12,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 12,
+        "invalid_queries": 0
+      },
+      "test": {
+        "queries": 8,
+        "evaluated": 8,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 8,
+        "invalid_queries": 0
+      }
+    }
+  ],
+  "best_description": "本地 Remote Desktop Manager (RDM) 的命令行操作技能（底层调用官方 devo CLI 与内置 scripts/rdm-bridge.mjs，系统中无 rdm-cli 可执行文件）。用于查询 RDM 机器台账、同步受保护凭据镜像、对未配公钥机器免明文执行远程 SSH 命令、驱动后台无头 RDP，或向 windows-ssh-link 提供标准目标主机与协议路由。",
+  "best_description_reason": null,
+  "min_test_queries": 6,
+  "valid_probes": 120,
+  "invalid_probes": 0
+}
