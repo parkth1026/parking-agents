@@ -1,0 +1,26 @@
+{
+  "skill": "codex-degrade-check",
+  "runs": [
+    {
+      "date": "2026-12-09T03:48:35+08:00",
+      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\codex-degrade-check-workspace\\iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 30000,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.75,
+          "mean_ms": 27000,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true,
+      "superseded": "iteration-1 成绩对应已废弃的版本，不代表当前技能；见 map #179 / #198"
+    }
+  ],
+  "current_best": "runs[0]"
+}

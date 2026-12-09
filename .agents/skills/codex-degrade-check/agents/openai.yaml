@@ -1,0 +1,7 @@
+interface:
+  display_name: "codex-degrade-check"
+  short_description: "检测本地 Codex 账号是否被风控标记、环境风险高不高，以及是否变笨"
+  default_prompt: "使用 $codex-degrade-check 先做零额度的风控证据与风险扫描，再看历史线索；需要结论时先标定再做同题配对实验。"
+
+policy:
+  allow_implicit_invocation: false
