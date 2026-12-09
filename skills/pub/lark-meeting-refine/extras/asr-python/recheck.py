@@ -14,7 +14,11 @@ clips.json  [{"id","start","end","win"|"ctx"|"feishu","hint","note"}, …] in re
 domain env  asr node of the domain file: python (Whisper env), modelsDir, model, device, compute,
             cudaDllDirs, funasr{python, modelsDir}. Without funasr only Whisper runs.
 output      markdown on stdout and to <out> (default recheck.md next to clips.json). Progress goes to stderr.
-            Default prints only the differences against Feishu; --all prints every engine's full text.
+            Clips from `prepare` carry the Feishu text of their window (`win`): the report lists only each engine's
+            substantive differences against it, or one line when there are none. Manual clips (no `win`) are not
+            compared: every engine's text is listed. --all lists every engine's text for all clips. A clip with a
+            hint gets a 目标词 line: which engines contain the hinted term.
+            (2026-12-10: manual clips and --all used to print "各路与飞书一致" without comparing anything.)
 
 Cache (2026-12-09): engine results are kept in <work>/recheck-whisper.json and recheck-paraformer.json keyed by
 clip id, with each clip's span and hint. A clip is re-transcribed only when it is new, its span or hint changed, or a
@@ -23,7 +27,8 @@ Before this, every run re-transcribed all clips and overwrote the cache (a 139-c
 the hinted variants).
 
 Variants: none = no prompt; hint (Whisper only) = --names + "会上提到了<术语>。". A "术语：X" prompt makes
-Whisper echo the prompt and a names list makes it hallucinate video outros, so neither is used.
+Whisper echo the prompt and a names list makes it hallucinate video outros, so neither is used. A hinted output
+that only repeats the prompt (会上提到了X。) or the bare term is an echo: stored as null, never a reading.
 """
 import argparse
 import json
@@ -44,6 +49,80 @@ HALLU = re.compile(r"请不吝点赞|點贊|点赞|订阅|訂閱|打赏|打賞|�
 def hms(sec):
     sec = max(0, int(sec))
     return "%d:%02d" % (sec // 60, sec % 60)
+
+
+# ---------- report (pure; covered by selftest.py) ----------
+LABEL = {("whisper", "none"): "whisper", ("whisper", "hint"): "whisper+hint", ("paraformer", "none"): "paraformer"}
+
+
+def terms_of(clip):
+    return [t.strip() for t in str(clip.get("hint") or "").replace("；", ";").split(";") if t.strip()]
+
+
+def is_echo(text, terms):
+    """A hinted output that only repeats the prompt (…会上提到了<术语>。) or the bare term carries nothing from the
+    audio. 2026-12-10: 「会上提到了上量。」 passed the length test alone and was kept as a reading."""
+    k = asr_text.norm(text or "")
+    if not k:
+        return True
+    if "会上提到了" in k:
+        return True
+    return len(k) <= len(asr_text.norm("".join(terms))) + 2
+
+
+def gives(text, term):
+    """Does an engine text contain the term (comparison forms)? The token gap between two Latin / digit tokens is
+    optional (USD Craft = usdcraft); a pure Latin / digit term must not sit inside a longer token (os is not in cross).
+    Report aid only: B-level evidence is decided by checkEvidence in scripts/asr-core.mjs."""
+    k, w = asr_text.norm(text or ""), asr_text.norm(term).replace(asr_text.TOKEN_GAP, "")
+    if not k or not w:
+        return False
+    body = (r"(?:%s)?" % re.escape(asr_text.TOKEN_GAP)).join(map(re.escape, w))
+    if re.fullmatch(r"[a-z0-9]+", w):
+        return re.search(r"(?<![a-z0-9])" + body + r"(?![a-z0-9])", k) is not None
+    return re.search(body, k) is not None
+
+
+def render_clip(clip, texts, show_full):
+    """Report lines of one clip and its kind: same (one line) / diff / full.
+    texts      {(engine, variant): text or None}
+    show_full  --all: list every engine's text. A clip without window text (`win`) is never compared, whatever this says."""
+    show_full = bool(show_full) or not clip.get("win")
+    head = "%s %s %s" % (clip["id"], hms(clip["start"]), clip.get("note") or "")
+    feishu = clip.get("win") or clip.get("ctx") or clip.get("feishu") or ""
+    terms = terms_of(clip)
+    rows, echoes = [], []  # rows: (engine, label, text) that carry something from the audio
+    for (eng, var), t in texts.items():
+        if t is None:
+            continue
+        if var == "hint" and is_echo(t, terms):
+            echoes.append("- whisper+hint：提示词回声，不计（%s）" % t)
+        else:
+            rows.append((eng, LABEL[(eng, var)], t))
+
+    def marks(term):
+        return "、".join("%s %s" % (label, "✓" if gives(t, term) else "✗") for _eng, label, t in rows)
+
+    diffs = []
+    if show_full or not rows:
+        kind = "full"
+    else:
+        for eng, label, t in rows:
+            A, spans = asr_text.spans_against(feishu, t, latin_ok=eng != "paraformer")
+            if spans:
+                diffs.append("- %s：%s" % (label, "；".join(asr_text.fmt_span(x, y, i1, len(A)) for i1, _i2, x, y in spans)))
+        if not diffs:
+            # 没有实质差异只列一行；带提示词的片段把目标词的核对结果接在后面
+            return ["- %s　各路与飞书一致%s" % (head, "".join("；目标词「%s」%s" % (term, marks(term)) for term in terms))], "same"
+        kind = "diff"
+    lines = ["## %s（%.0f 秒）%s" % (head, float(clip["end"]) - float(clip["start"]), " @%s" % clip["hint"] if clip.get("hint") else ""),
+             "- 飞书：%s" % feishu]
+    lines += ["- 目标词「%s」：%s" % (term, marks(term)) for term in terms]
+    lines.extend(diffs)
+    if kind == "full":
+        lines.extend("- %s：%s" % (label, t) for _eng, label, t in rows)
+    lines.extend(echoes)
+    return lines + [""], kind
 
 
 # ---------- Whisper pass (runs in the Whisper env, launched by the orchestrator) ----------
@@ -119,7 +198,7 @@ def whisper_worker(a):
             w.setsampwidth(2)
             w.setframerate(RATE)
             w.writeframes((audio * 32768.0).astype(np.int16).tobytes())
-        terms = [t.strip() for t in str(c.get("hint") or "").replace("；", ";").split(";") if t.strip()]
+        terms = terms_of(c)
         texts = {}
         for var in variants:
             prompt = None
@@ -132,7 +211,7 @@ def whisper_worker(a):
                 initial_prompt=prompt, condition_on_previous_text=False, vad_filter=False,
             )
             text = "".join(s.text for s in segs).strip()
-            echo = var == "hint" and len(asr_text.norm(text)) <= len(asr_text.norm("".join(terms))) + 2
+            echo = var == "hint" and is_echo(text, terms)
             if HALLU.search(text) or echo:
                 print("drop %s/%s: %s" % (c["id"], var, "prompt echo" if echo else "hallucination"), file=sys.stderr)
                 texts[var] = None  # 记成已处理：增量缓存不必为被丢弃的变体再转一遍
@@ -335,35 +414,25 @@ def main():
 
     total = sum(float(c["end"]) - float(c["start"]) for c in clips)
     lines = ["# recheck（%d 条片段，合计 %.0f 秒）" % (len(clips), total),
-             "- 引擎：%s；耗时 %s" % ("、".join(engines), "，".join("%s %.1f 秒" % kv for kv in timing.items())),
-             "- 读法：各路与飞书一致只列一行。「一致」= 各路替代文本相同，可作 B 级证据；分歧或单路只当线索，定不了记 C 级。",
+             "- 引擎：%s%s" % ("、".join(engines), "；耗时 %s" % "，".join("%s %.1f 秒" % kv for kv in timing.items()) if timing else "（全部来自缓存）"),
+             "- 读法：prepare 的片段带窗口原文，只列各路与飞书的实质差异，没有差异只列一行。手工片段没有窗口原文，不做比对，列各路全文（--all 全部列全文）。两路给出相同且不同于飞书的读法 = B 级证据；分歧或单路只当线索，定不了记 C 级。",
+             "- 目标词：各路读法里有没有提示词里的那个词（✓ = 有）。whisper 与 paraformer 都 ✓ 才能当 B 级音频证据；只重复了提示词的变体记为回声，不计。判据以 plan 的证据门为准。",
              "- 片段时间是录音时间；hint 变体 = 提示词「%s会上提到了<术语>。」。" % args.names,
              "- 缓存：%s（复用 / 本次重转的片段数；--fresh 全部重转）" % ("；".join("%s %d / %d" % (k, v[0], v[1]) for k, v in cache_stats.items()) or "未使用"), ""]
-    same_n = 0
+    same_n = full_n = 0
     for c in clips:
         cid = c["id"]
-        feishu = c.get("win") or c.get("ctx") or c.get("feishu") or ""
-        head = "%s %s %s" % (cid, hms(c["start"]), c.get("note") or "")
-        outs = [(eng, var, text_of(eng, cid, var)) for eng in results for var in ("none", "hint") if text_of(eng, cid, var) is not None]
-        # prepare 生成的片段带 win（窗口内的飞书原文）：只列各路与飞书的实质差异；手工片段（无 win）列全文
-        diffs = []
-        if c.get("win") and not args.all:
-            for eng, var, t in outs:
-                A, spans = asr_text.spans_against(feishu, t, latin_ok="paraformer" not in eng.lower())
-                if spans:
-                    diffs.append("- %s%s：%s" % (eng, "+hint" if var == "hint" else "", "；".join(asr_text.fmt_span(x, y, i1, len(A)) for i1, _i2, x, y in spans)))
-        if outs and not diffs:
-            same_n += 1
-            lines.append("- %s　各路与飞书一致" % head)
-            continue
-        lines.append("## %s（%.0f 秒）%s" % (head, float(c["end"]) - float(c["start"]), " @%s" % c["hint"] if c.get("hint") else ""))
-        lines.append("- 飞书：%s" % feishu)
-        lines.extend(diffs)
-        if not diffs:
-            for eng, var, t in outs:
-                lines.append("- %s%s：%s" % (eng, "+hint" if var == "hint" else "", t))
-        lines.append("")
-    lines.insert(3, "- 与飞书一致的片段 %d 条，有差异 %d 条。" % (same_n, len(clips) - same_n))
+        texts = {}
+        for eng in results:
+            for var in ("none", "hint"):
+                t = text_of(eng, cid, var)
+                if t is not None:
+                    texts[(eng, var)] = t
+        out, kind = render_clip(c, texts, show_full=bool(args.all))
+        same_n += kind == "same"
+        full_n += kind == "full"
+        lines.extend(out)
+    lines.insert(3, "- 与飞书一致 %d 条，有差异 %d 条，列全文 %d 条。" % (same_n, len(clips) - same_n - full_n, full_n))
     md = "\n".join(lines).rstrip() + "\n"
     with open(out_md, "w", encoding="utf-8") as fh:
         fh.write(md)

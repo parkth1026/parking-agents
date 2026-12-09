@@ -679,7 +679,7 @@ function loadRecheckCache(dir) {
     const pj = fs.existsSync(pp) ? readJson(pp) : null;
     for (const [id, v] of Object.entries(wj || {})) {
       const m = meta.get(id) || {};
-      out.set(`${id}@${d.name}`, { id, work: d.name, start: +m.start || 0, end: +m.end || 0, feishu: m.feishu || '', win: m.win || '', whisperNone: v?.none ?? null, whisperHint: v?.hint ?? null, paraformer: pj?.[id] ?? null });
+      out.set(`${id}@${d.name}`, { id, work: d.name, start: +m.start || 0, end: +m.end || 0, feishu: m.feishu || '', win: m.win || '', hint: m.hint || '', whisperNone: v?.none ?? null, whisperHint: v?.hint ?? null, paraformer: pj?.[id] ?? null });
     }
   }
   return { clips: [...out.values()] };

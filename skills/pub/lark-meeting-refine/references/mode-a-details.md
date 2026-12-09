@@ -37,12 +37,13 @@
 
 | 门 | 守什么 | 什么时候跑 |
 | --- | --- | --- |
+| `check.mjs` | 一条命令跑完：语法（`.mjs` 逐个 `node --check`，`.py` 逐个 `py_compile`）+ 下面三道门 + 技能结构（`parking-skill-creator` 的 `quick-validate.mjs`，找不到时跳过）。实测 5.7 秒。`--fast` 只查语法 | 改技能之后、提交之前。技能仓库的 pre-commit 钩子会自动调用（暂存内容只有文档时跑 `--fast`） |
 | `scripts/verify-fixture.mjs` | `xml-to-md.mjs` 转换保真：冻结的 9-17 纪要 XML 输出须与 `minutes-body.expected.md` 逐字节一致；第二对 fixture 守 `li` 内嵌 grid 的 column 文本列（`<ul>`）不丢 | 改 `scripts/xml-to-md.mjs` 之前 |
-| `scripts/verify-asr-fixture.mjs` | `asr-fix.mjs` 离线路径：token 提取（4 例，手工期望）；词表扫描计数、逐段对齐、替换计划判定（OK / STALE / SPLIT / 只读）、顺序约束、总结与待办写回载荷（9 份期望逐字比对）；`prepare --dir` 的 brief 与 `clips --append` 的编号（2 份期望）。2026-12-10 新增三节：`asr-core.mjs` 纯函数的手写期望（证据门、读法归一、跨句拆半、word-replace 消息、失败记账、词表 fail-closed、残留计数、期望态比对、docx 节点、说话人标签）；证据门与跨句预检的退出码和干跑排除；`ctx` / `nodes` / `fill-ts` / `report` 的 4 份期望；同音扫描在合成包上的分组（域环境缺 pypinyin / jieba 时打印 `SKIP`） | 改 `scripts/asr-fix.mjs`、`scripts/asr-core.mjs`、`scripts/tokens.mjs`、`extras/asr-python/homophone_sweep.py` 之后 |
-| `extras/asr-python/selftest.py` | 切片与全片比较：归一化、外文 token 打包、噪声过滤、对齐、分级；`recheck` 缓存规划的 8 例（复用、起止或提示词变了要重转、旧缓存没有元数据时全转） | 改 `extras/asr-python/` 任何脚本之后 |
+| `scripts/verify-asr-fixture.mjs` | `asr-fix.mjs` 离线路径：token 提取（4 例，手工期望）；词表扫描计数、逐段对齐、替换计划判定（OK / STALE / SPLIT / 只读）、顺序约束、总结与待办写回载荷（9 份期望逐字比对）；`prepare --dir` 的 brief 与 `clips --append` 的编号（2 份期望）。2026-12-10 新增三节：`asr-core.mjs` 纯函数的手写期望（证据门、读法归一、提示词回声、跨句拆半、word-replace 消息、失败记账、词表 fail-closed、残留计数、期望态比对、docx 节点、说话人标签）；证据门与跨句预检的退出码和干跑排除，含带 `recheck` 缓存的 `plan`（回声不算读法）；`ctx` / `nodes` / `fill-ts` / `report` 的 4 份期望；同音扫描在合成包上的分组（域环境缺 pypinyin / jieba 时打印 `SKIP`） | 改 `scripts/asr-fix.mjs`、`scripts/asr-core.mjs`、`scripts/tokens.mjs`、`extras/asr-python/homophone_sweep.py` 之后 |
+| `extras/asr-python/selftest.py` | 切片与全片比较：归一化、外文 token 打包、噪声过滤、对齐、分级；`recheck` 缓存规划的 8 例（复用、起止或提示词变了要重转、旧缓存没有元数据时全转）；报告与回声的 18 例（回声判定、目标词、手工片段列全文、`--all`、Whisper 工作进程调用回声判定） | 改 `extras/asr-python/` 任何脚本之后 |
 
 - 期望侧都是手工撰写或冻结生成，**不得用被测脚本重新生成**。9-17 的期望由冻结生成器 `tests/fixtures/xml-to-md.frozen.mjs` 生成，核验记录见 `tests/fixtures/fixture-verification.md`。
-- 任一用例失败 exit 1。带 `check.mjs` 的技能由技能仓库 pre-commit 自动跑；本技能没有 `check.mjs`，三道门要手动跑。
+- 任一用例失败 exit 1。本技能带 `check.mjs`：技能仓库的 pre-commit 钩子在提交涉及本技能的改动时自动调用，暂存内容只有文档时跑 `--fast`（只查语法）。
 - 三道门都不碰飞书。`fetch` / `apply --yes` / `verify` / `snapshot` 这几条实网或写入路径，改动后要用一场真实会议做只读重放，并登记到 `tests/fixtures/fixture-verification.md`。
 
 ## 4. 报告要求

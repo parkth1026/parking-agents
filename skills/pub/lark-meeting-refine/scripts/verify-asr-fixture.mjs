@@ -96,6 +96,12 @@ try {
   eq('audio 两路回声 → 不通过', core.checkEvidence({ grade: 'B', old: '丙', new: '丁', evidence: { type: 'audio', ts: '00:00:35' } }, cache).ok, false);
   eq('audio 只有一路 → 不通过', core.checkEvidence({ grade: 'B', old: '甲', new: '乙', evidence: { type: 'audio', ts: '00:00:12' } }, { clips: [{ ...cache.clips[0], paraformer: '用甲做' }] }).ok, false);
   eq('audio 没有缓存 → 不通过', core.checkEvidence({ grade: 'B', old: '甲', new: '乙', evidence: { type: 'audio', ts: '00:00:12' } }, { clips: [] }).ok, false);
+  // 提示词回声：带提示的变体只重复了提示词，不算 Whisper 给出读法（2026-12-10 真实线索：hint「上量」的输出是「会上提到了上量。」）
+  eq('回声判定', [core.isEcho('会上提到了上量。', '上量'), core.isEcho('会议录音。会上提到了上量。', '上量'), core.isEcho('上量', '上量'), core.isEcho('', '上量'), core.isEcho(null, '上量'), core.isEcho('相当于把动捕和编排动作做成技术设施了。', '动捕')], [true, true, true, true, true, false]);
+  const echoClip = { ...cache.clips[0], whisperNone: '用甲做', whisperHint: '会上提到了乙。', hint: '乙' };
+  eq('audio hint 变体是回声 → 不通过', core.checkEvidence({ grade: 'B', old: '甲', new: '乙', evidence: { type: 'audio', ts: '00:00:12' } }, { clips: [echoClip] }).ok, false);
+  eq('audio hint 变体是真转写 → 通过', core.checkEvidence({ grade: 'B', old: '甲', new: '乙', evidence: { type: 'audio', ts: '00:00:12' } }, { clips: [{ ...echoClip, whisperHint: '这个是用乙做的' }] }).ok, true);
+  eq('audio 无提示变体给出、hint 变体是回声 → 仍通过', core.checkEvidence({ grade: 'B', old: '甲', new: '乙', evidence: { type: 'audio', ts: '00:00:12' } }, { clips: [{ ...echoClip, whisperNone: '用乙做' }] }).ok, true);
   // 引擎给出读法的归一：去标点与大小写；纯数字接受中文逐位读法；纯拉丁短词要求两侧不是拉丁字母（2026-12-09 重放）
   eq('读法归一', [core.givesReading('快慢系统012吗', core.evKey('0、1、2')), core.givesReading('就是四幺七三零九的', '417309'), core.givesReading('this is cross', 'os'), core.givesReading('这个 map', 'map'), core.givesReading('USC Crab', 'usdcraft'), core.givesReading('用 USD Craft 做', 'usdcraft')], [true, true, false, true, false, true]);
   eq('A 级不要证据', core.checkEvidence({ grade: 'A', old: '甲', new: '乙' }, { clips: [] }).ok, true);
@@ -161,7 +167,22 @@ try {
   if (!r.out.includes('妙记跨句') || !r.out.includes('旧「转化成OI。」、旧「s 的全量用户」')) fail(`FAIL [plan 跨句预检]: ${r.out.slice(0, 240)}`);
   r = runStatus(['apply', '--dir', d6, '--spec', cross]);
   if (JSON.parse(fs.readFileSync(path.join(d6, 'apply-plan.json'), 'utf8')).words.length !== 0 || !r.out.includes('妙记跨句，不发词对')) fail(`FAIL [apply 干跑不发跨句词对]: ${r.out.slice(0, 240)}`);
-  if (!failed) console.log('ok [gate]: 证据门与跨句预检的退出码、干跑排除均符合');
+  // 提示词回声（端到端，带 recheck 缓存）：缓存里带提示的变体只重复了提示词「会上提到了Alias。」，不算 Whisper 给出新读法 → 降 C 级；
+  // 再放一条两路都给出新读法的片段 → 通过
+  const d9 = path.join(tmp, 'b9'); fs.cpSync(path.join(fx, 'bundle'), d9, { recursive: true });
+  fs.mkdirSync(path.join(d9, 'recheck-work'), { recursive: true });
+  fs.writeFileSync(path.join(d9, 'clips.json'), JSON.stringify([{ id: 'C90', start: 190, end: 196, hint: 'Alias' }, { id: 'C91', start: 189, end: 194, hint: 'Alias' }]));
+  const cache9 = (clips) => {
+    fs.writeFileSync(path.join(d9, 'recheck-work', 'recheck-whisper.json'), JSON.stringify({ model: 'x', device: 'cpu', compute: 'int8', secs: 1, clips: Object.fromEntries(clips.map(([id, v]) => [id, v])), meta: Object.fromEntries(clips.map(([id]) => [id, { start: id === 'C90' ? 190 : 189, end: id === 'C90' ? 196 : 194, hint: 'Alias' }])) }));
+    fs.writeFileSync(path.join(d9, 'recheck-work', 'recheck-paraformer.json'), JSON.stringify(Object.fromEntries(clips.map(([id, v]) => [id, v.para]))));
+  };
+  cache9([['C90', { none: '人家 ADS 都是要用的', hint: '会上提到了Alias。', para: '人家 ADS 都是要用的' }]]);
+  r = runStatus(['plan', '--dir', d9, '--spec', audio]);
+  if (r.status !== 1 || !r.out.includes('DOWNGRADED') || !r.out.includes('C90：whisper 未给出「Alias」')) fail(`FAIL [plan 回声不算读法]: status ${r.status}；${r.out.slice(0, 240)}`);
+  cache9([['C90', { none: '人家 ADS 都是要用的', hint: '会上提到了Alias。', para: '人家 ADS 都是要用的' }], ['C91', { none: '人家 Alias 都是要用的', hint: null, para: '人家 Alias 都是要用的' }]]);
+  r = runStatus(['plan', '--dir', d9, '--spec', audio]);
+  if (r.status !== 0 || r.out.includes('DOWNGRADED')) fail(`FAIL [plan 两路给出新读法 → 通过]: status ${r.status}；${r.out.slice(0, 240)}`);
+  if (!failed) console.log('ok [gate]: 证据门（含提示词回声）与跨句预检的退出码、干跑排除均符合');
   const d7 = path.join(tmp, 'b7'); fs.cpSync(path.join(fx, 'bundle'), d7, { recursive: true });
   run(['ctx', '--dir', d7, '--find', 'ADS;Isec', '--out', path.join(d7, 'ctx.md')]);
   run(['nodes', '--dir', d7, '--doc', 'transcript-doc', '--out', path.join(d7, 'nodes.md')]);

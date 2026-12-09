@@ -69,7 +69,7 @@ node $K/scripts/run.mjs --minutes <token> --transcript <token> --slug <...>
    python -I -X utf8 $K/extras/asr-python/recheck.py <工作目录>/audio/<录音> <工作目录>/clips.json
    ```
 
-   输出每条片段里 Whisper 与 Paraformer 各自和飞书的差异。各路给出相同替代读法 = B 级；只有一路 = 线索；仍多解 = C 级。
+   输出里每条带提示词的片段有一行「目标词」，写明各路读法里有没有这个词。Whisper 与 Paraformer 都有 = B 级音频证据；只有 `whisper+hint` 有 = 线索（是提示词带出来的）；仍多解 = C 级。手工追加的片段列各路全文，不做比对。各路与飞书听成一样，不算证据。
 4. **全片重转是可选项，不是默认。** 只在这些情形升级：用户要求深核；会议含关键数字或对外承诺；L1–L3 之后仍有成片读不通的段落。命令与读法见 `references/asr-second-opinion.md`。
 
 **C. 定字并落稿**。证据分级：A = 知识库或外部事实可核；B = 各路第二意见一致，或上下文语义唯一；C = 多种读法都说得通。B 级要写明依据是音频还是上下文。两路与飞书听成一样，不算证据。修正稿正文与摘要一律用**正字**（括号注原转写）；文末列转写差异清单（时间戳 / 原转写 / 修正 / 证据 / 等级）。A、B 级直接改；C 级列出待确认，不默认改。真名以用户标记为准。
@@ -124,12 +124,13 @@ Agent 负责语义部分，脚本只做机械部分：
 ## 回归门（转换保真 + 纠错脚本 + 比较器）
 
 ```bash
+node $K/check.mjs                          # 一条命令：语法 + 下面三道门 + 技能结构（约 6 秒）；--fast 只查语法
 node $K/scripts/verify-fixture.mjs        # 改 scripts/xml-to-md.mjs 之后
 node $K/scripts/verify-asr-fixture.mjs    # 改 scripts/asr-fix.mjs、scripts/tokens.mjs 之后
 python -I -X utf8 $K/extras/asr-python/selftest.py   # 改 extras/asr-python/ 之后
 ```
 
-期望侧手工撰写或冻结生成，**不得用被测脚本重新生成**；任一用例失败 exit 1。本技能没有 `check.mjs`，三道门要手动跑。同音扫描的用例要域环境 `asr.python` 里有 pypinyin 与 jieba，没有时打印 `SKIP`。各门守什么见 `references/mode-a-details.md` 第 3 节。
+期望侧手工撰写或冻结生成，**不得用被测脚本重新生成**；任一用例失败 exit 1。技能仓库的 pre-commit 钩子在提交涉及本技能的改动时自动调用 `check.mjs`（暂存内容只有文档时跑 `--fast`）。同音扫描的用例要域环境 `asr.python` 里有 pypinyin 与 jieba，没有时打印 `SKIP`。各门守什么见 `references/mode-a-details.md` 第 3 节。
 
 ## 不变清单（硬约束）
 

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Self-test for the stdlib comparison helpers (asr_text.py, multi_compare.py) and the recheck cache planning.
-No models, no audio, no network. Run after editing anything in extras/asr-python:
+"""Self-test for the stdlib comparison helpers (asr_text.py, multi_compare.py), the recheck cache planning and the
+recheck report (echo rule, 目标词 line, what is compared and what is listed in full). No models, no audio, no network.
+Run after editing anything in extras/asr-python:
 
   python -I -X utf8 selftest.py
 """
@@ -122,6 +123,7 @@ check("short utterance placed by text, not by time", (segs[3], segs[4]), ("这�
 
 # ---------- recheck incremental cache (2026-12-09: a rerun re-transcribed all clips and dropped the hinted variants) ----------
 import copy  # noqa: E402
+import inspect  # noqa: E402
 import recheck  # noqa: E402
 
 clips = [
@@ -149,6 +151,36 @@ check("cache reuse: missing variant is work", ids(recheck.plan_work(clips, nohin
 check("cache reuse: legacy cache without meta is all work", ids(recheck.plan_work(clips, {"clips": cache["clips"]}, ["none", "hint"])[0]), ["C01", "C02", "C03"])
 check("cache reuse: no cache is all work", ids(recheck.plan_work(clips, None, ["none"])[0]), ["C01", "C02", "C03"])
 check("cache reuse: clip without hint needs no hint variant", ids(recheck.plan_work(clips, cache, ["none"])[0]), ["C03"])
+
+# ---------- recheck report (2026-12-10: a manual clip and --all both printed "各路与飞书一致" without comparing anything;
+# a hinted output that only repeated the prompt was kept as a reading) ----------
+check("echo: prompt sentence", recheck.is_echo("会上提到了上量。", ["上量"]), True)
+check("echo: prompt sentence with names", recheck.is_echo("会议录音。会上提到了上量。", ["上量"]), True)
+check("echo: bare term", recheck.is_echo("动捕", ["动捕"]), True)
+check("echo: empty", recheck.is_echo("", ["动捕"]), True)
+check("echo: real sentence with the term", recheck.is_echo("相当于把动捕和编排动作类似的这种事做成技术设施了。", ["动捕"]), False)
+check("gives: term present", recheck.gives("你可以聊嘛这东西我觉得可以上量", "上量"), True)
+check("gives: near homophone is not the term", recheck.gives("这段我可以上来吗", "上量"), False)
+check("gives: latin term needs token boundaries", [recheck.gives("this is cross", "os"), recheck.gives("这个 map", "map"), recheck.gives("USC Crab", "usdcraft"), recheck.gives("用 USD Craft 做", "usdcraft"), recheck.gives("按照 asic sim 的标准", "sim")], [False, True, False, True, True])
+W = {"id": "C11", "start": 10.0, "end": 18.0, "win": "这个是彪哥做的", "hint": "标哥"}
+same = {("whisper", "none"): "这个是彪哥做的", ("whisper", "hint"): None, ("paraformer", "none"): "这个是彪哥做的"}
+lines, kind = recheck.render_clip(W, same, False)
+check("report: no difference → one line", (kind, len(lines), lines[0].startswith("- C11 0:10 ")), ("same", 1, True))
+check("report: one line carries the term verdict", "目标词「标哥」whisper ✗、paraformer ✗" in lines[0], True)
+lines, kind = recheck.render_clip(W, {**same, ("whisper", "none"): "这个是标哥做的", ("paraformer", "none"): "这个是标哥做的"}, False)
+check("report: term difference → diff block", (kind, "〔彪〕→〔标〕" in "\n".join(lines)), ("diff", True))
+check("report: both engines marked", "目标词「标哥」：whisper ✓、paraformer ✓" in "\n".join(lines), True)
+lines, kind = recheck.render_clip(W, same, True)
+check("report: --all lists every engine's text", (kind, "whisper：这个是彪哥做的" in "\n".join(lines), "paraformer：这个是彪哥做的" in "\n".join(lines)), ("full", True, True))
+M = {"id": "L1", "start": 3577.5, "end": 3584.5, "feishu": "这东西我觉得可以商量。", "hint": "上量"}
+lines, kind = recheck.render_clip(M, {("whisper", "none"): "你可以聊嘛这段我可以上来吗", ("whisper", "hint"): None, ("paraformer", "none"): "这等五五个月以上"}, False)
+check("report: manual clip is listed in full, never called consistent", (kind, any("各路与飞书一致" in x for x in lines), "whisper：你可以聊嘛这段我可以上来吗" in "\n".join(lines)), ("full", False, True))
+check("report: manual clip says no engine gives the term", "目标词「上量」：whisper ✗、paraformer ✗" in "\n".join(lines), True)
+lines, kind = recheck.render_clip(M, {("whisper", "none"): "所以说收费贵是吧", ("whisper", "hint"): "会上提到了上量。", ("paraformer", "none"): "API费不贵"}, False)
+check("report: prompt echo is listed and not counted", (kind, "提示词回声，不计（会上提到了上量。）" in "\n".join(lines), any("✓" in x for x in lines)), ("full", True, False))
+lines, kind = recheck.render_clip(W, {}, False)
+check("report: no engine text → header, no verdict", (kind, lines[0].startswith("## C11"), "✓" in "".join(lines)), ("full", True, False))
+check("worker: drops prompt echoes through is_echo", "is_echo(text, terms)" in inspect.getsource(recheck.whisper_worker), True)
 
 if FAILED:
     print("SELFTEST FAILED (%d)" % len(FAILED))

@@ -75,12 +75,13 @@ export function checkEvidence(item, cache) {
   if (!hits.length) return { ok: false, reason: `缓存里没有片段覆盖 ts=${ev.ts || item.ts || '?'}，窗口里也没有「${item.old}」` };
   const want = evKey(item.new);
   if (!want) return { ok: false, reason: '条目没有 new，无从核对' };
+  // Whisper 一侧：无提示的变体给出读法，或带提示的变体给出读法且不是回声
+  const whisperGives = (c) => givesReading(c.whisperNone, want) || (!isEcho(c.whisperHint, c.hint) && givesReading(c.whisperHint, want));
   for (const c of hits) {
-    const w = [c.whisperNone, c.whisperHint].some((t) => givesReading(t, want));
-    if (w && givesReading(c.paraformer, want)) return { ok: true, clip: c.id };
+    if (whisperGives(c) && givesReading(c.paraformer, want)) return { ok: true, clip: c.id };
   }
   const c = hits[0];
-  const miss = [![c.whisperNone, c.whisperHint].some((t) => givesReading(t, want)) ? `whisper 未给出「${item.new}」（${c.whisperNone || c.whisperHint || '无文本'}）` : '', !givesReading(c.paraformer, want) ? `paraformer 未给出「${item.new}」（${c.paraformer || '无文本'}）` : ''].filter(Boolean).join('；');
+  const miss = [!whisperGives(c) ? `whisper 未给出「${item.new}」（${c.whisperNone || c.whisperHint || '无文本'}）` : '', !givesReading(c.paraformer, want) ? `paraformer 未给出「${item.new}」（${c.paraformer || '无文本'}）` : ''].filter(Boolean).join('；');
   return { ok: false, reason: `${c.id}：${miss}` };
 }
 // 引擎文本给出该读法的判定：两侧都去标点、去空白、忽略大小写（2026-12-09 重放：「012」应算给出「0、1、2」）。
@@ -94,6 +95,15 @@ export function givesReading(text, want) {
   if (/^[a-z]+$/.test(want)) return new RegExp(`(?<![a-z])${want}(?![a-z])`).test(k);
   if (k.includes(want)) return true;
   return /^\d{3,}$/.test(want) && digitKey(k).includes(want);
+}
+// 提示词变体只重复了提示词（「会上提到了X。」）或只吐出提示的词：那是回声，不是听出来的读法。
+// recheck.py 2026-12-10 起把这类输出记成 null；早先的缓存里还留着（12-10 实测：「会上提到了上量。」被当成读法），所以这里再判一次。
+export function isEcho(text, hint = '') {
+  const k = evKey(text);
+  if (!k) return true;
+  if (k.includes('会上提到了')) return true;
+  const h = evKey(String(hint).split(/[;；]/)[0] || '');
+  return k.length <= h.length + 2;
 }
 const parseClockSec = (v) => {
   const m = String(v ?? '').trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$/);

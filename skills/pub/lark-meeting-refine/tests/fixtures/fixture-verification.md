@@ -110,7 +110,7 @@ behavior.md 转换规则变更时（契约「必须停下来问」项），D-01 
 
 ## 附录四：证据门、期望态与新子命令（2026-12-10 新增）
 
-门脚本仍是 `scripts/verify-asr-fixture.mjs`（新增第 4–6 节）与 `extras/asr-python/selftest.py`（新增缓存规划 8 例）。被测新增：`scripts/asr-core.mjs`（纯函数，期望手写在门脚本里）；`plan` / `apply` 干跑在证据门与跨句预检下的退出码；`ctx` / `nodes` / `fill-ts` / `report` 的冻结输出；`sweep` 在合成包上的分组。
+门脚本仍是 `scripts/verify-asr-fixture.mjs`（新增第 4–6 节）与 `extras/asr-python/selftest.py`（新增缓存规划 8 例；同日复核再加报告与回声 18 例）。被测新增：`scripts/asr-core.mjs`（纯函数，期望手写在门脚本里）；`plan` / `apply` 干跑在证据门与跨句预检下的退出码，含带 `recheck` 缓存的 `plan`（提示词回声不算读法）；`ctx` / `nodes` / `fill-ts` / `report` 的冻结输出；`sweep` 在合成包上的分组。
 
 | 产物 | 路径（相对 skill 根） | sha256 |
 | --- | --- | --- |
@@ -139,6 +139,12 @@ behavior.md 转换规则变更时（契约「必须停下来问」项），D-01 
 | D 让 `crossSentence` 永不命中 | 纯函数、`plan`、`apply` 干跑 | exit 1，3 条 FAIL |
 | E 把「后」放进同音扫描的虚词表 | `sweep` 分组 | exit 1，`FAIL [sweep 高置信 后续链]` |
 | F 去掉 recheck 缓存规划里的提示词比较 | `selftest.py` | exit 1，`cache reuse: changed hint is work` |
+| G 让提示词回声算作读法（`isEcho` 对非空文本恒为 false） | 纯函数、带 `recheck` 缓存的 `plan` | exit 1，3 条 FAIL：`回声判定`、`hint 变体是回声 → 不通过`、`plan 回声不算读法` |
+| H 让手工片段也做比对（`render_clip` 不再看有没有 `win`） | `selftest.py` | exit 1，`report: manual clip is listed in full…` 等 2 条 |
+| I 让 `recheck.py` 保留提示词回声（`is_echo` 恒为 False） | `selftest.py` | exit 1，`echo: …` 4 条与 `report: prompt echo is listed and not counted` |
+| J Whisper 工作进程退回旧的内联回声判定 | `selftest.py` | exit 1，`worker: drops prompt echoes through is_echo` |
+
+G–J 是同日复核时加的（见下文「两条残留线索」一行）。三道门加语法检查和技能结构校验，由技能根目录的 `check.mjs` 一条命令跑完（2026-12-10 新增，实测 5.7 秒）；仓库的 pre-commit 钩子会自动调用它。在改坏的拷贝上跑 `check.mjs`：G、G+H、以及带语法错误的 `--fast`，三次都是 exit 1。
 
 - 同音扫描用例要域环境 `asr.python` 里有 pypinyin 与 jieba，没有时打印 `SKIP`，不算失败。
 - **不覆盖**：`fetch` / `apply --yes` / `speakers --bind --yes` 的写入路径（需飞书写权限）。
@@ -157,5 +163,9 @@ behavior.md 转换规则变更时（契约「必须停下来问」项），D-01 
 | `kb` | 索引 3830 个文件，3 个词 2.2 秒 |
 | `sweep` 精确 / 模糊 | 60 = 9 + 33 + 18；123 = 26 + 77 + 20（未处理的高置信 + 未处理的低置信 + 已处理）。词表与替换清单里已知的 18 个纯中文错形全部点到 |
 | `ctx` / `nodes` / `fill-ts` | 正常 |
+| `plan`（audio 17 条），回声规则加上之后重跑 | 退出码 1，仍是 `DOWNGRADED` 12 条、通过 5 条。12-09 的两个缓存里共有 14 条变体是提示词回声，没有一条影响这 5 条 |
+| `recheck`，两条残留线索（`商量`~`上量`、`动舞`~`动捕`），4 个片段 56 秒 | 两路都没给出新读法。`上量`：whisper 作「上来吗」，paraformer 作「五五个月以上」，带提示的变体一个被判为回声、一个被判为幻觉。`动捕`：paraformer 作「动物 / 动舞」，只有一条带提示的变体给出「动捕」。两条都不改。修复前这份报告写的是「与飞书一致的片段 4 条，有差异 0 条」 |
 
 重放中改掉三处：读法比对不认「012 = 0、1、2」与「四幺七三零九 = 417309」；说话人标签改名没进期望态（飞书的 `speaker_id` 在绑定后整体换掉，改按段位置对照）；补写完成但没登记时没有提示。
+
+同日复核又改掉两处：`recheck.py` 把手工片段和 `--all` 一律打印成「与飞书一致」，没有比对（现在手工片段列全文，每条带提示词的片段加一行「目标词」）；带提示的变体只重复了提示词时被当成读法（现在记为 `null`，`plan` 的证据门对早先的缓存再判一次）。
