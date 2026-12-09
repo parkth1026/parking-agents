@@ -37,13 +37,14 @@ export function convert(source, files) {
   // the transaction only deletes previous managed, unmodified files.
   const removedSelections = selected.filter(p => !available.includes(p));
   const selectedSet = new Set(selected.filter(p => available.includes(p)));
-  // Upstream layout below skillsRoot is kept as-is (target/<group>/<skill>).
+  // Upstream layout below skillsRoot is kept as-is (target/<group>/<skill>); Codex ignores agents/openai.yml, so normalize it on publish.
+  const normalizeTarget = (p) => p.replace(/(^|\/)agents\/openai\.yml$/, '$1agents/openai.yaml');
   const published = new Map();
   for (const p of files.keys()) {
-    if (rootName) { published.set(p, `${source.target}/${rootName}/${p}`); continue; }
+    if (rootName) { published.set(p, `${source.target}/${rootName}/${normalizeTarget(p)}`); continue; }
     if (!p.startsWith(prefix)) continue;
     const relative = p.slice(prefix.length);
-    if (selectedSet.has(relative.split('/').slice(0, depth).join('/'))) published.set(p, `${source.target}/${relative}`);
+    if (selectedSet.has(relative.split('/').slice(0, depth).join('/'))) published.set(p, `${source.target}/${normalizeTarget(relative)}`);
   }
   const skillFiles = new Set(rootName ? ['SKILL.md'] : [...selectedSet].map(id => `${prefix}${id}/SKILL.md`));
   for (const p of published.keys()) {
@@ -104,9 +105,12 @@ export function convert(source, files) {
     }
     add(target, bytes, original);
   }
-  for (const dir of selectedSet) {
-    const license = `${source.target}/${dir}/LICENSE`;
-    if (files.has('LICENSE') && !outputs.has(license)) add(license, files.get('LICENSE'), 'LICENSE');
+  const rootLicense = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'].find(p => files.has(p));
+  if (rootLicense) {
+    for (const dir of selectedSet) {
+      const hasOwn = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'].some(name => outputs.has(`${source.target}/${dir}/${name}`));
+      if (!hasOwn) add(`${source.target}/${dir}/${rootLicense}`, files.get(rootLicense), rootLicense);
+    }
   }
   if (source.runtime === 'codex') {
     for (const [p, bytes] of runtimeFiles(source, files, names)) add(p, bytes);

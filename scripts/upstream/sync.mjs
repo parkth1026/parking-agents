@@ -13,11 +13,14 @@ export const hash = bytes => crypto.createHash('sha256').update(bytes).digest('h
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const readJSON = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 // Strip repo-binding Git variables (such as GIT_DIR set by hooks) so `git -C <root>` always targets `root`.
-export const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => ![
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_DIR', 'GIT_GRAFT_FILE',
-  'GIT_IMPLICIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS',
-  'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX', 'GIT_REPLACE_REF_BASE', 'GIT_SHALLOW_FILE', 'GIT_WORK_TREE'
-].includes(k)));
+export const gitEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ![
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_DIR', 'GIT_GRAFT_FILE',
+    'GIT_IMPLICIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS',
+    'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX', 'GIT_REPLACE_REF_BASE', 'GIT_SHALLOW_FILE', 'GIT_WORK_TREE'
+  ].includes(k))),
+  GIT_TERMINAL_PROMPT: '0'
+};
 const git = (root, args, options = {}) => execFileSync('git', ['-C', root, ...args], { env: gitEnv, windowsHide: true, maxBuffer: 128 * 1024 * 1024, ...options });
 const toolHash = () => hash(Buffer.concat([...['sync.mjs', 'adapters.mjs', '../skill-links.mjs'].map(p => new URL(p, import.meta.url)), ...runtimeInputs].map(p => fs.readFileSync(p))));
 const fold = p => p.normalize('NFC').toLowerCase();
@@ -88,7 +91,16 @@ export function readSnapshot(sourceRoot, source, ref) {
     return { path: p.slice(subdir.length), oid, mode };
   });
   if (!entries.length) throw new Error('Empty upstream snapshot');
-  const batch = git(sourceRoot, ['cat-file', '--batch'], { input: entries.map(e => e.oid + '\n').join('') });
+  // In a blobless cache (--filter=blob:none), cat-file --batch fetches missing blobs one HTTP round-trip per file.
+  // Prefetching once via `git archive` pulls all scoped blobs in a single packfile and caches them locally.
+  const input = entries.map(e => e.oid + '\n').join('');
+  const check = execFileSync('git', ['--no-lazy-fetch', '-C', sourceRoot, 'cat-file', '--batch-check'], { env: gitEnv, input, encoding: 'utf8', windowsHide: true, maxBuffer: 128 * 1024 * 1024 });
+  if (check.includes(' missing')) {
+    const prefetch = ['--literal-pathspecs', 'archive', '--format=tar', commit];
+    if (scopes.length) prefetch.push('--', ...scopes);
+    git(sourceRoot, prefetch, { stdio: 'ignore' });
+  }
+  const batch = git(sourceRoot, ['cat-file', '--batch'], { input });
   const files = new Map();
   let offset = 0;
   for (const entry of entries) {
@@ -398,6 +410,38 @@ export function checkSource({ workspace, config, sourceId, sourceRoot }) {
     failures.push(...rebuilt.blockers.map(b => `${b.path}: ${b.reason}`));
   }
   return { sourceId, commit: locked.commit, files: Object.keys(locked.files).length, rebuilt: Boolean(sourceRoot), indexChecked: indexed !== null, failures };
+}
+
+/** Compare locked commit/tag against a remote Git URL (or local repo path in tests) without cloning blobs. */
+export function statusSource({ workspace, config, sourceId, remoteUrl }) {
+  const source = sourceFor(config, sourceId, workspace);
+  const locked = loadState(workspace).sources[sourceId] ?? null;
+  const target = remoteUrl ?? source.url;
+  const raw = execFileSync('git', ['ls-remote', target], { env: gitEnv, encoding: 'utf8', windowsHide: true });
+  let remoteHead = null;
+  const tags = new Map();
+  for (const line of raw.split('\n').filter(Boolean)) {
+    const [sha, ref] = line.split('\t');
+    if (ref === 'HEAD') remoteHead = sha;
+    else if (ref?.startsWith('refs/tags/')) {
+      const peeled = ref.endsWith('^{}');
+      const name = ref.slice('refs/tags/'.length, peeled ? -3 : undefined);
+      if (peeled || !tags.has(name)) tags.set(name, sha);
+    }
+  }
+  const semver = [...tags.entries()].filter(([n]) => /(?:^|[@/])v?\d+\.\d+\.\d+$/.test(n))
+    .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
+  const [latestTag, latestTagCommit] = semver[0] ?? [null, null];
+  const upstreamCommit = locked?.tag ? (latestTagCommit ?? remoteHead) : remoteHead;
+  return {
+    sourceId,
+    lockedCommit: locked?.commit ?? null,
+    lockedTag: locked?.tag ?? null,
+    remoteHead,
+    latestTag,
+    latestTagCommit,
+    upToDate: Boolean(locked && upstreamCommit && locked.commit === upstreamCommit)
+  };
 }
 
 export const defaultWorkspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

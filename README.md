@@ -145,8 +145,8 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | in-progress | 6 | 开发中技能 | ✗ |
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
 | product | 5 | 产品与商业评审、调研 | ✓ |
-| third-party | 95 | 上游同步产物，保持上游目录结构：pstack 60、mattpocock-skills 27、ui-ux-pro-max-skill 7、nuwa-skill 1（各来源版本见其 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
-| pub | 27 | 对外发布参考 | ✓ |
+| third-party | 101 | 上游同步产物，保持上游目录结构：pstack 60、mattpocock-skills 27、ui-ux-pro-max-skill 7、nuwa-skill 1、diagram-design 1、unslop 1、guizang-ppt-skill 1、playwright-cli 1、shadcn 1、modern-web-guidance 1（各来源版本见其 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
+| pub | 21 | 对外发布参考 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
 | workflow | 15 | aes-* 访谈/工作流家族与通用流程 | ✓ |
 
@@ -193,8 +193,6 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 |---|---|---|
 | gh | GitHub CLI 调用模式（[cli/cli](https://github.com/cli/cli)） | 模型 |
 | aes-glab | glab CLI（自建 GitLab 实例）：安装、钥匙串认证与 issue/MR 使用范式 | 模型 |
-| playwright-cli | 浏览器自动化 | 模型 |
-| shadcn | shadcn/ui 组件管理 | 模型 |
 | simplify | 审查当前 diff 的复用/质量/效率，按需窄幅修复 | 模型 |
 
 > third-party/mattpocock-skills/ 出自 [Matt Pocock 的 skills](https://github.com/mattpocock/skills)，迁移时**保持正文原文**便于将来同步上游。ue/、workflow/、life/ 的技能说明见各自 SKILL.md。

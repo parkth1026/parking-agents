@@ -118,6 +118,125 @@
         "The examples/ persona skills are not synced or installed: upstream README installs them by copying one folder on demand, so they stay in the upstream repository.",
         "Scripts need Python 3 and, for subtitles, yt-dlp; research steps need a web search capability on the host."
       ]
+    },
+    "diagram-design": {
+      "url": "https://github.com/cathrynlavery/diagram-design.git",
+      "subdir": ".",
+      "paths": ["skills/diagram-design", "LICENSE"],
+      "ref": "c3865e1ff9fad11172e1fc3316ce6b30112c878e",
+      "archive": "third-party/upstream/diagram-design",
+      "target": "skills/third-party/diagram-design",
+      "reviewedSlashTokens": {
+        "colors": "Glob pattern **/colors.json in onboarding reference, not a command",
+        "css2": "Google Fonts /css2 URL path segment, not a command",
+        "design-tokens": "Glob pattern **/design-tokens.json in onboarding reference, not a command",
+        "doctor": "Upstream plugin /diagram-design:doctor or /doctor troubleshooting command reference",
+        "orders": "HTTP GET /orders example route in PlantUML import table, not a command",
+        "preview": "Path suffix <scratch-dir>/preview.png in export command, not a command",
+        "regenerate-examples": "Optional upstream plugin /regenerate-examples flow mentioned in onboarding",
+        "skills": "Host /skills plugin directory UI label in onboarding reference",
+        "source": "Prose slash separator in data/source phrasing, not a command",
+        "titlebar-dots": "Prose slash separator in $/titlebar-dots phrasing, not a command",
+        "tokens": "Glob pattern **/tokens.json in onboarding reference, not a command"
+      },
+      "limitations": [
+        "Upstream has no release tags; locked to commit c3865e1 on main.",
+        "Helper scripts under scripts/ require Python 3 (and Playwright/Chromium or resvg when exporting PNGs)."
+      ]
+    },
+    "unslop": {
+      "url": "https://github.com/heydamir/unslop.git",
+      "subdir": ".",
+      "paths": ["skills/unslop", "LICENSE"],
+      "ref": "8091f22aaf303843caf45528541f746b4767e3de",
+      "archive": "third-party/upstream/unslop",
+      "target": "skills/third-party/unslop",
+      "reviewedSlashTokens": {},
+      "limitations": [
+        "Upstream has no release tags; locked to commit 8091f22 on main (CC-BY-4.0).",
+        "snapshot.mjs and story.mjs require Node.js and Playwright when taking live page screenshots."
+      ]
+    },
+    "guizang-ppt-skill": {
+      "url": "https://github.com/op7418/guizang-ppt-skill.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "assets", "references", "scripts", "LICENSE"],
+      "ref": "93d21bf4a73a851907a6eb00acbf30618236667a",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/guizang-ppt-skill",
+      "target": "skills/third-party/guizang-ppt-skill",
+      "reviewedSlashTokens": {
+        "xxx": "Relative image placeholder 图片素材/xxx.png in components reference, not a command"
+      },
+      "limitations": [
+        "The repository root is the guizang-ppt-skill skill (AGPL-3.0); only SKILL.md, assets, references, scripts and LICENSE are synced, omitting upstream repository metadata (.github, SPONSORS.md).",
+        "Locked to commit 93d21bf on main (post-v1.1.0 design-system sync)."
+      ]
+    },
+    "playwright-cli": {
+      "url": "https://github.com/microsoft/playwright-cli.git",
+      "subdir": ".",
+      "paths": ["skills/playwright-cli", "LICENSE"],
+      "ref": "c872a33cec77fa03c28fa7c6d1ad99d15d04ce42",
+      "archive": "third-party/upstream/playwright-cli",
+      "target": "skills/third-party/playwright-cli",
+      "reviewedSlashTokens": {
+        "api": "Cookie path example --path=/api, not a command",
+        "details": "URL glob example **/api/*/details, not a command",
+        "i": "Regular expression case-insensitive flag /i, not a command",
+        "search": "URL glob example **/search?q=*, not a command",
+        "sign": "Regular expression literal \"/sign (in|up)/i\", not a command"
+      },
+      "limitations": [
+        "Locked to release tag v0.1.25; only the public skills/playwright-cli skill and LICENSE are synced (excluding upstream .claude/skills/dev).",
+        "Requires @playwright/cli (playwright-cli or npx) installed on the host."
+      ]
+    },
+    "shadcn": {
+      "url": "https://github.com/shadcn-ui/ui.git",
+      "subdir": ".",
+      "paths": ["skills/shadcn", "LICENSE.md"],
+      "ref": "a3ba5d44947e53034ac124f728e20b3b5b20e53f",
+      "archive": "third-party/upstream/shadcn",
+      "target": "skills/third-party/shadcn",
+      "reviewedSlashTokens": {
+        "avatar": "Image path example src=\"/avatar.png\", not a command",
+        "components": "Import alias example @/components, not a command",
+        "dist": "Glob warning node_modules/@ui-sdk/*/dist, not a command",
+        "hooks": "Import alias example @/hooks, not a command",
+        "lib": "Import alias example @/lib, not a command",
+        "registry": "Raw GitHub URL suffix /{sha}/registry.json, not a command"
+      },
+      "limitations": [
+        "Locked to release tag shadcn@4.24.1; syncs skills/shadcn and root LICENSE.md via blobless partial clone."
+      ]
+    },
+    "modern-web-guidance": {
+      "url": "https://github.com/GoogleChrome/modern-web-guidance.git",
+      "subdir": ".",
+      "paths": ["skills/modern-web-guidance", "LICENSE"],
+      "ref": "583b65a74d801452949eee62242c1e432b804b1e",
+      "archive": "third-party/upstream/modern-web-guidance",
+      "target": "skills/third-party/modern-web-guidance",
+      "reviewedSlashTokens": {
+        "add-to-cart": "Example stateful URL /add-to-cart in prefetch guide, not a command",
+        "app": "Example script path src=\"/app.js\", not a command",
+        "demo": "Example PWA manifest id \"/demo.html\", not a command",
+        "g": "Regular expression global flag /g, not a command",
+        "i": "Regular expression case-insensitive flag /i, not a command",
+        "icons": "SVG sprite path segment /icons.svg, not a command",
+        "logout": "Example stateful URL /logout in prefetch guide, not a command",
+        "manifest": "Web manifest path href=\"/manifest.webmanifest\", not a command",
+        "percentages": "Prose slash separator in rem/percentages phrasing, not a command",
+        "route": "Example hash-routing fragment #/route, not a command",
+        "signin": "Example URL path /signin, not a command",
+        "verify": "Example URL path /verify, not a command",
+        "video-caps": "Example track path src=\"/video-caps.vtt\", not a command"
+      },
+      "limitations": [
+        "Synced from GoogleChrome/modern-web-guidance (the lightweight distribution repository, locked to tag v1.0.4) rather than the 183 MB -src build repository.",
+        "Runtime queries invoke npx modern-web-guidance and require Node.js plus network or cached npm package access."
+      ]
     }
   }
 }

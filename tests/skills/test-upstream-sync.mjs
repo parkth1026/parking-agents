@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { makePlan, applyPlan, checkSource, rebuildSource, safePath, recover, hash, gitEnv } from '../../scripts/upstream/sync.mjs';
+import { makePlan, applyPlan, checkSource, rebuildSource, statusSource, safePath, recover, hash, gitEnv } from '../../scripts/upstream/sync.mjs';
 import { discoverSkills, installSkills } from '../../scripts/skill-links.mjs';
 
 function fixture(t, layout = 'pstack') {
@@ -420,4 +420,31 @@ test('installation collisions are case-insensitive and name both owners', t => {
   const result = installSkills({ sources: [path.join(f.workspace, 'skills')], target });
   assert.ok(result.failures.length); assert.match(result.failures[0], /one/); assert.match(result.failures[0], /two/);
   assert.ok(!fs.existsSync(target));
+});
+
+test('root LICENSE.md propagates to published skills, and statusSource detects annotated tag updates', t => {
+  const f = fixture(t, 'plugin');
+  f.git('mv', 'LICENSE', 'LICENSE.md');
+  f.put('.claude/skills/core/agents/openai.yml', 'interface:\n  display_name: Core\n');
+  f.config.sources.fixture.paths = ['.claude/skills', 'LICENSE.md'];
+  const c1 = f.commit();
+  f.git('tag', '-a', 'v1.0.0', '-m', 'release 1.0.0');
+  const p = f.plan(c1);
+  assert.deepEqual(p.blockers, []);
+  f.apply(p);
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/plugin/core/LICENSE.md')));
+  assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/.claude/skills/core/agents/openai.yml')));
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/plugin/core/agents/openai.yaml')));
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/plugin/core/agents/openai.yml')));
+  const s1 = statusSource({ workspace: f.workspace, config: f.config, sourceId: 'fixture', remoteUrl: f.sourceRoot });
+  assert.equal(s1.lockedTag, 'v1.0.0');
+  assert.equal(s1.latestTag, 'v1.0.0');
+  assert.equal(s1.upToDate, true);
+  f.put('.claude/skills/core/SKILL.md', f.skill('core', 'v1.1.0 update.'));
+  const c2 = f.commit();
+  f.git('tag', '-a', 'v1.1.0', '-m', 'release 1.1.0');
+  const s2 = statusSource({ workspace: f.workspace, config: f.config, sourceId: 'fixture', remoteUrl: f.sourceRoot });
+  assert.equal(s2.latestTag, 'v1.1.0');
+  assert.equal(s2.latestTagCommit, c2);
+  assert.equal(s2.upToDate, false);
 });

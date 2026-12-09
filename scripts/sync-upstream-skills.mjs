@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { makePlan, applyPlan, checkSource, rebuildSource, recover, defaultWorkspace, cachePath, gitEnv } from './upstream/sync.mjs';
+import { makePlan, applyPlan, checkSource, rebuildSource, statusSource, recover, defaultWorkspace, cachePath, gitEnv } from './upstream/sync.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const help = `Usage:
@@ -10,15 +10,17 @@ const help = `Usage:
   node scripts/sync-upstream-skills.mjs apply --plan <plan.json>
   node scripts/sync-upstream-skills.mjs check --source <id>|all [--source-root <git-repo>]
   node scripts/sync-upstream-skills.mjs rebuild --source <id>|all [--source-root <git-repo>] [--apply]
-  node scripts/sync-upstream-skills.mjs fetch --source <id>
+  node scripts/sync-upstream-skills.mjs fetch --source <id>|all
+  node scripts/sync-upstream-skills.mjs status --source <id>|all
   node scripts/sync-upstream-skills.mjs recover
 
 --workspace <dir> and --config <file> support isolated fixtures.
-fetch creates/fetches a separate Git cache; it never pulls or resets your reference clones.
+fetch creates/fetches a blobless bare Git cache (heads + tags only); it never pulls or resets your reference clones.
 plan reads committed Git objects and reports dirty source worktrees without importing their edits.
 check without --source-root checks local integrity; with a source it also rebuilds the locked commit.
 rebuild replays each locked commit after a converter or policy change (default source: the fetch cache).
-  Lock-only refreshes apply at once; output changes are listed and applied only on a rerun with --apply.`;
+  Lock-only refreshes apply at once; output changes are listed and applied only on a rerun with --apply.
+status queries upstream refs via git ls-remote without cloning and reports whether each locked commit is up to date.`;
 try {
   if (!command || ['--help', '-h', 'help'].includes(command)) { console.log(help); process.exit(0); }
   const options = {};
@@ -68,20 +70,30 @@ try {
       }
     });
   } else if (command === 'recover') result = recover({ workspace, config });
-  else if (command === 'fetch') {
-    const source = config.sources[options.source];
-    if (!source || !/^[a-z0-9-]+$/.test(options.source)) throw new Error('Unknown source');
-    if (!/^https:\/\/[^\s]+\.git$/.test(source.url)) throw new Error('Expected HTTPS source');
-    const cache = cachePath(workspace, options.source);
-    if (!fs.existsSync(cache)) {
-      fs.mkdirSync(path.dirname(cache), { recursive: true });
-      execFileSync('git', ['clone', '--mirror', source.url, cache], { env: gitEnv, stdio: 'pipe', windowsHide: true });
-    } else {
-      const url = execFileSync('git', ['-C', cache, 'remote', 'get-url', 'origin'], { env: gitEnv, encoding: 'utf8', windowsHide: true }).trim();
-      if (url !== source.url) throw new Error('Cache origin differs from configured URL');
-      execFileSync('git', ['-C', cache, 'fetch', '--prune', 'origin'], { env: gitEnv, stdio: 'pipe', windowsHide: true });
-    }
-    result = { source: options.source, sourceRoot: cache, ref: source.ref };
+  else if (command === 'status') {
+    if (!options.source) throw new Error('status requires --source');
+    result = ids.map(sourceId => statusSource({ workspace, config, sourceId }));
+  } else if (command === 'fetch') {
+    if (!options.source) throw new Error('fetch requires --source');
+    const fetchOne = (sourceId) => {
+      const source = config.sources[sourceId];
+      if (!source || !/^[a-z0-9-]+$/.test(sourceId)) throw new Error(`Unknown source: ${sourceId}`);
+      if (!/^https:\/\/[^\s]+\.git$/.test(source.url)) throw new Error('Expected HTTPS source');
+      const cache = cachePath(workspace, sourceId);
+      if (!fs.existsSync(cache)) {
+        fs.mkdirSync(path.dirname(cache), { recursive: true });
+        // Blobless bare clone with heads+tags refspecs avoids downloading monorepo blobs and thousands of PR refs.
+        execFileSync('git', ['clone', '--bare', '--filter=blob:none', source.url, cache], { env: gitEnv, stdio: 'pipe', windowsHide: true });
+        execFileSync('git', ['-C', cache, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*'], { env: gitEnv, stdio: 'pipe', windowsHide: true });
+        execFileSync('git', ['-C', cache, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*'], { env: gitEnv, stdio: 'pipe', windowsHide: true });
+      } else {
+        const url = execFileSync('git', ['-C', cache, 'remote', 'get-url', 'origin'], { env: gitEnv, encoding: 'utf8', windowsHide: true }).trim();
+        if (url !== source.url) throw new Error('Cache origin differs from configured URL');
+        execFileSync('git', ['-C', cache, 'fetch', '--prune', '--filter=blob:none', 'origin'], { env: gitEnv, stdio: 'pipe', windowsHide: true });
+      }
+      return { source: sourceId, sourceRoot: cache, ref: source.ref };
+    };
+    result = options.source === 'all' ? ids.map(fetchOne) : fetchOne(options.source);
   } else throw new Error(`Unknown command: ${command}`);
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {

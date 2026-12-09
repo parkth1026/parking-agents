@@ -1,6 +1,6 @@
 # 第三方技能上游同步
 
-关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)。同步由零依赖 Node 脚本执行，不需要模型。当前来源：pstack、mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill。
+关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型。当前来源（10 个）：pstack、mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance。
 
 ## 来源接入原则
 
@@ -72,7 +72,13 @@ node scripts/sync-upstream-skills.mjs fetch --source pstack
 node scripts/sync-upstream-skills.mjs check --source pstack --source-root .upstream-sync/cache/pstack.git
 ```
 
-`fetch` 只下载缓存，不改变已采用版本。计划也可以直接使用缓存目录。完整真实历史升级演练：
+`fetch` 使用无 Blob 裸克隆（`--bare --filter=blob:none`，仅映射 `heads` 与 `tags`，跳过 PR 引用），在 `plan` 读取目标路径时按需单包预取目标 Blob，不改变已采用版本，也不会对大型主仓（如 `shadcn-ui/ui`）拉取数百 MB 无关历史。计划也可以直接使用缓存目录。查询各来源是否落后上游远端（免克隆，通过 `git ls-remote` 比对锁定 commit/tag 与远端最新 tag/HEAD）：
+
+```powershell
+node scripts/sync-upstream-skills.mjs status --source all
+```
+
+完整真实历史升级演练：
 
 ```powershell
 node scripts/verify-upstream-sync.mjs --pstack-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins' --mattpocock-skills-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --out .upstream-sync/rehearsal.json
