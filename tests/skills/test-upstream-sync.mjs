@@ -1,0 +1,226 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { makePlan, applyPlan, checkSource, safePath, recover, hash } from '../../scripts/upstream/sync.mjs';
+import { discoverSkills, installSkills } from '../../scripts/skill-links.mjs';
+
+function fixture(t, adapter = 'pstack') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-sync-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspace = path.join(root, 'workspace');
+  const sourceRoot = path.join(root, 'source');
+  fs.mkdirSync(workspace); fs.mkdirSync(sourceRoot);
+  const git = (...args) => execFileSync('git', ['-C', sourceRoot, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'core.autocrlf', 'false'); git('remote', 'add', 'origin', 'https://example.invalid/skills.git');
+  const put = (p, text) => { const absolute = path.join(sourceRoot, p); fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, text); };
+  const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture change'); return git('rev-parse', 'HEAD'); };
+  const skill = (name, text = '') => `---\nname: ${name}\ndescription: Fixture ${name}\n---\n${text}\n`;
+  if (adapter === 'pstack') {
+    put('skills/entry/SKILL.md', skill('entry', 'Read [target](../tdd/SKILL.md). Apply **tdd**. Run /tdd. Keep the verb teach.'));
+    put('skills/tdd/SKILL.md', skill('tdd', 'Read [support](../../docs/guide.md).'));
+    put('docs/guide.md', 'The source guide.');
+  } else {
+    put('skills/engineering/example/SKILL.md', skill('example'));
+    put('skills/deprecated/old/SKILL.md', skill('old'));
+  }
+  put('LICENSE', 'MIT fixture license\n');
+  const ref = commit();
+  const config = { schemaVersion: 1, sources: { fixture: {
+    url: 'https://example.invalid/skills.git', adapter, subdir: '.', ref,
+    archive: 'third-party/upstream/fixture', target: `skills/${adapter}`,
+    ...(adapter === 'pstack' ? { installNames: { tdd: 'pstack-tdd' } } : { include: ['engineering/example'] })
+  } } };
+  return { workspace, sourceRoot, config, put, commit, skill, git,
+    plan: (ref) => makePlan({ workspace, sourceRoot, config, sourceId: 'fixture', ref }),
+    apply: (plan) => applyPlan({ workspace, config, plan }) };
+}
+
+test('original paths stay valid, aliases install separately, and second apply is a no-op', t => {
+  const f = fixture(t);
+  const p = f.plan(); assert.deepEqual(p.blockers, []); f.apply(p);
+  const target = path.join(f.workspace, 'skills/pstack');
+  const entry = fs.readFileSync(path.join(target, 'entry/SKILL.md'), 'utf8');
+  assert.match(entry, /\.\.\/tdd\/SKILL\.md/);
+  assert.match(entry, /\*\*pstack-tdd\*\*/); assert.match(entry, /\/pstack-tdd/); assert.match(entry, /verb teach/);
+  assert.match(entry, /\*\*pstack-tdd\*\* \(\[source\]\(\.\.\/tdd\/SKILL\.md\)\)/);
+  assert.match(fs.readFileSync(path.join(target, 'tdd/SKILL.md'), 'utf8'), /name: pstack-tdd/);
+  assert.match(fs.readFileSync(path.join(target, 'tdd/SKILL.md'), 'utf8'), /third-party\/upstream\/fixture\/docs\/guide.md/);
+  assert.deepEqual(discoverSkills(path.join(f.workspace, 'skills')).map(s => s.name).sort(), ['entry', 'pstack-tdd']);
+  const installed = path.join(f.workspace, 'isolated-install');
+  const result = installSkills({ sources: [path.join(f.workspace, 'skills')], target: installed });
+  assert.deepEqual(result.failures, []);
+  assert.equal(fs.realpathSync(path.join(installed, 'pstack-tdd')), fs.realpathSync(path.join(target, 'tdd')));
+  assert.deepEqual(f.plan().changes, []); assert.equal(f.apply(f.plan()).changed, 0);
+  assert.deepEqual(checkSource({ ...f, sourceId: 'fixture' }).failures, []);
+});
+
+test('an actual Git upgrade adds, changes, renames and removes managed files', t => {
+  const f = fixture(t); f.apply(f.plan());
+  f.put('skills/entry/SKILL.md', f.skill('entry', 'Changed behavior.'));
+  f.put('skills/new/SKILL.md', f.skill('new'));
+  f.git('mv', 'docs/guide.md', 'docs/renamed.md');
+  fs.unlinkSync(path.join(f.sourceRoot, 'LICENSE'));
+  const p = f.plan(f.commit());
+  assert.ok(p.changes.some(c => c.path.endsWith('docs/guide.md') && c.action === 'delete'));
+  assert.ok(p.changes.some(c => c.path.endsWith('docs/renamed.md') && c.action === 'add'));
+  f.apply(p);
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/docs/guide.md')));
+  assert.match(fs.readFileSync(path.join(f.workspace, 'skills/pstack/entry/SKILL.md'), 'utf8'), /Changed behavior/);
+  assert.equal(f.plan(p.commit).changes.length, 0);
+  assert.equal(f.plan().commit, p.commit, 'future plans must not downgrade to the initial seed ref');
+});
+
+test('local modifications, unmanaged files and stale or edited plans cannot be overwritten', t => {
+  const f = fixture(t); const initial = f.plan();
+  const file = path.join(f.workspace, 'skills/pstack/entry/SKILL.md');
+  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'my own version');
+  assert.ok(f.plan().blockers.some(b => b.reason.includes('unmanaged')));
+  assert.throws(() => f.apply(initial), /Stale/);
+  fs.unlinkSync(file); f.apply(f.plan());
+  const clean = f.plan(); fs.writeFileSync(file, 'local change');
+  assert.ok(f.plan().blockers.some(b => b.reason.includes('locally changed')));
+  assert.throws(() => f.apply(clean), /Stale/);
+  const edited = structuredClone(clean); edited.changes.push({ path: 'README.md', action: 'delete' });
+  assert.throws(() => f.apply(edited), /Stale/); assert.equal(fs.readFileSync(file, 'utf8'), 'local change');
+});
+
+test('first import accepts only exact or line-ending-only upstream originals', t => {
+  const f = fixture(t); const original = fs.readFileSync(path.join(f.sourceRoot, 'skills/tdd/SKILL.md'), 'utf8');
+  const dest = path.join(f.workspace, 'skills/pstack/tdd/SKILL.md');
+  fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, original.replaceAll('\n', '\r\n'));
+  assert.deepEqual(f.plan().blockers, []); f.apply(f.plan());
+  assert.match(fs.readFileSync(dest, 'utf8'), /name: pstack-tdd/);
+});
+
+test('Matt imports explicit selections and reports candidates without publishing them', t => {
+  const f = fixture(t, 'matt'); const p = f.plan(); f.apply(p);
+  assert.equal(p.report.selected.length, 1);
+  assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/deprecated/old/SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/matt/deprecated/old/SKILL.md')));
+});
+
+test('new installation name collisions block before publication', t => {
+  const f = fixture(t);
+  const p = path.join(f.workspace, 'skills/pub/entry'); fs.mkdirSync(p, { recursive: true });
+  fs.writeFileSync(path.join(p, 'SKILL.md'), f.skill('entry'));
+  const plan = f.plan(); assert.ok(plan.blockers.some(b => b.reason.includes('clash')));
+  assert.throws(() => f.apply(plan), /Blocked/);
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture')));
+});
+
+test('path traversal, Windows special names and junctions cannot escape output roots', t => {
+  const f = fixture(t);
+  for (const p of ['../outside', '/absolute', 'skills/../outside', 'skills/CON', 'skills/foo:bar', 'skills/trailing.', 'skills/back\\slash']) assert.throws(() => safePath(f.workspace, p), /Unsafe/);
+  const outside = path.join(path.dirname(f.workspace), 'outside'); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(f.workspace, 'skills'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => f.plan(), /Linked/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
+test('failed apply restores every earlier file and state', t => {
+  const f = fixture(t); f.apply(f.plan());
+  const baseline = fs.readFileSync(path.join(f.workspace, 'config/upstream-skills.lock.json'));
+  f.put('skills/entry/SKILL.md', f.skill('entry', 'update'));
+  const p = f.plan(f.commit());
+  const rename = fs.renameSync; let once = false;
+  fs.renameSync = (from, to) => {
+    if (!once && to.endsWith('upstream-skills.lock.json')) { once = true; throw new Error('injected write failure'); }
+    return rename(from, to);
+  };
+  try { assert.throws(() => f.apply(p), /injected write failure/); }
+  finally { fs.renameSync = rename; }
+  assert.equal(once, true);
+  assert.deepEqual(fs.readFileSync(path.join(f.workspace, 'config/upstream-skills.lock.json')), baseline);
+  assert.deepEqual(checkSource({ ...f, sourceId: 'fixture' }).failures, []);
+  assert.ok(!fs.existsSync(path.join(f.workspace, '.upstream-sync/transaction.json')));
+});
+
+test('concurrent apply is rejected; a durable interrupted transaction can be recovered', t => {
+  const f = fixture(t); const plan = f.plan();
+  fs.mkdirSync(path.join(f.workspace, '.upstream-sync'), { recursive: true });
+  const lock = path.join(f.workspace, '.upstream-sync/apply.lock'); fs.writeFileSync(lock, '{"pid":123}');
+  assert.throws(() => f.apply(plan), /Another apply/); fs.unlinkSync(lock);
+  const output = 'skills/pstack/interrupted.txt'; const absolute = path.join(f.workspace, output);
+  fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, 'partial write');
+  fs.writeFileSync(path.join(f.workspace, '.upstream-sync/transaction.json'), JSON.stringify({ schemaVersion: 1, sourceId: 'fixture', entries: [{ path: output, before: null, afterHash: hash('partial write') }] }));
+  assert.throws(() => f.apply(plan), /Interrupted/);
+  assert.equal(recover(f).recovered, true); assert.ok(!fs.existsSync(absolute));
+  f.apply(f.plan());
+});
+
+test('bare Git caches rebuild the same outputs and uncommitted edits are reported but excluded', t => {
+  const f = fixture(t); const before = f.plan();
+  f.put('skills/entry/SKILL.md', 'uncommitted corruption');
+  const dirty = f.plan(); assert.equal(dirty.report.sourceDirty, true); assert.deepEqual(dirty.outputs, before.outputs);
+  const cache = path.join(path.dirname(f.sourceRoot), 'cache.git');
+  execFileSync('git', ['clone', '--bare', f.sourceRoot, cache], { stdio: 'pipe', windowsHide: true });
+  execFileSync('git', ['-C', cache, 'remote', 'set-url', 'origin', f.config.sources.fixture.url], { windowsHide: true });
+  const bare = makePlan({ ...f, sourceId: 'fixture', sourceRoot: cache });
+  assert.deepEqual(bare.outputs, before.outputs); assert.equal(bare.report.sourceDirty, false);
+});
+
+test('CLI plan/apply/check use the same public contract with isolated directories', t => {
+  const f = fixture(t); const config = path.join(f.workspace, 'sources.json');
+  fs.writeFileSync(config, JSON.stringify(f.config));
+  const cli = path.resolve('scripts/sync-upstream-skills.mjs');
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--workspace', f.workspace, '--config', config], { encoding: 'utf8', windowsHide: true });
+  const plan = path.join(f.workspace, 'plan.json');
+  for (const args of [
+    ['plan', '--source', 'fixture', '--source-root', f.sourceRoot, '--out', plan],
+    ['apply', '--plan', plan],
+    ['check', '--source', 'all']
+  ]) { const r = run(...args); assert.equal(r.status, 0, r.stderr); }
+});
+
+test('unknown slash references stop an upgrade until explicitly classified', t => {
+  const f = fixture(t); f.apply(f.plan());
+  f.put('skills/entry/SKILL.md', f.skill('entry', 'Use /new-host-command.'));
+  const p = f.plan(f.commit());
+  assert.ok(p.blockers.some(b => b.reason.includes('/new-host-command')));
+  assert.throws(() => f.apply(p), /Blocked/);
+  f.config.sources.fixture.reviewedSlashTokens = { 'new-host-command': 'Explicit fixture dependency' };
+  f.apply(f.plan(p.commit));
+});
+
+test('tracked in-tree symlinks materialize safely; escape and cycles are refused', t => {
+  const f = fixture(t);
+  const trackedLink = (p, target) => {
+    const oid = execFileSync('git', ['-C', f.sourceRoot, 'hash-object', '-w', '--stdin'], { input: target, encoding: 'utf8', windowsHide: true }).trim();
+    f.git('update-index', '--add', '--cacheinfo', `120000,${oid},${p}`);
+  };
+  trackedLink('AGENTS.md', 'docs/guide.md'); f.git('commit', '-qm', 'internal link');
+  const p = f.plan('HEAD'); assert.deepEqual(p.report.materializedLinks, [{ path: 'AGENTS.md', target: 'docs/guide.md' }]);
+  f.apply(p);
+  assert.equal(fs.readFileSync(path.join(f.workspace, 'third-party/upstream/fixture/AGENTS.md'), 'utf8'), 'The source guide.');
+  trackedLink('escape', '../outside'); f.git('commit', '-qm', 'escaping link');
+  assert.throws(() => f.plan('HEAD'), /escapes/);
+  f.git('update-index', '--force-remove', 'escape');
+  trackedLink('cycle-a', 'cycle-b'); trackedLink('cycle-b', 'cycle-a'); f.git('commit', '-qm', 'cycle');
+  assert.throws(() => f.plan('HEAD'), /Cyclic/);
+});
+
+test('explicit semantic patches are replayed, and upstream drift cannot silently skip them', t => {
+  const f = fixture(t);
+  f.config.sources.fixture.textPatches = [{ path: 'skills/entry/SKILL.md', from: 'Keep the verb teach.', to: 'Keep this reviewed sentence.', count: 1 }];
+  f.apply(f.plan());
+  assert.match(fs.readFileSync(path.join(f.workspace, 'skills/pstack/entry/SKILL.md'), 'utf8'), /reviewed sentence/);
+  assert.match(fs.readFileSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/entry/SKILL.md'), 'utf8'), /verb teach/);
+  f.put('skills/entry/SKILL.md', f.skill('entry', 'Upstream replaced the sentence.'));
+  assert.throws(() => f.plan(f.commit()), /Patch drift/);
+});
+
+test('installation collisions are case-insensitive and name both owners', t => {
+  const f = fixture(t);
+  for (const [category, name] of [['one', 'Same'], ['two', 'same']]) {
+    const dir = path.join(f.workspace, 'skills', category, name); fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), f.skill(name));
+  }
+  const target = path.join(f.workspace, 'install');
+  const result = installSkills({ sources: [path.join(f.workspace, 'skills')], target });
+  assert.ok(result.failures.length); assert.match(result.failures[0], /one/); assert.match(result.failures[0], /two/);
+  assert.ok(!fs.existsSync(target));
+});

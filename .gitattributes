@@ -28,3 +28,10 @@ hooks/session-start text eol=lf
 *.png binary
 *.jpg binary
 *.gif binary
+
+# These trees are reproducible upstream snapshots/outputs. Preserve Git blob
+# bytes, including LICENSE and dotfiles, across checkouts. Upstream whitespace
+# is preserved too; our generator/adapter sources retain normal whitespace checks.
+third-party/upstream/** -text -whitespace
+skills/pstack/** -text -whitespace
+skills/matt-skills/** -text -whitespace

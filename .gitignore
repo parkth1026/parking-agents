@@ -121,3 +121,4 @@ marimo/_lsp/
 **/.obsidian
 .zcodeignore
 /artifacts
+/.upstream-sync/

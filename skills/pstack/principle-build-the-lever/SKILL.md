@@ -4,6 +4,8 @@ description: "Apply to any non-trivial work, not just bulk work: edits, migratio
 disable-model-invocation: true
 ---
 
+Host integration: Before executing this skill, resolve this SKILL.md with Node fs.realpathSync, then read ../runtime/HOST.md relative to its canonical containing directory. Follow that adapter for tools, models, agent roles and sibling paths; do not resolve siblings from a flattened installation directory.
+
 # Build the Lever
 
 When the work isn't trivial, build the tool that does it (a codemod, script, generator, or rerunnable check) instead of doing it by hand. The bar is triviality, not repetition. Skip the tool only for a couple of obvious edits.

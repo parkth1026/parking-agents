@@ -14,6 +14,9 @@
       "RELEASE-NOTES.md",
       "node_modules",
       ".git",
+      ".upstream-sync",
+      "evals/upstream-runtime-workspace",
+      "third-party/upstream",
       ".version-bump.json",
       "scripts/bump-version.mjs"
     ]

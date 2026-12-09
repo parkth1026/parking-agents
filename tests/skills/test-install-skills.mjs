@@ -14,7 +14,7 @@
  *   selection:  --only / --skills bypass the set exclusion AND are surgical —
  *               repo-owned but unselected links stay untouched; unknown values
  *               rejected
- *   clash:      same name in two categories -> one link, walk order wins
+ *   clash:      same name in two categories -> fail before any target write
  *   uninstall:  removes ALL repo-owned links (deprecated/in-progress included)
  *
  * Run: node tests/skills/test-install-skills.mjs
@@ -281,17 +281,20 @@ try {
   expect(rejected.failures.length === 1, "unknown --skills name was not rejected");
   expect(!existsSync(rejectedTarget), "selection failure mutated the target");
 
-  // --- stage E: cross-category clash -> one link, walk order wins ------------------
+  // --- stage E: cross-category clash -> fail without changing the target ----------
   const clashTarget = join(root, "clash-target");
+  const freshClashTarget = join(root, "fresh-clash-target");
+  const freshClashResult = installSkills({ sources: [src3], target: freshClashTarget });
+  expect(freshClashResult.failures.length > 0 && !existsSync(freshClashTarget), "clash must fail before creating even an empty target");
   const clashResult = installSkills({ sources: [src3], target: clashTarget, only: "cat-a" });
   const clashAgain = installSkills({ sources: [src3], target: clashTarget }); // full install incl. cat-b
-  expect(clashResult.failures.length === 0 && clashAgain.failures.length === 0, "clash run reported failures");
+  expect(clashResult.failures.length === 0 && clashAgain.failures.length > 0, "full clash must fail, surgical category selection must pass");
   const clashEntries = readdirSync(clashTarget);
   expect(clashEntries.length === 1 && clashEntries[0] === "shared", `clash produced: ${clashEntries.join(",")}`);
   const clashPointee = linkTarget(join(clashTarget, "shared"));
   expect(
-    clashPointee === normalizeLinkTarget(clashADir) || clashPointee === normalizeLinkTarget(clashBDir),
-    "clash link points outside the source tree"
+    clashPointee === normalizeLinkTarget(clashADir),
+    "failed clash changed the existing link"
   );
 
   // --- stage F: uninstall removes ALL repo-owned links -----------------------------

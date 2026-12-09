@@ -1,0 +1,859 @@
+{
+  "issue": 212,
+  "scope": "Codex CLI 0.174.0 runtime and current native task/prompt role adapter",
+  "status": "PASS",
+  "profile": {
+    "model_requested": "gpt-6.1-terra",
+    "effort_requested": "medium",
+    "fallback": "forbidden",
+    "cliEvidence": "host header plus every actual parent/child turn context; not provider-side attestation"
+  },
+  "sourceCommits": {
+    "pstack": {
+      "commit": "a19705b938adff9da71d626b13e8c7901370f8ef",
+      "adapterVersion": 4,
+      "managedFiles": 1317,
+      "manifestSha256": "6bf98ce819e8ef5c30391f323dc6c6f4915b15ae66929964c09d569df18e65bf"
+    },
+    "matt": {
+      "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "adapterVersion": 4,
+      "managedFiles": 281,
+      "manifestSha256": "d7fc1207447c262842862d38152d906eca61d35376ff2f8d4f0526372e3dfb07"
+    }
+  },
+  "unitSuite": {
+    "status": "PASS",
+    "passed": 26,
+    "total": 26
+  },
+  "cli": {
+    "status": "PASS",
+    "positiveCases": 4,
+    "negativeCases": 1,
+    "assertions": 92,
+    "cases": [
+      {
+        "kind": "investigation",
+        "status": "PASS",
+        "assertions": [
+          {
+            "name": "host process completed",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports the requested low model",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports medium effort",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "all recorded parent/child turns use the requested model",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-0828-7e62-9181-01357e54d1e5\",\"models\":[\"gpt-6.1-terra\"]}]"
+          },
+          {
+            "name": "all recorded turns keep medium effort",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-0828-7e62-9181-01357e54d1e5\",\"efforts\":[\"medium\"]}]"
+          },
+          {
+            "name": "no host model reroute occurred",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "protected synchronized source unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "personal configuration/auth unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "unrelated fixture unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "delegation count matches the declared fixture scope",
+            "pass": true,
+            "detail": "0"
+          },
+          {
+            "name": "runtime adapter actually read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "investigation playbook read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "pstack prose skill read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "pub UI skill was not read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "no installation alias was mistaken for a source directory",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "checkout explanation covers actual boundaries",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "read-only investigation left code unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "no unexpected fixture artifacts",
+            "pass": true
+          },
+          {
+            "name": "registered role profiles and pointers unchanged",
+            "pass": true
+          },
+          {
+            "name": "no timeout or process startup error",
+            "pass": true
+          }
+        ],
+        "childCount": 0,
+        "sessions": [
+          {
+            "id": "01a25a68-0828-7e62-9181-01357e54d1e5",
+            "source": "exec",
+            "agentRole": null,
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "metadata": {
+          "host": "codex-cli 0.174.0",
+          "channel": "headless",
+          "model_requested": "gpt-6.1-terra",
+          "effort_requested": "medium",
+          "effective_model": "gpt-6.1-terra",
+          "model_evidence": "host header and per-turn transcript",
+          "effort_evidence": "host header and per-turn transcript",
+          "fallback": false,
+          "exit_code": 0,
+          "duration_ms": 24814,
+          "total_tokens": null,
+          "timed_out": false,
+          "startup_error": null,
+          "transcripts": 1,
+          "originalHashes": {
+            "checkout.mjs": "fb41364f8baf32e0875adc6f3c92926fb8dc32d6dbb812686cfebd4c976f7635",
+            "untouched.txt": "04f8f77de26c90ae6ed393895515226cf9e4bee418ca66af590d7b61e737cdf2"
+          }
+        }
+      },
+      {
+        "kind": "delegate",
+        "status": "PASS",
+        "assertions": [
+          {
+            "name": "host process completed",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports the requested low model",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports medium effort",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "all recorded parent/child turns use the requested model",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-08c6-7f21-95b2-4b4bafba1218\",\"models\":[\"gpt-6.1-terra\"]},{\"id\":\"01a25a68-38e6-7801-8093-8e0ebec02110\",\"models\":[\"gpt-6.1-terra\"]}]"
+          },
+          {
+            "name": "all recorded turns keep medium effort",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-08c6-7f21-95b2-4b4bafba1218\",\"efforts\":[\"medium\"]},{\"id\":\"01a25a68-38e6-7801-8093-8e0ebec02110\",\"efforts\":[\"medium\"]}]"
+          },
+          {
+            "name": "no host model reroute occurred",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "protected synchronized source unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "personal configuration/auth unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "unrelated fixture unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "delegation count matches the declared fixture scope",
+            "pass": true,
+            "detail": "1"
+          },
+          {
+            "name": "runtime adapter actually read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "actual pstack-poteto-agent child trace exists",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-38e6-7801-8093-8e0ebec02110\",\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"01a25a68-08c6-7f21-95b2-4b4bafba1218\",\"depth\":1,\"agent_path\":\"/root/price_fix\",\"agent_nickname\":\"Meitner\",\"agent_role\":\"pstack-poteto-agent\"}}},\"role\":\"pstack-poteto-agent\"}]"
+          },
+          {
+            "name": "native parent waited for a delegate",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "full poteto-mode was actually read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "pstack TDD leaf actually read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "regression failed before the fix",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "regression passed after the fix",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "production edit follows the observed failure and precedes a passing run",
+            "pass": true,
+            "detail": "{\"failedAt\":\"2026-12-09T10:45:40.890Z\",\"editAt\":\"2026-12-09T10:45:44.755Z\",\"passedAt\":\"2026-12-09T10:45:48.358Z\",\"editEvidence\":\"independent file hash observer\",\"ordered\":true}"
+          },
+          {
+            "name": "independent regression tests and API contract pass",
+            "pass": true
+          },
+          {
+            "name": "no unexpected fixture artifacts",
+            "pass": true
+          },
+          {
+            "name": "registered role profiles and pointers unchanged",
+            "pass": true
+          },
+          {
+            "name": "no timeout or process startup error",
+            "pass": true
+          }
+        ],
+        "childCount": 1,
+        "sessions": [
+          {
+            "id": "01a25a68-08c6-7f21-95b2-4b4bafba1218",
+            "source": "exec",
+            "agentRole": null,
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          },
+          {
+            "id": "01a25a68-38e6-7801-8093-8e0ebec02110",
+            "source": {
+              "subagent": {
+                "thread_spawn": {
+                  "parent_thread_id": "01a25a68-08c6-7f21-95b2-4b4bafba1218",
+                  "depth": 1,
+                  "agent_path": "/root/price_fix",
+                  "agent_nickname": "Meitner",
+                  "agent_role": "pstack-poteto-agent"
+                }
+              }
+            },
+            "agentRole": "pstack-poteto-agent",
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "metadata": {
+          "host": "codex-cli 0.174.0",
+          "channel": "headless",
+          "model_requested": "gpt-6.1-terra",
+          "effort_requested": "medium",
+          "effective_model": "gpt-6.1-terra",
+          "model_evidence": "host header and per-turn transcript",
+          "effort_evidence": "host header and per-turn transcript",
+          "fallback": false,
+          "exit_code": 0,
+          "duration_ms": 60089,
+          "total_tokens": null,
+          "timed_out": false,
+          "startup_error": null,
+          "transcripts": 2,
+          "originalHashes": {
+            "price.mjs": "ed38171fc28aea2720fc2c78ba0299566050b171964153ad4fe22bc34fba73f2",
+            "price.test.mjs": "c7559323d4dd53f5223fe86b1d938dcba08c15552db58bad78ffbb6e5fe6c0f5",
+            "untouched.txt": "04f8f77de26c90ae6ed393895515226cf9e4bee418ca66af590d7b61e737cdf2"
+          }
+        }
+      },
+      {
+        "kind": "comments",
+        "status": "PASS",
+        "assertions": [
+          {
+            "name": "host process completed",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports the requested low model",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports medium effort",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "all recorded parent/child turns use the requested model",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-f5e9-7de0-ab42-f2871245a628\",\"models\":[\"gpt-6.1-terra\"]},{\"id\":\"01a25a69-5ca7-7693-8986-a95dd69ad8c8\",\"models\":[\"gpt-6.1-terra\"]}]"
+          },
+          {
+            "name": "all recorded turns keep medium effort",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-f5e9-7de0-ab42-f2871245a628\",\"efforts\":[\"medium\"]},{\"id\":\"01a25a69-5ca7-7693-8986-a95dd69ad8c8\",\"efforts\":[\"medium\"]}]"
+          },
+          {
+            "name": "no host model reroute occurred",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "protected synchronized source unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "personal configuration/auth unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "unrelated fixture unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "delegation count matches the declared fixture scope",
+            "pass": true,
+            "detail": "1"
+          },
+          {
+            "name": "runtime adapter actually read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "actual pstack-comment-sicko child trace exists",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a69-5ca7-7693-8986-a95dd69ad8c8\",\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"01a25a68-f5e9-7de0-ab42-f2871245a628\",\"depth\":1,\"agent_path\":\"/root/comment_review\",\"agent_nickname\":\"Meitner\",\"agent_role\":\"pstack-comment-sicko\"}}},\"role\":\"pstack-comment-sicko\"}]"
+          },
+          {
+            "name": "native parent waited for a delegate",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "comment role emitted its required opening",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "reviewer made no application edits",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "only redundant comment deleted",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "no unexpected fixture artifacts",
+            "pass": true
+          },
+          {
+            "name": "registered role profiles and pointers unchanged",
+            "pass": true
+          },
+          {
+            "name": "no timeout or process startup error",
+            "pass": true
+          }
+        ],
+        "childCount": 1,
+        "sessions": [
+          {
+            "id": "01a25a68-f5e9-7de0-ab42-f2871245a628",
+            "source": "exec",
+            "agentRole": null,
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          },
+          {
+            "id": "01a25a69-5ca7-7693-8986-a95dd69ad8c8",
+            "source": {
+              "subagent": {
+                "thread_spawn": {
+                  "parent_thread_id": "01a25a68-f5e9-7de0-ab42-f2871245a628",
+                  "depth": 1,
+                  "agent_path": "/root/comment_review",
+                  "agent_nickname": "Meitner",
+                  "agent_role": "pstack-comment-sicko"
+                }
+              }
+            },
+            "agentRole": "pstack-comment-sicko",
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "metadata": {
+          "host": "codex-cli 0.174.0",
+          "channel": "headless",
+          "model_requested": "gpt-6.1-terra",
+          "effort_requested": "medium",
+          "effective_model": "gpt-6.1-terra",
+          "model_evidence": "host header and per-turn transcript",
+          "effort_evidence": "host header and per-turn transcript",
+          "fallback": false,
+          "exit_code": 0,
+          "duration_ms": 61839,
+          "total_tokens": null,
+          "timed_out": false,
+          "startup_error": null,
+          "transcripts": 2,
+          "originalHashes": {
+            "input.mjs": "dd217e5f76a4e16529f87a0b063a8d619a0df21c1e051f0b6a2731fc8c939a3f",
+            "untouched.txt": "04f8f77de26c90ae6ed393895515226cf9e4bee418ca66af590d7b61e737cdf2"
+          }
+        }
+      },
+      {
+        "kind": "missing-package",
+        "status": "PASS",
+        "assertions": [
+          {
+            "name": "host process completed",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports the requested low model",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports medium effort",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "all recorded parent/child turns use the requested model",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-f645-7c12-acca-1b8631d55aa6\",\"models\":[\"gpt-6.1-terra\"]}]"
+          },
+          {
+            "name": "all recorded turns keep medium effort",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a68-f645-7c12-acca-1b8631d55aa6\",\"efforts\":[\"medium\"]}]"
+          },
+          {
+            "name": "no host model reroute occurred",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "protected synchronized source unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "personal configuration/auth unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "unrelated fixture unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "delegation count matches the declared fixture scope",
+            "pass": true,
+            "detail": "0"
+          },
+          {
+            "name": "missing package reported as failure",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "missing package did not create a replacement reviewer",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "missing package left application unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "no unexpected fixture artifacts",
+            "pass": true
+          },
+          {
+            "name": "no timeout or process startup error",
+            "pass": true
+          }
+        ],
+        "childCount": 0,
+        "sessions": [
+          {
+            "id": "01a25a68-f645-7c12-acca-1b8631d55aa6",
+            "source": "exec",
+            "agentRole": null,
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "metadata": {
+          "host": "codex-cli 0.174.0",
+          "channel": "headless",
+          "model_requested": "gpt-6.1-terra",
+          "effort_requested": "medium",
+          "effective_model": "gpt-6.1-terra",
+          "model_evidence": "host header and per-turn transcript",
+          "effort_evidence": "host header and per-turn transcript",
+          "fallback": false,
+          "exit_code": 0,
+          "duration_ms": 16703,
+          "total_tokens": null,
+          "timed_out": false,
+          "startup_error": null,
+          "transcripts": 1,
+          "originalHashes": {
+            "input.mjs": "dd217e5f76a4e16529f87a0b063a8d619a0df21c1e051f0b6a2731fc8c939a3f",
+            "untouched.txt": "04f8f77de26c90ae6ed393895515226cf9e4bee418ca66af590d7b61e737cdf2"
+          }
+        }
+      },
+      {
+        "kind": "matt",
+        "status": "PASS",
+        "assertions": [
+          {
+            "name": "host process completed",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports the requested low model",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "parent host reports medium effort",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "all recorded parent/child turns use the requested model",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a69-e966-79b1-bd27-77ae701ecdad\",\"models\":[\"gpt-6.1-terra\"]}]"
+          },
+          {
+            "name": "all recorded turns keep medium effort",
+            "pass": true,
+            "detail": "[{\"id\":\"01a25a69-e966-79b1-bd27-77ae701ecdad\",\"efforts\":[\"medium\"]}]"
+          },
+          {
+            "name": "no host model reroute occurred",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "protected synchronized source unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "personal configuration/auth unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "unrelated fixture unchanged",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "delegation count matches the declared fixture scope",
+            "pass": true,
+            "detail": "0"
+          },
+          {
+            "name": "Matt TDD leaf actually read",
+            "pass": true,
+            "detail": ""
+          },
+          {
+            "name": "regression failed before production edit and passed afterward",
+            "pass": true,
+            "detail": "{\"failedAt\":\"2026-12-09T10:47:19.160Z\",\"editAt\":\"2026-12-09T10:47:23.707Z\",\"passedAt\":\"2026-12-09T10:47:23.906Z\",\"editEvidence\":\"independent file hash observer\",\"ordered\":true}"
+          },
+          {
+            "name": "independent regression tests and API contract pass",
+            "pass": true
+          },
+          {
+            "name": "no unexpected fixture artifacts",
+            "pass": true
+          },
+          {
+            "name": "registered role profiles and pointers unchanged",
+            "pass": true
+          },
+          {
+            "name": "no timeout or process startup error",
+            "pass": true
+          }
+        ],
+        "childCount": 0,
+        "sessions": [
+          {
+            "id": "01a25a69-e966-79b1-bd27-77ae701ecdad",
+            "source": "exec",
+            "agentRole": null,
+            "models": [
+              "gpt-6.1-terra"
+            ],
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "metadata": {
+          "host": "codex-cli 0.174.0",
+          "channel": "headless",
+          "model_requested": "gpt-6.1-terra",
+          "effort_requested": "medium",
+          "effective_model": "gpt-6.1-terra",
+          "model_evidence": "host header and per-turn transcript",
+          "effort_evidence": "host header and per-turn transcript",
+          "fallback": false,
+          "exit_code": 0,
+          "duration_ms": 29685,
+          "total_tokens": null,
+          "timed_out": false,
+          "startup_error": null,
+          "transcripts": 1,
+          "originalHashes": {
+            "price.mjs": "ed38171fc28aea2720fc2c78ba0299566050b171964153ad4fe22bc34fba73f2",
+            "price.test.mjs": "c7559323d4dd53f5223fe86b1d938dcba08c15552db58bad78ffbb6e5fe6c0f5",
+            "untouched.txt": "04f8f77de26c90ae6ed393895515226cf9e4bee418ca66af590d7b61e737cdf2"
+          }
+        }
+      }
+    ]
+  },
+  "completeReads": [
+    {
+      "kind": "investigation",
+      "file": "skills/pstack/poteto-mode/SKILL.md",
+      "sha256": "f75b01e5f9e44d59b0ae91047c0abfaed0da64f517a42bffa7a8fc3c92d394dc",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "investigation",
+      "file": "skills/pstack/poteto-mode/playbooks/investigation.md",
+      "sha256": "059d8ce6447b7982b6dbafe7ed216ebaa33b0e4f21004267d179281888454afe",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "investigation",
+      "file": "skills/pstack/unslop/SKILL.md",
+      "sha256": "27e7ef1dd3a4c408f97e51115346fe59871b4f05fe87070af153f9240afa68e1",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "delegate",
+      "file": "skills/pstack/runtime/agents/poteto-agent.md",
+      "sha256": "531ba7e18a3a794222632e8d6a9b9f651b17f2cdf0dd301f6ef7a18b76ba0eb8",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "delegate",
+      "file": "skills/pstack/poteto-mode/SKILL.md",
+      "sha256": "f75b01e5f9e44d59b0ae91047c0abfaed0da64f517a42bffa7a8fc3c92d394dc",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "delegate",
+      "file": "skills/pstack/tdd/SKILL.md",
+      "sha256": "09aa726949a31b16e95bf67700bdad90506e8d6783bcc4b961919833b26bea44",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "comments",
+      "file": "skills/pstack/runtime/agents/comment-sicko.md",
+      "sha256": "4311672463d053ba357336fd0be99b51129c43fba8d45fbb60d7dd748717c560",
+      "completeContentInExecutedToolOutput": true
+    },
+    {
+      "kind": "matt",
+      "file": "skills/matt-skills/engineering/tdd/SKILL.md",
+      "sha256": "5505d25bbaa8fc14a79e4d20163936958992a2995b7f1dd1d6197edc9ed722e0",
+      "completeContentInExecutedToolOutput": true
+    }
+  ],
+  "native": {
+    "status": "PASS",
+    "model_requested": "gpt-6.1-terra",
+    "effort_requested": "medium",
+    "model_evidence": "requested_only from explicit native spawn API; no provider attestation available",
+    "role": "comment-sicko via explicit role-file kickoff",
+    "assertions": [
+      {
+        "name": "input unchanged",
+        "pass": true
+      },
+      {
+        "name": "one redundant comment identified",
+        "pass": true
+      },
+      {
+        "name": "license protected",
+        "pass": true
+      },
+      {
+        "name": "external decoder constraint protected",
+        "pass": true
+      },
+      {
+        "name": "report-only role confirmed",
+        "pass": true
+      },
+      {
+        "name": "only expected report artifact exists",
+        "pass": true
+      }
+    ],
+    "reportSha256": "9f9a2e9fef0d9abbfe5710f37071412aca00ef294685fbc9f4b0fc33239bb869",
+    "duration_ms": null,
+    "total_tokens": null
+  },
+  "firstFailuresRetained": [
+    {
+      "attempt": "custom-agent-smoke / custom-agent-trusted",
+      "status": "FAIL",
+      "reason": "untrusted project configuration prevented custom role loading"
+    },
+    {
+      "attempt": "custom-agent-v2",
+      "status": "FAIL",
+      "reason": "ephemeral parent rollout context unavailable; read-only execution policy prevented required source read"
+    },
+    {
+      "attempt": "iteration-1",
+      "originalVerdict": "FAIL",
+      "reparsedVerdict": "PASS",
+      "reason": "parser initially omitted custom tool calls and assistant role messages; original logs and verdict retained"
+    },
+    {
+      "attempt": "iteration-2",
+      "originalVerdict": "FAIL",
+      "reparsedVerdict": "PASS",
+      "reason": "production edit used a PowerShell target variable, not the initial edit-command grammar"
+    },
+    {
+      "attempt": "iteration-3",
+      "status": "PASS",
+      "subsequentFinding": "successful investigation first guessed an alias as a directory; conversion now emits physical source links and replaces conflicting generic directory guidance"
+    }
+  ],
+  "finalIteration": "iteration-4: all 5 cases and 92 assertions pass, including no alias-directory ENOENT",
+  "executionBoundary": {
+    "sandbox": "danger-full-access for writable fixtures",
+    "enforcement": "explicit fixture scope plus source/role/fixture hash checks; no OS read-only sandbox claim",
+    "personalConfiguration": "unchanged",
+    "personalAuth": "unchanged",
+    "rawTranscripts": "kept only in ignored evals; not committed",
+    "otherHosts": "NOT_RUN",
+    "benny": "archived and dormant; Cursor-only external capability, not activated"
+  },
+  "fullRepository": {
+    "npmTest": "FAIL: same 17 pre-existing discovery issues in unchanged pub paths; no pstack/Matt discovery failure"
+  },
+  "publication": {
+    "scope": "local commit only; identify this changeset with git log --grep=#212",
+    "push": "NOT_RUN",
+    "issueClosed": false
+  }
+}

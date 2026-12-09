@@ -1,0 +1,75 @@
+{
+  "issue": 212,
+  "sources": [
+    {
+      "id": "pstack",
+      "from": "dd030dda751effb4c09931ecf0179c138b1ffa58",
+      "to": "a19705b938adff9da71d626b13e8c7901370f8ef",
+      "changedFiles": 14,
+      "publishedSkills": 60,
+      "archivedFiles": 643,
+      "materializedLinks": [],
+      "staticReferences": 128,
+      "upgrade": "PASS",
+      "idempotence": "PASS",
+      "rebuild": "PASS"
+    },
+    {
+      "id": "matt",
+      "from": "59db609eb1e18aaf59b63284d0e52255aff0c63c",
+      "to": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "changedFiles": 39,
+      "publishedSkills": 27,
+      "archivedFiles": 175,
+      "materializedLinks": [
+        {
+          "path": "AGENTS.md",
+          "target": "CLAUDE.md"
+        }
+      ],
+      "staticReferences": 11,
+      "upgrade": "PASS",
+      "idempotence": "PASS",
+      "rebuild": "PASS"
+    }
+  ],
+  "defaultInstall": {
+    "status": "PASS",
+    "installedSkills": 87,
+    "realPersonalDirectoriesTouched": false
+  },
+  "skillBehavior": "PASS for the 5 specified Codex acceptance cases; not exhaustive business-branch coverage",
+  "hostAgentsAndBenny": {
+    "codexPotetoAgent": "PASS",
+    "codexCommentSicko": "PASS",
+    "nativeRoleFileAdapter": "PASS behavior; model request only is observable",
+    "benny": "Cursor-only dormant archive; not activated",
+    "otherHosts": "NOT_RUN"
+  },
+  "scriptSuite": {
+    "status": "PASS",
+    "passed": 26,
+    "total": 26,
+    "command": "npm run test:upstream-sync"
+  },
+  "managedFiles": {
+    "pstack": 1317,
+    "matt": 281,
+    "integrity": "PASS"
+  },
+  "runtime": {
+    "status": "PASS",
+    "host": "codex-cli 0.174.0",
+    "cases": 5,
+    "assertions": 92,
+    "evidence": "skill-upstream-runtime-verification.json"
+  },
+  "fullRepository": {
+    "npmTest": "FAIL: 17 pre-existing discovery issues in unchanged nuwa-skill / Humanizer-zh paths"
+  },
+  "publication": {
+    "scope": "local commit only; identify this changeset with git log --grep=#212",
+    "push": "NOT_RUN",
+    "issueClosed": false
+  }
+}

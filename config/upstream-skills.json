@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "sources": {
+    "pstack": {
+      "url": "https://github.com/cursor/plugins.git",
+      "subdir": "pstack",
+      "ref": "a19705b938adff9da71d626b13e8c7901370f8ef",
+      "adapter": "pstack",
+      "runtime": "codex",
+      "archive": "third-party/upstream/pstack",
+      "target": "skills/pstack",
+      "reviewedSlashTokens": {
+        "add-plugin": "Cursor installation command; host-specific",
+        "create-skill": "Cursor built-in authoring skill; host-specific",
+        "deslop": "External cursor-team-kit dependency",
+        "loop": "Cursor loop command; host-specific",
+        "orchestrate": "Help explicitly states this belongs to another plugin",
+        "plugin": "Claude Code plugin management command; host-specific",
+        "visualize": "External visualization capability; host-specific",
+        "worker": "Literal /worker.md suffix in a dynamic path, not a slash command"
+      },
+      "installNames": { "tdd": "pstack-tdd", "teach": "pstack-teach", "unslop": "pstack-unslop" },
+      "textPatches": [
+        {
+          "path": "skills/poteto-mode/SKILL.md",
+          "from": "Bundled skills live at `../<name>/SKILL.md` from this file, so put this file's absolute path in every `poteto-agent` prompt.",
+          "to": "Bundled skill source links use original directory names, while installed names may be aliases. Follow each explicit source link, or use `../runtime/resolve.mjs --skill <installation-name>` after canonicalizing this file. Never derive a sibling directory from an installation alias. Put this file's canonical absolute path in every `poteto-agent` prompt.",
+          "count": 1
+        },
+        {
+          "path": "skills/automate-me/SKILL.md",
+          "from": "via create-skill + unslop,",
+          "to": "via create-skill + pstack-unslop,",
+          "count": 1
+        }
+      ]
+    },
+    "matt": {
+      "url": "https://github.com/mattpocock/skills.git",
+      "subdir": ".",
+      "ref": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "adapter": "matt",
+      "archive": "third-party/upstream/matt",
+      "target": "skills/matt-skills",
+      "reviewedSlashTokens": {
+        "build-tool": "package.json/build-tool prose separator, not a command",
+        "clear": "Host context reset command",
+        "compact": "Host context compaction command",
+        "links": "GitLab API route suffix",
+        "map": "Local tracker path template",
+        "orders": "HTTP route in a mocking example",
+        "pulls": "GitHub API route",
+        "settings": "UI route example",
+        "spec": "Closing XML template tag",
+        "tmp": "POSIX temporary directory example"
+      },
+      "include": [
+        "engineering/ask-matt", "engineering/code-review", "engineering/codebase-design",
+        "engineering/diagnosing-bugs", "engineering/domain-modeling", "engineering/grill-with-docs",
+        "engineering/implement", "engineering/implement-spec", "engineering/improve-codebase-architecture",
+        "engineering/pr", "engineering/prototype", "engineering/research", "engineering/retro",
+        "engineering/setup-matt-pocock-skills", "engineering/tdd", "engineering/to-spec",
+        "engineering/to-tickets", "engineering/triage", "engineering/wayfinder", "engineering/wizard",
+        "productivity/grill-me", "productivity/grilling", "productivity/handoff", "productivity/teach",
+        "productivity/to-questionnaire", "productivity/wait-what", "productivity/writing-for-agents"
+      ]
+    }
+  }
+}

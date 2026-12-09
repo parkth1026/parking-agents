@@ -4,7 +4,11 @@
 
 [查看 pstack 原版完整技能图谱](../../docs/research/pstack-2026-12-06/pstack-original-atlas.html)。从 60 个顶层技能、22 个剧本、代理和 Benny 自动化查原版设计，再对照本仓已覆盖与待验证的环节。
 
-本仓试用 Lauren Tan 的 pstack v0.15.51。8 个技能保留上游完整目录内容，每个可独立安装的目录附上游 MIT 许可。两篇原版 playbook 供设计技能和实验时按需阅读。更新时对照固定版本复核正文、示例及依赖。[上游快照](https://github.com/cursor/plugins/tree/a19705b938adff9da71d626b13e8c7901370f8ef/pstack)
+本仓引入 Lauren Tan 的 pstack v0.15.51：60 个顶层技能，包含 24 个原则；22 个 playbook 随 poteto-mode 提供，每个可独立安装的目录附上游 MIT 许可。完整插件来源留在 [固定版本快照](../../third-party/upstream/pstack/README.md)，包含 agent、Benny 自动化包和文档资源。同步脚本按版本锁和固定规则生成安装产物，日常更新参见 [同步说明](../../docs/agents/skill-upstream-sync.md)。[上游快照](https://github.com/cursor/plugins/tree/a19705b938adff9da71d626b13e8c7901370f8ef/pstack)
+
+本文下表保留首批 8 个技能的项目使用路线；全量技能可从 [poteto-help](poteto-help/SKILL.md) 和 [poteto-mode](poteto-mode/SKILL.md) 进入。为避免与 Matt 和 pub 重名，pstack 的 tdd、teach、unslop 安装名为 `pstack-tdd`、`pstack-teach`、`pstack-unslop`，源码目录和相对路径保持原名。
+
+**验证范围：**同步、静态引用与隔离安装可以由脚本复跑。当前 Codex CLI 的调查、TDD、双 agent 与名称隔离已完成 [实机验收](../../docs/agents/skill-upstream-runtime.md)，通过角色注册脚本使用。其他宿主、跨厂商面板与 Benny 执行仍按各自能力单独验收，不据此宣称所有业务分支已跨宿主通过。
 
 | 层次 | 眼前任务 | 入口 |
 |---|---|---|
@@ -20,4 +24,4 @@ Matt 的 [Wayfinder](../matt-skills/engineering/wayfinder/SKILL.md) 已承接设
 
 ## 仓库安装来源
 
-本目录与 `skills/matt-skills/` 同属工作区的默认安装源。仓库安装器运行 default 档时自动发现这 8 个技能。新增与更新都维护本目录。原版保留 `disable-model-invocation: true`，使用时显式点名。两篇 playbook 随目录查阅。
+本目录与 `skills/matt-skills/` 同属工作区的默认安装源。仓库安装器运行 default 档时自动发现这 60 个技能，Benny 内嵌技能保持休眠，不会被默认安装。保留各技能原版的调用开关。受管产物通过同步脚本更新；需要修改时先修订转换规则，不直接编辑生成文件。旧的两篇 playbook 路径保留，完整 22 篇位于 [poteto-mode/playbooks](poteto-mode/playbooks/)。

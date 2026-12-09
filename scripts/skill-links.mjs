@@ -66,6 +66,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -156,8 +157,17 @@ export function discoverSkills(root) {
       const dirPath = join(dir, entry.name);
       if (existsSync(join(dirPath, "SKILL.md"))) {
         const fromRoot = relative(root, dirPath).split(sep);
+        // A vendored skill can retain its upstream directory for relative
+        // calls while exposing a distinct installation identity.
+        const aliasFile = join(dirPath, ".install-name");
+        const installName = existsSync(aliasFile) ? readFileSync(aliasFile, "utf8").trim() : entry.name;
+        if (existsSync(aliasFile) && !/^[a-z0-9][a-z0-9-]*$/.test(installName)) throw new Error(`Invalid installation identity: ${aliasFile}`);
+        if (installName !== entry.name) {
+          const declared = readFileSync(join(dirPath, "SKILL.md"), "utf8").match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "");
+          if (declared !== installName) throw new Error(`Installation alias does not match SKILL.md: ${dirPath}`);
+        }
         skills.push({
-          name: entry.name,
+          name: installName,
           dir: dirPath,
           category: fromRoot.length > 1 ? fromRoot[0] : null,
         });
@@ -244,7 +254,9 @@ export function installSkills({
   // Set exclusion happens BEFORE the byName map: a filtered-out skill never
   // enters the selection, so clash detection sees only what will be installed.
   const visible = discovered.map((skills) =>
-    selectedNames
+    only
+      ? skills.filter((skill) => skill.category === only)
+      : selectedNames
       ? skills.filter((skill) => selectedNames.has(skill.name))
       : excluded.size > 0
         ? skills.filter((skill) => !skill.category || !excluded.has(skill.category))
@@ -252,16 +264,21 @@ export function installSkills({
   );
 
   const byName = new Map();
+  const byIdentity = new Map();
   const clashes = [];
   for (const skills of visible) {
     for (const skill of skills) {
-      if (byName.has(skill.name)) {
-        clashes.push(`${skill.name}: ${skill.dir} skipped, walk order wins`);
+      const identity = skill.name.normalize("NFC").toLowerCase();
+      if (byIdentity.has(identity)) {
+        clashes.push(`${skill.name}:\n  ${byIdentity.get(identity).dir}\n  ${skill.dir}`);
       } else {
         byName.set(skill.name, skill);
+        byIdentity.set(identity, skill);
       }
     }
   }
+
+  if (clashes.length) return selectionFailure(`技能安装名冲突，安装目录未改动：\n${clashes.join("\n")}`);
 
   const sshLink = byName.get("windows-ssh-link");
   if (sshLink && process.platform === "win32") {

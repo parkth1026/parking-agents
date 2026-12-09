@@ -1,0 +1,296 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { convert } from './adapters.mjs';
+import { runtimeInputs } from './runtime.mjs';
+import { discoverSkills } from '../skill-links.mjs';
+
+const statePath = 'config/upstream-skills.lock.json';
+const runtime = '.upstream-sync';
+export const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const json = value => JSON.stringify(value, null, 2) + '\n';
+const readJSON = p => JSON.parse(fs.readFileSync(p, 'utf8'));
+const git = (root, args, options = {}) => execFileSync('git', ['-C', root, ...args], { windowsHide: true, maxBuffer: 128 * 1024 * 1024, ...options });
+const toolHash = () => hash(Buffer.concat([...['sync.mjs', 'adapters.mjs', '../skill-links.mjs'].map(p => new URL(p, import.meta.url)), ...runtimeInputs].map(p => fs.readFileSync(p))));
+const fold = p => p.normalize('NFC').toLowerCase();
+
+/** Refuse traversal, Windows special paths, junctions, and symlinks at any depth. */
+export function safePath(root, relative) {
+  if (typeof relative !== 'string' || !relative || relative.includes('\\') || relative.includes(':') || relative.includes('\0') || relative.startsWith('/') || relative.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /[<>"|?*\x00-\x1f]/.test(p) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw new Error(`Unsafe relative path: ${relative}`);
+  const base = path.resolve(root);
+  if (fs.existsSync(base) && fs.lstatSync(base).isSymbolicLink()) throw new Error(`Linked workspace: ${base}`);
+  const destination = path.resolve(base, ...relative.split('/'));
+  if (!destination.startsWith(base + path.sep)) throw new Error(`Path escapes workspace: ${relative}`);
+  let current = base;
+  for (const part of relative.split('/')) {
+    current = path.join(current, part);
+    if (fs.existsSync(current) || (() => { try { fs.lstatSync(current); return true; } catch { return false; } })()) {
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error(`Linked path is not managed: ${current}`);
+    }
+  }
+  return destination;
+}
+
+function currentFile(root, relative) {
+  const absolute = safePath(root, relative);
+  if (!fs.existsSync(absolute)) return null;
+  if (!fs.statSync(absolute).isFile()) throw new Error(`Not a regular file: ${relative}`);
+  return fs.readFileSync(absolute);
+}
+function atomicWrite(root, relative, bytes) {
+  const destination = safePath(root, relative);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const temp = `${destination}.sync-${crypto.randomUUID()}`;
+  try {
+    fs.writeFileSync(temp, bytes, { flag: 'wx' });
+    fs.renameSync(temp, destination);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
+}
+const fileHash = (root, relative) => { const b = currentFile(root, relative); return b === null ? null : hash(b); };
+const loadState = root => {
+  const content = currentFile(root, statePath);
+  return content ? JSON.parse(content) : { schemaVersion: 1, sources: {} };
+};
+const inOutput = (p, source) => [source.archive, source.target].some(root => p.startsWith(root + '/'));
+
+export function readSnapshot(sourceRoot, source, ref) {
+  const origin = git(sourceRoot, ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim();
+  if (origin !== source.url) throw new Error(`Source origin differs from configured URL: ${origin}`);
+  if (typeof ref !== 'string' || !ref || ref.startsWith('-') || /[\x00-\x20]/.test(ref)) throw new Error('Invalid Git ref');
+  const commit = git(sourceRoot, ['rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
+  const subdir = source.subdir === '.' ? '' : source.subdir + '/';
+  const args = ['ls-tree', '-rz', '--full-tree', commit];
+  if (subdir) args.push('--', source.subdir);
+  const entries = git(sourceRoot, args).toString('utf8').split('\0').filter(Boolean).map(line => {
+    const tab = line.indexOf('\t');
+    const [mode, type, oid] = line.slice(0, tab).split(' ');
+    const p = line.slice(tab + 1);
+    if (type !== 'blob' || !['100644', '100755', '120000'].includes(mode)) throw new Error(`Unsupported upstream entry: ${p} (${mode})`);
+    if (!p.startsWith(subdir)) throw new Error(`Upstream path outside subtree: ${p}`);
+    return { path: p.slice(subdir.length), oid, mode };
+  });
+  if (!entries.length) throw new Error('Empty upstream snapshot');
+  const batch = git(sourceRoot, ['cat-file', '--batch'], { input: entries.map(e => e.oid + '\n').join('') });
+  const files = new Map();
+  let offset = 0;
+  for (const entry of entries) {
+    const end = batch.indexOf(10, offset);
+    const [oid, type, size] = batch.subarray(offset, end).toString().split(' ');
+    if (oid !== entry.oid || type !== 'blob' || !/^\d+$/.test(size)) throw new Error('Invalid Git batch response');
+    offset = end + 1;
+    files.set(entry.path, batch.subarray(offset, offset + Number(size)));
+    offset += Number(size) + 1;
+  }
+  const materializedLinks = [];
+  const links = new Map(entries.filter(e => e.mode === '120000').map(e => [e.path, files.get(e.path).toString('utf8')]));
+  const resolveLink = (p, seen = new Set()) => {
+    if (!links.has(p)) {
+      if (!files.has(p)) throw new Error(`Broken upstream link: ${p}`);
+      return files.get(p);
+    }
+    if (seen.has(p)) throw new Error(`Cyclic upstream link: ${p}`);
+    seen.add(p);
+    const target = links.get(p);
+    if (target.startsWith('/') || target.includes('\\') || target.includes(':')) throw new Error(`Unsafe upstream link: ${p}`);
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(p), target));
+    if (resolved === '..' || resolved.startsWith('../')) throw new Error(`Upstream link escapes subtree: ${p}`);
+    return resolveLink(resolved, seen);
+  };
+  for (const [p, target] of links) {
+    const bytes = resolveLink(p);
+    files.set(p, bytes);
+    materializedLinks.push({ path: p, target });
+  }
+  const bare = git(sourceRoot, ['rev-parse', '--is-bare-repository'], { encoding: 'utf8' }).trim() === 'true';
+  return { commit, files, materializedLinks, dirty: !bare && git(sourceRoot, ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
+}
+
+function validateSource(source, workspace) {
+  if (!['pstack', 'matt'].includes(source.adapter)) throw new Error('Unknown adapter');
+  for (const key of ['archive', 'target']) {
+    if (typeof source[key] !== 'string') throw new Error(`Missing source ${key}`);
+    safePath(workspace, source[key]);
+  }
+  if (!source.target.startsWith('skills/') || !source.archive.startsWith('third-party/upstream/')) throw new Error('Output roots must be skills/ and third-party/upstream/');
+  if (!/^https:\/\/[^\s]+\.git$/.test(source.url)) throw new Error('Expected an HTTPS Git source URL');
+  if (source.subdir !== '.' && (source.subdir.startsWith('/') || source.subdir.includes('\\') || source.subdir.split('/').some(p => !p || p === '.' || p === '..'))) throw new Error('Unsafe source subtree');
+  for (const [key, value] of Object.entries(source.installNames ?? {})) if (![key, value].every(n => /^[a-z0-9][a-z0-9-]*$/.test(n))) throw new Error('Unsafe install identity');
+}
+function sourceFor(config, id, workspace) {
+  if (config.schemaVersion !== 1 || !Object.hasOwn(config.sources, id)) throw new Error(`Unknown source: ${id}`);
+  const source = config.sources[id];
+  validateSource(source, workspace);
+  return source;
+}
+function outputRecord(outputs) {
+  return Object.fromEntries([...outputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([p, bytes]) => [p, hash(bytes)]));
+}
+
+export function makePlan({ workspace, config, sourceId, sourceRoot, ref }) {
+  const source = sourceFor(config, sourceId, workspace);
+  const state = loadState(workspace);
+  const previous = state.sources[sourceId];
+  const snapshot = readSnapshot(sourceRoot, source, ref ?? previous?.commit ?? source.ref);
+  const converted = convert(source, snapshot.files);
+  const outputs = outputRecord(converted.outputs);
+  const previousFiles = previous?.files ?? {};
+  const paths = [...new Set([...Object.keys(previousFiles), ...Object.keys(outputs)])].sort();
+  const blockers = [];
+  for (const name of converted.report.externalCommands) {
+    if (!Object.hasOwn(source.reviewedSlashTokens ?? {}, name)) blockers.push({ path: source.target, reason: `unreviewed slash reference: /${name}; classify it in the source policy before applying` });
+  }
+  const changes = [];
+  const before = {};
+  const casePaths = new Map();
+  for (const p of paths) {
+    if (!inOutput(p, source)) throw new Error(`Output is not in this source's declared roots: ${p}`);
+    const caseKey = fold(p);
+    if (casePaths.has(caseKey) && casePaths.get(caseKey) !== p) throw new Error(`Case-insensitive output collision: ${p}`);
+    casePaths.set(caseKey, p);
+    for (const [otherId, other] of Object.entries(state.sources)) {
+      if (otherId !== sourceId && Object.keys(other.files).some(q => fold(q) === caseKey)) throw new Error(`Output owned by ${otherId}: ${p}`);
+    }
+    const bytes = currentFile(workspace, p);
+    const oldHash = bytes === null ? null : hash(bytes);
+    before[p] = oldHash;
+    const desiredHash = outputs[p] ?? null;
+    if (previousFiles[p] && oldHash !== previousFiles[p]) blockers.push({ path: p, reason: 'managed file was locally changed or removed' });
+    if (!previousFiles[p] && bytes !== null && oldHash !== desiredHash) {
+      // First import can adopt a byte-identical or line-ending-only upstream copy.
+      // A different text, including an earlier local customization, blocks the import.
+      const original = snapshot.files.get(converted.origins.get(p));
+      const normalize = b => b.toString('utf8').replace(/\r\n/g, '\n');
+      const lineEndingOnly = original && !bytes.includes(0) && !original.includes(0) && normalize(bytes) === normalize(original);
+      if (!lineEndingOnly) blockers.push({ path: p, reason: 'unmanaged destination differs; capture its local changes before adopting' });
+    }
+    if (oldHash !== desiredHash) changes.push({ path: p, action: desiredHash === null ? 'delete' : oldHash === null ? 'add' : 'update' });
+  }
+  const selectedNames = new Set();
+  for (const item of converted.report.selected) {
+    if (selectedNames.has(fold(item.name))) blockers.push({ path: item.directory, reason: `duplicate install identity ${item.name}` });
+    selectedNames.add(fold(item.name));
+  }
+  for (const existing of discoverSkills(path.join(workspace, 'skills'))) {
+    const relative = path.relative(workspace, existing.dir).split(path.sep).join('/');
+    if (!relative.startsWith(source.target + '/') && selectedNames.has(fold(existing.name))) blockers.push({ path: relative, reason: `install name clash: ${existing.name}` });
+  }
+  for (const edge of converted.report.references) if (!converted.outputs.has(edge.to)) blockers.push({ path: edge.from, reason: `unresolved static reference: ${edge.to}` });
+  const plan = {
+    schemaVersion: 1, sourceId, sourceRoot: path.resolve(sourceRoot), commit: snapshot.commit,
+    configHash: hash(json(config)), toolHash: toolHash(), stateHash: fileHash(workspace, statePath),
+    before, outputs, changes, blockers,
+    report: { ...converted.report, materializedLinks: snapshot.materializedLinks, sourceDirty: snapshot.dirty, originalFileCount: snapshot.files.size },
+  };
+  return plan;
+}
+
+function acquire(workspace, callback) {
+  const lock = safePath(workspace, `${runtime}/apply.lock`);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  let fd;
+  try { fd = fs.openSync(lock, 'wx'); }
+  catch (error) { if (error.code === 'EEXIST') throw new Error('Another apply/recovery is active, or a crashed process left a lock; inspect its PID before removing it'); throw error; }
+  try {
+    fs.writeFileSync(fd, json({ pid: process.pid, started: new Date().toISOString() }));
+    return callback();
+  } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+}
+
+function restore(workspace, config, journal) {
+  if (journal.schemaVersion !== 1 || !Array.isArray(journal.entries)) throw new Error('Invalid recovery journal');
+  const source = sourceFor(config, journal.sourceId, workspace);
+  // Validate the entire journal before touching any entry.
+  for (const entry of journal.entries) {
+    if (entry.path !== statePath && !inOutput(entry.path, source)) throw new Error(`Recovery path is outside declared roots: ${entry.path}`);
+    safePath(workspace, entry.path);
+  }
+  for (const entry of [...journal.entries].reverse()) {
+    const current = fileHash(workspace, entry.path);
+    const originalHash = entry.before === null ? null : hash(Buffer.from(entry.before, 'base64'));
+    if (current !== originalHash && current !== entry.afterHash) throw new Error(`Recovery would overwrite a later modification: ${entry.path}`);
+    if (entry.before === null) {
+      const p = safePath(workspace, entry.path);
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } else atomicWrite(workspace, entry.path, Buffer.from(entry.before, 'base64'));
+  }
+}
+
+export function recover({ workspace, config }) {
+  return acquire(workspace, () => {
+    const p = safePath(workspace, `${runtime}/transaction.json`);
+    if (!fs.existsSync(p)) return { recovered: false };
+    restore(workspace, config, readJSON(p));
+    fs.unlinkSync(p);
+    return { recovered: true };
+  });
+}
+
+export function applyPlan({ workspace, config, plan }) {
+  return acquire(workspace, () => {
+    const journalPath = safePath(workspace, `${runtime}/transaction.json`);
+    if (fs.existsSync(journalPath)) throw new Error('Interrupted transaction exists; run recover first');
+    if (plan.schemaVersion !== 1 || plan.configHash !== hash(json(config)) || plan.toolHash !== toolHash()) throw new Error('Stale plan: configuration or converter changed');
+    const source = sourceFor(config, plan.sourceId, workspace);
+    // Never trust an edited plan's paths, desired hashes, blockers or operation list.
+    const rebuilt = makePlan({ workspace, config, sourceId: plan.sourceId, sourceRoot: plan.sourceRoot, ref: plan.commit });
+    if (json(rebuilt) !== json(plan)) throw new Error('Stale or modified plan: source, destination, report or state changed; run plan again');
+    if (plan.blockers.length) throw new Error(`Blocked plan: ${plan.blockers.length} conflict(s)`);
+    const snapshot = readSnapshot(plan.sourceRoot, source, plan.commit);
+    const converted = convert(source, snapshot.files);
+    const state = loadState(workspace);
+    const nextSource = { commit: plan.commit, source: source.url, subdir: source.subdir, materializedLinks: snapshot.materializedLinks, adapterVersion: converted.report.adapterVersion, generatorHash: toolHash(), configHash: hash(json(source)), files: plan.outputs };
+    const nextState = { ...state, sources: { ...state.sources, [plan.sourceId]: nextSource } };
+    const lockBytes = Buffer.from(json(nextState));
+    const mutations = plan.changes.map(change => ({ path: change.path, data: converted.outputs.get(change.path) ?? null }));
+    if (fileHash(workspace, statePath) !== hash(lockBytes)) mutations.push({ path: statePath, data: lockBytes });
+    if (!mutations.length) return { changed: 0, commit: plan.commit };
+    const entries = mutations.map(m => {
+      const bytes = currentFile(workspace, m.path);
+      const expected = m.path === statePath ? plan.stateHash : plan.before[m.path];
+      if ((bytes === null ? null : hash(bytes)) !== expected) throw new Error(`Destination changed during preflight: ${m.path}`);
+      return { path: m.path, before: bytes?.toString('base64') ?? null, afterHash: m.data === null ? null : hash(m.data) };
+    });
+    const journal = { schemaVersion: 1, sourceId: plan.sourceId, entries };
+    atomicWrite(workspace, `${runtime}/transaction.json`, Buffer.from(json(journal)));
+    try {
+      for (const [index, m] of mutations.entries()) {
+        const expected = entries[index].before === null ? null : hash(Buffer.from(entries[index].before, 'base64'));
+        if (fileHash(workspace, m.path) !== expected) throw new Error(`Destination changed while applying: ${m.path}`);
+        if (m.data === null) fs.unlinkSync(safePath(workspace, m.path));
+        else atomicWrite(workspace, m.path, m.data);
+      }
+      for (const [p, expected] of Object.entries(plan.outputs)) if (fileHash(workspace, p) !== expected) throw new Error(`Write verification failed: ${p}`);
+      fs.unlinkSync(journalPath);
+      return { changed: plan.changes.length, commit: plan.commit };
+    } catch (error) {
+      try { restore(workspace, config, journal); fs.unlinkSync(journalPath); }
+      catch (rollback) { throw new Error(`${error.message}; rollback incomplete: ${rollback.message}; run recover`); }
+      throw error;
+    }
+  });
+}
+
+export function checkSource({ workspace, config, sourceId, sourceRoot }) {
+  const source = sourceFor(config, sourceId, workspace);
+  const locked = loadState(workspace).sources[sourceId];
+  if (!locked) throw new Error(`No applied baseline for ${sourceId}`);
+  const failures = [];
+  if (locked.generatorHash !== toolHash()) failures.push('Converter changed; rebuild and apply the locked commit');
+  if (locked.configHash !== hash(json(source))) failures.push('Source policy changed; regenerate and apply');
+  for (const [p, expected] of Object.entries(locked.files)) {
+    if (!inOutput(p, source)) throw new Error(`Invalid managed path: ${p}`);
+    if (fileHash(workspace, p) !== expected) failures.push(`Modified/missing: ${p}`);
+  }
+  if (sourceRoot) {
+    const rebuilt = makePlan({ workspace, config, sourceId, sourceRoot, ref: locked.commit });
+    if (json(rebuilt.outputs) !== json(locked.files)) failures.push('Locked commit does not reproduce the managed output');
+    failures.push(...rebuilt.blockers.map(b => `${b.path}: ${b.reason}`));
+  }
+  return { sourceId, commit: locked.commit, files: Object.keys(locked.files).length, rebuilt: Boolean(sourceRoot), failures };
+}
+
+export const defaultWorkspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

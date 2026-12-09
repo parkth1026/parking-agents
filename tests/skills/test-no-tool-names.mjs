@@ -82,6 +82,9 @@ const ALLOWLIST = [
 	// rewording would fork the upstream text. Synced in check:repo via
 	// --allow skills/matt-skills/.
 	"skills/matt-skills/",
+	// Vendored pstack retains upstream host vocabulary. The sync report explicitly
+	// labels host behavior NOT_RUN; source integrity is checked by #212's pipeline.
+	"skills/pstack/",
 	// Subject matter IS the tool-name vocabulary: this deprecated skill
 	// converts between harness tool tables. Exempt by location (dev side)
 	// before the reorg moved it into the tree; check:repo does not scan
