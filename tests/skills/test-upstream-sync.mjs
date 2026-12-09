@@ -447,4 +447,11 @@ test('root LICENSE.md propagates to published skills, and statusSource detects a
   assert.equal(s2.latestTag, 'v1.1.0');
   assert.equal(s2.latestTagCommit, c2);
   assert.equal(s2.upToDate, false);
+
+  // Unrelated monorepo package tags and filtered-out legacy epoch tags must not hijack statusSource.
+  f.git('tag', 'zzz-other-pkg@9.9.9', c1);
+  f.git('tag', 'v0.180.0', c1);
+  f.config.sources.fixture.tagPattern = 'v1.*';
+  const s3 = statusSource({ workspace: f.workspace, config: f.config, sourceId: 'fixture', remoteUrl: f.sourceRoot });
+  assert.equal(s3.latestTag, 'v1.1.0');
 });

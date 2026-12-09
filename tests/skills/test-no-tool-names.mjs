@@ -15,12 +15,14 @@
  * Run: node tests/skills/test-no-tool-names.mjs
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const skillsDir = join(repoRoot, "skills");
+// Scan both the release tree (skills/) and the project-level incubation tree (.agents/skills/)
+// so incubating skills obey the action-vocabulary invariant from day one.
+const scanRoots = [join(repoRoot, "skills"), join(repoRoot, ".agents", "skills")].filter(existsSync);
 
 // Tool names that must not appear in a skill body, grouped by the harness whose
 // vocabulary they belong to.
@@ -104,7 +106,7 @@ const ALLOWLIST = [
 
 const failures = [];
 
-for (const file of collectMarkdown(skillsDir)) {
+for (const file of scanRoots.flatMap(collectMarkdown)) {
 	const rel = relative(repoRoot, file).replace(/\\/g, "/");
 	if (ALLOWLIST.some((prefix) => rel.startsWith(prefix))) continue;
 

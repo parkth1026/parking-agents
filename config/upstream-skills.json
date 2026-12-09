@@ -178,6 +178,7 @@
       "subdir": ".",
       "paths": ["skills/playwright-cli", "LICENSE"],
       "ref": "c872a33cec77fa03c28fa7c6d1ad99d15d04ce42",
+      "tagPattern": "v0.1.*",
       "archive": "third-party/upstream/playwright-cli",
       "target": "skills/third-party/playwright-cli",
       "reviewedSlashTokens": {
@@ -197,6 +198,7 @@
       "subdir": ".",
       "paths": ["skills/shadcn", "LICENSE.md"],
       "ref": "a3ba5d44947e53034ac124f728e20b3b5b20e53f",
+      "tagPattern": "shadcn@*",
       "archive": "third-party/upstream/shadcn",
       "target": "skills/third-party/shadcn",
       "reviewedSlashTokens": {

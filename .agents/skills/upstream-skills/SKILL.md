@@ -28,14 +28,14 @@ description: 收纳外部技能仓库到 skills/third-party/ 并持续巡检、�
    - **斜杠词分类**：逐条检查 `slashTokensToReview` 给出的行上下文，在 `reviewedSlashTokens` 中如实写明该词是 URL 路径、正则标志、命令参数还是宿主专有指令。
    - **旧手工副本清理**：检查 `installClashes`。若仓内 `skills/pub/` 或 `skills/in-progress/` 存在同名旧手工副本，先向用户说明或按指令用 `git rm -rf` 移除旧目录。
 4. **登记配置并落盘验证**：
-   - 将完善好 `reviewedSlashTokens` 与 `limitations` 的条目写入 `config/upstream-skills.json`。
-   - 拉取无 Blob 裸克隆缓存、生成计划、审阅 `blockers: []` 后应用并加入 Git 索引：
+   - 将完善好 `reviewedSlashTokens`、`tagPattern`（多包大仓或重置过版本号的仓库按需配置）与 `limitations` 的条目写入 `config/upstream-skills.json`。
+   - 确定 `--source-root`：若用户给的是远端 HTTPS 地址，先运行 `node scripts/sync-upstream-skills.mjs fetch --source <id>`，以 `.upstream-sync/cache/<id>.git` 作为 `<source-root>`；若用户给的是本机已有的参考克隆目录，直接将该本机目录作为 `<source-root>`，跳过 `fetch`。
+   - 生成计划、确认 `blockers: []` 后应用并加入 Git 索引：
      ```sh
-     node scripts/sync-upstream-skills.mjs fetch --source <id>
-     node scripts/sync-upstream-skills.mjs plan --source <id> --source-root .upstream-sync/cache/<id>.git --out .upstream-sync/<id>-plan.json
+     node scripts/sync-upstream-skills.mjs plan --source <id> --source-root <source-root> [--ref <tag|commit>] --out .upstream-sync/<id>-plan.json
      node scripts/sync-upstream-skills.mjs apply --plan .upstream-sync/<id>-plan.json
-     git add skills/third-party/<id> third-party/upstream/<id> config/upstream-skills.json config/upstream-skills.lock.json
-     node scripts/sync-upstream-skills.mjs check --source <id> --source-root .upstream-sync/cache/<id>.git
+     git add -A skills/third-party/<id> third-party/upstream/<id> config/upstream-skills.json config/upstream-skills.lock.json
+     node scripts/sync-upstream-skills.mjs check --source <id> --source-root <source-root>
      ```
    - 同步更新 `README.md` 分类计数与 `docs/agents/skill-upstream-sync.md` 来源列表，最后运行 `npm test` 确认全仓门禁通过。
 

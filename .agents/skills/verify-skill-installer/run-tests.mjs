@@ -87,8 +87,29 @@ try {
     assert.deepEqual(readFileSync(join(entry, "SKILL.md")), readFileSync(join(pstack, name, "SKILL.md")));
     proof.observations.defaultSkills[name] = realpathSync(entry);
   }
-  assert.equal(realpathSync(join(target, "wayfinder")),
-    realpathSync(join(root, "skills", "third-party", "mattpocock-skills", "engineering", "wayfinder")));
+  const thirdPartyChecks = [
+    ["wayfinder", ["mattpocock-skills", "engineering", "wayfinder"]],
+    ["ui-ux-pro-max", ["ui-ux-pro-max-skill", "ui-ux-pro-max"]],
+    ["huashu-nuwa", ["nuwa-skill", "huashu-nuwa"]],
+    ["diagram-design", ["diagram-design", "diagram-design"]],
+    ["unslop", ["unslop", "unslop"]],
+    ["guizang-ppt-skill", ["guizang-ppt-skill", "guizang-ppt-skill"]],
+    ["playwright-cli", ["playwright-cli", "playwright-cli"]],
+    ["shadcn", ["shadcn", "shadcn"]],
+    ["modern-web-guidance", ["modern-web-guidance", "modern-web-guidance"]],
+    ["humanizer-zh", ["humanizer-zh", "humanizer-zh"]],
+    ["gh", ["gh", "gh"]],
+    ["drawio", ["drawio-mcp", "drawio"]],
+    ["react-doctor", ["react-doctor", "react-doctor"]],
+  ];
+  for (const [installName, segments] of thirdPartyChecks) {
+    assert.equal(
+      realpathSync(join(target, installName)),
+      realpathSync(join(root, "skills", "third-party", ...segments)),
+      `wrong link target for ${installName}`
+    );
+  }
+  assert.ok(existsSync(join(target, "shadcn", "agents", "openai.yaml")), "shadcn openai.yaml normalization missing");
 
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
   proof.observations.afterUninstall = readdirSync(target);

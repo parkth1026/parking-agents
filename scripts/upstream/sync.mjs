@@ -202,6 +202,7 @@ function validateSource(source, workspace) {
   if (!source.target.startsWith('skills/')) throw new Error('Target root must be skills/');
   if (!/^https:\/\/[^\s]+\.git$/.test(source.url)) throw new Error('Expected an HTTPS Git source URL');
   if (source.subdir !== '.') assertSafeRelative(source.subdir, 'source subtree');
+  if (source.tagPattern !== undefined && (typeof source.tagPattern !== 'string' || !/^[A-Za-z0-9._@/*-]+$/.test(source.tagPattern))) throw new Error('Invalid tagPattern');
   for (const [key, value] of Object.entries(source.installNames ?? {})) if (![key, value].every(n => /^[a-z0-9][a-z0-9-]*$/.test(n))) throw new Error('Unsafe install identity');
 }
 function sourceFor(config, id, workspace) {
@@ -412,6 +413,25 @@ export function checkSource({ workspace, config, sourceId, sourceRoot }) {
   return { sourceId, commit: locked.commit, files: Object.keys(locked.files).length, rebuilt: Boolean(sourceRoot), indexChecked: indexed !== null, failures };
 }
 
+const escapeGlob = s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[^/]*');
+const semverParts = tag => {
+  const m = tag.match(/(?:^|[@/])v?(\d+)\.(\d+)\.(\d+)$/);
+  return m ? m.slice(1).map(Number) : null;
+};
+function selectLatestTag(tags, source, lockedTag) {
+  const prefix = lockedTag?.match(/^(.+[@/])v?\d+\.\d+\.\d+$/)?.[1] ?? '';
+  const pattern = source.tagPattern
+    ? new RegExp(`^${escapeGlob(source.tagPattern)}$`)
+    : new RegExp(`^${escapeGlob(prefix)}v?\\d+\\.\\d+\\.\\d+$`);
+  const candidates = [];
+  for (const [name, sha] of tags) {
+    const parts = pattern.test(name) ? semverParts(name) : null;
+    if (parts) candidates.push({ name, sha, parts });
+  }
+  candidates.sort((a, b) => (b.parts[0] - a.parts[0]) || (b.parts[1] - a.parts[1]) || (b.parts[2] - a.parts[2]));
+  return candidates[0] ? [candidates[0].name, candidates[0].sha] : [null, null];
+}
+
 /** Compare locked commit/tag against a remote Git URL (or local repo path in tests) without cloning blobs. */
 export function statusSource({ workspace, config, sourceId, remoteUrl }) {
   const source = sourceFor(config, sourceId, workspace);
@@ -429,9 +449,7 @@ export function statusSource({ workspace, config, sourceId, remoteUrl }) {
       if (peeled || !tags.has(name)) tags.set(name, sha);
     }
   }
-  const semver = [...tags.entries()].filter(([n]) => /(?:^|[@/])v?\d+\.\d+\.\d+$/.test(n))
-    .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
-  const [latestTag, latestTagCommit] = semver[0] ?? [null, null];
+  const [latestTag, latestTagCommit] = selectLatestTag(tags, source, locked?.tag ?? null);
   const upstreamCommit = locked?.tag ? (latestTagCommit ?? remoteHead) : remoteHead;
   return {
     sourceId,

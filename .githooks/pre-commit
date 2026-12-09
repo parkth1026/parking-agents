@@ -17,7 +17,7 @@ if [ -f "$root/config/upstream-skills.json" ]; then
     while IFS= read -r t; do [ -n "$t" ] && sync_roots+=("$t"); done <<< "$extra_targets"
   fi
 fi
-sync_pattern='^(config/upstream-skills|scripts/upstream/|scripts/sync-upstream-skills\.mjs|scripts/skill-links\.mjs|tests/skills/test-(upstream-sync|pstack-runtime)\.mjs'
+sync_pattern='^(config/upstream-skills|scripts/upstream/|scripts/sync-upstream-skills\.mjs|scripts/skill-links\.mjs|\.agents/skills/upstream-skills/|tests/skills/test-(upstream-sync|pstack-runtime)\.mjs'
 for r in "${sync_roots[@]}"; do
   case "$r" in
     config/upstream-skills*) ;;
@@ -38,7 +38,7 @@ if git -C "$root" diff --cached --name-only --diff-filter=ACMRD | grep -E "$sync
   fi
 fi
 staged="$(git diff --cached --name-only -z --diff-filter=ACMR | tr '\0' '\n')"
-skills="$(printf '%s\n' "$staged" | grep -E '^skills/[^/]+/[^/]+/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
+skills="$(printf '%s\n' "$staged" | grep -E '^(skills/[^/]+/[^/]+|\.agents/skills/[^/]+)/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
 [ -n "$skills" ] || exit $failed
 while IFS= read -r skill; do
   [ -f "$root/$skill/check.mjs" ] || continue

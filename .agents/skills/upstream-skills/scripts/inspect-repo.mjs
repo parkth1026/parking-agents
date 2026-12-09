@@ -108,8 +108,11 @@ try {
       url = execFileSync('git', ['-C', sourceRoot, 'remote', 'get-url', 'origin'], { env: gitEnv, encoding: 'utf8', windowsHide: true }).trim();
     }
 
-    const tags = execFileSync('git', ['-C', sourceRoot, 'tag', '--sort=-v:refname'], { env: gitEnv, encoding: 'utf8', windowsHide: true })
+    const mergedTags = execFileSync('git', ['-C', sourceRoot, 'tag', '--merged', 'HEAD', '--sort=-v:refname'], { env: gitEnv, encoding: 'utf8', windowsHide: true })
       .split('\n').map(s => s.trim()).filter(Boolean);
+    const allTags = execFileSync('git', ['-C', sourceRoot, 'tag', '--sort=-v:refname'], { env: gitEnv, encoding: 'utf8', windowsHide: true })
+      .split('\n').map(s => s.trim()).filter(Boolean);
+    const tags = mergedTags.length ? mergedTags : allTags;
     const semverTags = tags.filter(n => /(?:^|[@/])v?\d+\.\d+\.\d+$/.test(n));
     const chosenRef = opts.ref ?? semverTags[0] ?? 'HEAD';
     const commit = execFileSync('git', ['-C', sourceRoot, 'rev-parse', '--verify', `${chosenRef}^{commit}`], { env: gitEnv, encoding: 'utf8', windowsHide: true }).trim();
