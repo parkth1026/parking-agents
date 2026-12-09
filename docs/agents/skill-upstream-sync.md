@@ -65,7 +65,7 @@ node scripts/sync-upstream-skills.mjs check --source all
 node --test tests/skills/test-upstream-sync.mjs
 ```
 
-第一条检查本地完整性，也核对每个受管文件都在 git 索引里：上游带来的 `.coverage`、`__pycache__` 一类文件会被 `.gitignore` 挡住，新克隆就会缺文件，这时按提示 `git add -f`，或者用 `exclude` 排除。它不表示已联网重建上游。`npm test` 包含这两步；pre-commit 在暂存区涉及同步配置、转换器或第三方产物时自动运行它们，CI（`.github/workflows/test.yml`）每次推送运行完整 `npm test`。需要重建时：
+第一条检查本地完整性，也核对每个受管文件都在 git 索引里：上游带来的 `.coverage`、`__pycache__` 一类文件会被 `.gitignore` 挡住，新克隆就会缺文件，这时按提示 `git add -f`，或者用 `exclude` 排除。它不表示已联网重建上游。`npm test` 包含这两步；pre-commit 在暂存区涉及同步配置、转换器或第三方产物时自动运行它们。需要重建时：
 
 ```powershell
 node scripts/sync-upstream-skills.mjs fetch --source pstack
