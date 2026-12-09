@@ -152,6 +152,39 @@ function findBrokenRelativeLinks(skillDir) {
   return broken;
 }
 
+const BILINGUAL_TITLE_CASE_GLOSS_RE =
+  /[\u4e00-\u9fff]\s*[（(]\s*([A-Z][a-z]+(?:\s+(?:[A-Z][a-z]+|&|of|for|in|to|and|the|-)){1,5})\s*[)）]|([A-Z][a-z]+(?:\s+(?:[A-Z][a-z]+|&|of|for|in|to|and|the|-)){1,5})\s*[（(]\s*[\u4e00-\u9fff]/g;
+
+function detectBilingualInflation(skillDir) {
+  const skillPath = join(skillDir, "SKILL.md");
+  if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
+  const raw = readFileSync(skillPath, "utf8")
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`\r\n]+`/g, "");
+  const cjkCount = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (cjkCount < 100) return [];
+
+  const hits = [...raw.matchAll(BILINGUAL_TITLE_CASE_GLOSS_RE)].map((m) => (m[1] || m[2]).trim());
+  if (hits.length === 0) return [];
+
+  const warnings = [];
+  const counts = new Map();
+  for (const h of hits) {
+    const k = h.toLowerCase();
+    counts.set(k, { label: counts.get(k)?.label ?? h, count: (counts.get(k)?.count ?? 0) + 1 });
+  }
+  const dups = [...counts.values()].filter((v) => v.count > 1);
+  if (dups.length > 0) {
+    warnings.push(`双语括号重复标注: ${dups.map((d) => `'${d.label}'×${d.count}`).join("、")}（同一术语仅首次出现标注一次）`);
+  }
+  const nonEmptyLines = Math.max(1, raw.split(/\r?\n/).filter((l) => l.trim().length > 0).length);
+  if (hits.length >= 6 && hits.length / nonEmptyLines > 0.12) {
+    warnings.push(`双语伪术语密度偏高: ${nonEmptyLines} 行非空正文含 ${hits.length} 处多词首字母大写括号标签（高风险边界优先写操作性定义，勿把普通短语拼成伪术语）`);
+  }
+  return warnings;
+}
+
 function usage() {
   console.log("用法: node quick-validate.mjs <技能目录>");
   console.log("示例: node quick-validate.mjs ../my-skill");
@@ -266,6 +299,10 @@ export function validateSkill(skillDir) {
   // 相对链接断链检测（警告不挡退出码）：前置暴露外部技能裁剪外围文档后遗留的死链。
   for (const broken of findBrokenRelativeLinks(skillDir)) {
     warnings.push(broken);
+  }
+
+  for (const infl of detectBilingualInflation(skillDir)) {
+    warnings.push(infl);
   }
 
   // 触发模式检测：信息性输出，不挡退出码（检测失败保持沉默，不让它变成新的假红）。

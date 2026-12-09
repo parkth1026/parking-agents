@@ -12,7 +12,7 @@ const MACHINE_TREE = new RegExp(
   "(?:" +
   "GIT[\\\\/]AI_WorkFlow(?=[\\\\/_]|$)" +
   "|GIT_dev(?=[\\\\/]|$)" +
-  "|(?:Users|Documents and Settings)[\\\\/][^\\\\/\\s]+[\\\\/](?:AppData|\\.claude|\\.agents|\\.zcode|\\.config|memory)(?=[\\\\/]|$)" +
+  "|(?:Users|Documents and Settings)[\\\\/](?!\\$[A-Za-z_{]|%[A-Za-z_][A-Za-z0-9_]*%[\\\\/]|<[^\\\\/\\s>]+>)[^\\\\/\\s]+[\\\\/](?:AppData|\\.claude|\\.agents|\\.zcode|\\.config|memory)(?=[\\\\/]|$)" +
   "|ws_[A-Za-z0-9]+_ci" +
   "|Epic[\\\\/]UE_" +
   ")",

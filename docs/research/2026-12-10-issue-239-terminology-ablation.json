@@ -1,0 +1,247 @@
+{
+  "issue": 239,
+  "generated_at": "2026-12-09T19:49:25.822Z",
+  "harness": {
+    "host": "codex-cli 0.174.0",
+    "model_requested": "gpt-6.1-terra",
+    "effort_requested": "low",
+    "trials_per_cell": 3,
+    "max_in_flight": 4,
+    "blinding": "isolated temp project dir + disposable CODEX_HOME + --ignore-rules + post-turn deterministic grading"
+  },
+  "preregistered_thresholds": {
+    "min_meaningful_pass_rate_delta": 0.05,
+    "max_token_ratio_vs_chinese_counterpart": 1.25
+  },
+  "cells": {
+    "webhook-ledger::A1": {
+      "task": "webhook-ledger",
+      "arm": "A1",
+      "trials": 3,
+      "skill_utf8_bytes": 2818,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 1,
+      "pass_rate_stddev": 0,
+      "passed_checks_runs": [
+        10,
+        10,
+        10
+      ],
+      "total_checks": 10,
+      "pass_all_k": true,
+      "mean_total_tokens": 110408,
+      "mean_output_tokens": 1643,
+      "mean_duration_ms": 42140,
+      "per_check_pass_rate": {
+        "W01": 1,
+        "W02": 1,
+        "W03": 1,
+        "W04": 1,
+        "W05": 1,
+        "W06": 1,
+        "W07": 1,
+        "W08": 1,
+        "W09": 1,
+        "W10": 1
+      }
+    },
+    "webhook-ledger::B0": {
+      "task": "webhook-ledger",
+      "arm": "B0",
+      "trials": 3,
+      "skill_utf8_bytes": 1642,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 0.8,
+      "pass_rate_stddev": 0,
+      "passed_checks_runs": [
+        8,
+        8,
+        8
+      ],
+      "total_checks": 10,
+      "pass_all_k": false,
+      "mean_total_tokens": 127591,
+      "mean_output_tokens": 1801,
+      "mean_duration_ms": 48398,
+      "per_check_pass_rate": {
+        "W01": 1,
+        "W02": 1,
+        "W03": 1,
+        "W04": 1,
+        "W05": 1,
+        "W06": 1,
+        "W07": 0,
+        "W08": 0,
+        "W09": 1,
+        "W10": 1
+      }
+    },
+    "webhook-ledger::A0": {
+      "task": "webhook-ledger",
+      "arm": "A0",
+      "trials": 3,
+      "skill_utf8_bytes": 1324,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 0.8667,
+      "pass_rate_stddev": 0.0577,
+      "passed_checks_runs": [
+        9,
+        9,
+        8
+      ],
+      "total_checks": 10,
+      "pass_all_k": false,
+      "mean_total_tokens": 144985,
+      "mean_output_tokens": 1817,
+      "mean_duration_ms": 49376,
+      "per_check_pass_rate": {
+        "W01": 1,
+        "W02": 1,
+        "W03": 1,
+        "W04": 1,
+        "W05": 1,
+        "W06": 1,
+        "W07": 0.667,
+        "W08": 0,
+        "W09": 1,
+        "W10": 1
+      }
+    },
+    "webhook-ledger::A_drift": {
+      "task": "webhook-ledger",
+      "arm": "A_drift",
+      "trials": 3,
+      "skill_utf8_bytes": 1048,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 0.9,
+      "pass_rate_stddev": 0,
+      "passed_checks_runs": [
+        9,
+        9,
+        9
+      ],
+      "total_checks": 10,
+      "pass_all_k": false,
+      "mean_total_tokens": 118479,
+      "mean_output_tokens": 1864,
+      "mean_duration_ms": 49070,
+      "per_check_pass_rate": {
+        "W01": 1,
+        "W02": 1,
+        "W03": 1,
+        "W04": 1,
+        "W05": 1,
+        "W06": 1,
+        "W07": 0,
+        "W08": 1,
+        "W09": 1,
+        "W10": 1
+      }
+    },
+    "release-digest::N_clean": {
+      "task": "release-digest",
+      "arm": "N_clean",
+      "trials": 3,
+      "skill_utf8_bytes": 2078,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 1,
+      "pass_rate_stddev": 0,
+      "passed_checks_runs": [
+        7,
+        7,
+        7
+      ],
+      "total_checks": 7,
+      "pass_all_k": true,
+      "mean_total_tokens": 98852,
+      "mean_output_tokens": 1281,
+      "mean_duration_ms": 35999,
+      "per_check_pass_rate": {
+        "N01": 1,
+        "N02": 1,
+        "N03": 1,
+        "N04": 1,
+        "N05": 1,
+        "N06": 1,
+        "N07": 1
+      }
+    },
+    "webhook-ledger::B1": {
+      "task": "webhook-ledger",
+      "arm": "B1",
+      "trials": 3,
+      "skill_utf8_bytes": 3154,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 1,
+      "pass_rate_stddev": 0,
+      "passed_checks_runs": [
+        10,
+        10,
+        10
+      ],
+      "total_checks": 10,
+      "pass_all_k": true,
+      "mean_total_tokens": 110539,
+      "mean_output_tokens": 1657,
+      "mean_duration_ms": 42670,
+      "per_check_pass_rate": {
+        "W01": 1,
+        "W02": 1,
+        "W03": 1,
+        "W04": 1,
+        "W05": 1,
+        "W06": 1,
+        "W07": 1,
+        "W08": 1,
+        "W09": 1,
+        "W10": 1
+      }
+    },
+    "release-digest::N_inflated": {
+      "task": "release-digest",
+      "arm": "N_inflated",
+      "trials": 3,
+      "skill_utf8_bytes": 2858,
+      "all_runs_read_skill": true,
+      "all_runs_model_verified": true,
+      "pass_rate_mean": 1,
+      "pass_rate_stddev": 0,
+      "passed_checks_runs": [
+        7,
+        7,
+        7
+      ],
+      "total_checks": 7,
+      "pass_all_k": true,
+      "mean_total_tokens": 109388,
+      "mean_output_tokens": 1391,
+      "mean_duration_ms": 39750,
+      "per_check_pass_rate": {
+        "N01": 1,
+        "N02": 1,
+        "N03": 1,
+        "N04": 1,
+        "N05": 1,
+        "N06": 1,
+        "N07": 1
+      }
+    }
+  },
+  "comparisons": {
+    "canonical_chinese_vs_colloquial_drift_A0_minus_Adrift": -0.0333,
+    "english_terms_without_opdef_B0_minus_A0": -0.0667,
+    "english_terms_with_opdef_B1_minus_A1": 0,
+    "opdef_gain_in_chinese_A1_minus_A0": 0.1333,
+    "opdef_gain_in_bilingual_B1_minus_B0": 0.2,
+    "bilingual_token_ratio_B0_over_A0": 0.88,
+    "bilingual_token_ratio_B1_over_A1": 1.001,
+    "negative_control_pseudo_terms_delta_Ninflated_minus_Nclean": 0,
+    "negative_control_token_ratio_Ninflated_over_Nclean": 1.107
+  }
+}

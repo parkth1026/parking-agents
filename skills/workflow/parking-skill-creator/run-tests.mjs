@@ -63,8 +63,11 @@ const creatorInterface = readFileSync(join(CREATOR_DIR, "agents", "openai.yaml")
 const creatorDescription = creatorDoc.match(/^description:\s*(.+)$/m)?.[1] ?? "";
 console.log("中文 Prompt 术语边界：");
 check("SKILL.md 声明 Chinese-first 与四道 conversion gate", ["中文 Prompt 的语言与术语边界", "Named concept", "Execution impact", "English information gain", "Stable mapping"].every((s) => creatorDoc.includes(s)));
-check("SKILL.md 声明短 Prompt/长文档的转换上限", creatorDoc.includes("最多 2 个 English terms") && creatorDoc.includes("最多 5 个"));
-check("writing guide 固化不凑数和 semantic nucleus", ["转换预算", "硬上限，不是最低配额", "没有值得转换的词就使用 0 个", "semantic nucleus", "双向钢人分析（steelman）", "分歧核心（crux）"].every((s) => writingGuide.includes(s)));
+check("SKILL.md 声明操作性定义优先、取消固定词数上限与反伪术语",
+  ["操作性定义", "不设固定数量上限", "伪术语"].every((s) => creatorDoc.includes(s))
+  && !creatorDoc.includes("最多 2 个 English terms"));
+check("writing guide 固化操作性定义优先、不凑数和 semantic nucleus",
+  ["操作性定义优先", "不设固定词数上限", "没有值得转换的词就使用 0 个", "禁造首字母大写伪术语", "GLOSSARY.md", "semantic nucleus", "双向钢人分析（steelman）", "分歧核心（crux）"].every((s) => writingGuide.includes(s)));
 check("SKILL.md 第 1 步固化触发模式三选一", ["手动专用", "名字触发", "语境触发"].every((s) => creatorDoc.includes(s))
   && creatorDoc.includes("定案记进 design.md"));
 check("writing guide 固化三档模式表与双开关", ["双开关硬关", "allow_implicit_invocation", "disable-model-invocation", "中英双语", "wait-what"].every((s) => writingGuide.includes(s)));
@@ -124,6 +127,30 @@ try {
   check("path-gate 抓得出机器盘树泄漏", machineTreeOffenders(gateTmp).length === 1);
   writeFileSync(leakFile, 'const p = "G:/GIT/AI_WorkFlow/leak"; // 文件不存在时跳过\n', "utf8");
   check("path-gate 豁免降级句写法", machineTreeOffenders(gateTmp).length === 0);
+  writeFileSync(leakFile, 'const a = "/mnt/c/Users/$WIN_USER/AppData/Local"; const b = "C:/Users/%USERNAME%/AppData";\n', "utf8");
+  check("path-gate 豁免环境变量用户名占位符", machineTreeOffenders(gateTmp).length === 0);
+  writeFileSync(leakFile, 'const a = "/mnt/c/Users/realperson/AppData/Local";\n', "utf8");
+  check("path-gate 仍拦截真实用户名路径", machineTreeOffenders(gateTmp).length === 1);
+  writeFileSync(leakFile, "export const clean = true;\n", "utf8");
+  writeFileSync(join(gateTmp, "SKILL.md"), [
+    "---",
+    "name: demo-inflated",
+    "description: demo-inflated / 伪术语膨胀检测夹具",
+    "---",
+    "本技能用于整理中文工作流与提交摘要，确保每一步输入条件、状态不变量和输出结构可检验，避免无意义的空泛修辞与重复指令堆砌，保持执行路径清晰稳定且所有边界均可由脚本核验。",
+    "1. 成对回滚抵消（Revert Pair Cancellation）：配对移除回滚。",
+    "2. 破坏性变更升级（Breaking Change Escalation）：置顶破坏性变更。",
+    "3. 语义分类裁剪（Semantic Classification Pruning）：过滤内部杂项。",
+    "4. 内部单号脱敏（Internal Ticket Redaction）：剥离内部编号。",
+    "5. 同节短哈希聚合（Short Hash Aggregation）：合并相同摘要。",
+    "6. 空节自动抑制（Empty Section Suppression）：省略无条目章节。",
+    "7. 再次强调成对回滚抵消（Revert Pair Cancellation）保持一致。",
+  ].join("\n") + "\n", "utf8");
+  const inflCheck = runFile("quick-validate.mjs", [gateTmp]);
+  check("quick-validate 检出双语重复标注与伪术语密度警告且不误挡 PASS",
+    inflCheck.code === 0
+    && out(inflCheck).includes("双语括号重复标注")
+    && out(inflCheck).includes("双语伪术语密度偏高"));
 } finally {
   rmSync(gateTmp, { recursive: true, force: true });
 }

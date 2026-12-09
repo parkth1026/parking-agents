@@ -101,11 +101,8 @@ frontmatter 只允许 name/description（必需）+ license/allowed-tools/metada
 
 ### 中文 Prompt 的语言与术语边界
 
-本技能及它生成的 skill 文档默认中文。English 只用于机器契约（skill `name`、CLI flag、schema field、path…），
-以及同时通过四道 gate（`Named concept` / `Execution impact` / `English information gain` / `Stable mapping`）的少量核心术语——
-短 prompt 与 `description` 最多 2 个 English terms，普通文章或长文档最多 5 个。上限不是配额，不足不凑数。
-
-完整规则、四道 gate 的判据与正反例见 `references/writing-guide.md` 的「中文 Prompt 的术语克制」节；创建或改写中文 skill 前先按该节审一遍。
+本技能及生成的 skill 默认中文。高风险边界优先写操作性定义（输入条件、状态不变量与验收结果），术语不替代边界。
+English 只用于机器契约（`name`、CLI flag、schema field、path…）与过四道 gate（`Named concept` / `Execution impact` / `English information gain` / `Stable mapping`）的核心术语；不设固定数量上限，不足为 0，禁造首字母大写伪术语。详见 `references/writing-guide.md`「中文 Prompt 的术语克制」节。
 
 ## 第 5 步：quick-validate
 

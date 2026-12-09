@@ -14,7 +14,7 @@
 | agent 执行与主观评审 | 文字流程 + subagent/人工评审 | 这些步骤依赖当前宿主能力，脚本不伪造真实 agent 证据 |
 | 无嵌套 Agent 的触发探针 | 主会话预置进程环境 + 单轮 headless launcher；能力不足则交回主会话 | 保留同宿主同模型对照，同时隔离共享配置、凭据落盘和编排器自答风险 |
 | Prompt 语言 | Chinese-first；English 只保留 machine contract 和通过四道 gate 的少量核心 term | 本技能自身是中文 Prompt，逐句加入 English 会增加噪声并削弱用户可读性 |
-| 术语数量 | 短 Prompt 最多 2 个，普通文章最多 5 个，不足不凑数 | 用硬上限和信息增益排序阻止“术语化翻译”蔓延 |
+| 术语准入与边界 | 操作性定义优先；按四道 gate 逐词准入，不设固定词数上限，禁造首字母大写伪术语 | 弱模型 21 次正交消融实测表明边界正确率来自操作性定义而非双语标签；取消 2/5 硬上限避免误伤高密度工程概念，改由 quick-validate 结构化警告拦截重复标注与伪术语膨胀 |
 | 评测产物 | skills 祖先父级的 `evals/<skill>-workspace/` | 向上找 `skills` 祖先、取其父，与 skills 根平行，任意嵌套深度均落扫描根外，避免 `SKILL.md` 夹具冒充技能 |
 | 设计依据与成绩 | `references/design.md` + `<skill-dir>/history.json` | 验收条件可追溯，跨轮成绩可追加且随包分发 |
 | UI 元数据 | `agents/openai.yaml`，路径相对技能目录 | 技能可独立复制、安装，不绑定宿主扫描根名称 |
@@ -32,7 +32,7 @@
 | AC-6 | `agents/openai.yaml` 的字段合法、`display_name` 与当前技能名一致、默认 prompt 引用当前技能名，且与技能目录一起打包 | script |
 | AC-7 | 触发评测先校验评测集；坏探针、未知 query 和全无效证据失败关闭，不生成可误读的 0 分报告 | script |
 | AC-8 | viewer 对端口参数做边界校验，并能通过真实 HTTP GET 首页、POST/GET feedback 完成评审闭环 | script |
-| AC-9 | `SKILL.md`、writing guide 和 UI default prompt 明确 Chinese-first；English 只用于 machine contract 或通过四道 gate 的少量核心 term | manual/script |
+| AC-9 | `SKILL.md`、writing guide 和 UI default prompt 明确 Chinese-first 与操作性定义优先；English 只用于 machine contract 或通过四道 gate 的核心 term（无固定数量上限，quick-validate 检测重复括号标注与伪术语膨胀） | manual/script |
 | AC-10 | `--history` 沉淀通道同轮整写 `output-evals.json`（题面+断言含 ac），clone 接收方不依赖 workspace 即可重建评测用例；无旗标时不写、写入失败干净拒绝 | script |
 | AC-11 | 评测 subagent 分批受限并发：输出评测同一 eval 的各 gate 同批、默认每批 2 eval；触发探针按整条 query 分批、默认每批 3 条；grader 同口径；并发受限宿主可降级串行 | manual |
 | AC-17 | SKILL.md 正文只保留无条件内容；条件性内容（触发评测全流程、门禁判定细则、宿主与仓库约定）下沉到 `references/`，正文每处留写明「何时读」的指针；下沉只搬运不删除（每条实质规则在并集中仍可查到）；`agents/`、`references/` 下不得出现未被 SKILL.md 引用的文件 | script/manual |
@@ -87,3 +87,4 @@
 | 2026-09-01 | 并发策略固定为跨宿主 max_in_flight=4、关闭自适应；新增确定性 batch planner，输出 eval/trigger query 比较组不可拆，grader 同上限 | 2 gate 峰值4、3 gate峰值3、4 gate峰值4、5 gate失败关闭、trigger峰值3、grader峰值4均固化回归 | 未命中；保持单一流水线技能 |
 | 2026-09-01 | 修复 headless 只认进程退出导致已完成产物误判超时：新增 completion marker 监控、稳定检查、退出宽限与证据字段，无 marker 保持旧语义 | 假 CLI 完成后挂住回归通过；真实 Luna/high 原任务在正式 600s 配置下 253.3s 完成，marker/provider 产物齐、timed_out=false；253/253 自测通过 | 未命中；保持单一流水线技能 |
 | 2026-09-11 | 绝对路径全量审计（清单 docs/audit/2026-09-11-绝对路径全量清单.md，:\ 与 :/ 双字面全仓 1612 处）落地两项：活台账退役注记（creator/ue-log/trending 共 10 条 run 加 ref_tombstone，快照类冻结证据不动）；新增机器盘树出厂门禁 scripts/lib/path-gate.mjs 单源，接入 run-tests 自检与 quick-validate 出厂校验（占位/省略号/降级句豁免；design/evidence*/report 溯源载体与 run-tests/eval-graders 冻结件豁免），并 elide 两处存量文档盘符前缀 | 门禁空跑校准：creator 0 命中、karpathy v2 grader 如实命中后归冻结豁免、其余 4 技能 0；全仓 72 技能门禁腐化复扫通过；256/256 自测通过（+3） | 未命中；门禁为生产线共用能力 |
+| 2026-12-10 | Issue #239：经 `gpt-6.1-terra` low 档 7 臂×3 轮（21 次隔离盲测，报告 `docs/research/2026-12-10-issue-239-terminology-ablation.md`）证伪「双语术语独立提质」（B0-A0=-0.0667，B1-A1=0.0000）并证实「操作性定义消除边界歧义」（A1=B1=1.000，token 降 13%~24%）及「伪术语徒增约 10.7% token」；裁决不新建外部写作技能以维持 Creator `package_standalone` 契约，取消 2/5 固定英文上限，改为操作性定义优先 + 四道 gate 逐词准入 + `quick-validate` 双语重复/伪术语密度警告；同步修 `path-gate.mjs` 对 `$WIN_USER` 环境变量占位符的误报 | Creator 双零增长预算审计 PASS；全仓技能门禁复扫与回归测试全绿 | 否决拆分外部 `agent-writing-standard`（护 `package_standalone` 独立包契约） |
