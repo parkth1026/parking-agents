@@ -14,7 +14,7 @@ skills/                  # ★ 唯一安装源：分类=顶层目录，63 个技
 
 AGENTS.md                # ★ 仓库 Agent 约定（.mjs 脚本规则、目录约定、issue/标签/领域文档入口）
 CLAUDE.md / GEMINI.md    # 指令文件（@-include AGENTS.md；hooks/session-start 每会话注入它）
-CONTEXT.md               # 领域术语表（单一上下文，决策记录在 docs/adr/，见 docs/agents/domain.md）
+GLOSSARY.md              # 领域术语表（单一上下文，决策记录在 docs/adr/，见 docs/agents/domain.md）
 CHANGELOG.md             # 面向使用者的可感知变化记录
 
 install-skills.cmd       # 双击进安装菜单（junction 本机技能目录，见下节）
@@ -184,7 +184,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | handoff | 把当前对话压缩成交接文档 | 仅用户 |
 | teach | 把当前目录当作有状态的教学工作区 | 仅用户 |
 | to-questionnaire | 把答不了的决策变成问卷交给能答的人 | 仅用户 |
-| wait-what | 消息没看懂时立刻喊停，用 CONTEXT.md 词汇重新讲 | 仅用户 |
+| wait-what | 消息没看懂时立刻喊停，用 GLOSSARY.md 词汇重新讲 | 仅用户 |
 
 ### pub/ —— 对外发布参考
 
