@@ -1,0 +1,551 @@
+#!/usr/bin/env node
+// ai-env-check 回归测试（零外网、零额度）。
+// 惯例：check() 计数器；代理隧道用本机假代理验证；CLI 用 --fixture 黑盒调用，外网请求一律被本地陷阱代理拦下并记录。
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { maskIp, redactText } from "./scripts/lib-common.mjs";
+import { mergeProxyEnv, noProxyMatch, openTunnel, parseProxyUrl, parseTrace, probeExits, resolveProxy } from "./scripts/lib-net.mjs";
+import { classifyIp, inspectClaude, inspectGoogle, parseScutil, parseWindowsReg, readDns, tzCountry } from "./scripts/lib-local.mjs";
+import { assessCodexEvidence, inspectCodex, loadSessions, parseExecJsonl, parseRolloutFile, scanLogDatabases } from "./scripts/lib-codex.mjs";
+import { assessVendor, detectExitSplit, historyEntry, levelOf, normalizeReputation } from "./scripts/lib-risk.mjs";
+
+const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(SKILL_DIR, "scripts", "env-check.mjs");
+const TMP = mkdtempSync(path.join(os.tmpdir(), "aec-test-"));
+
+let pass = 0;
+let fail = 0;
+async function check(name, cond) {
+  let ok = false;
+  try {
+    ok = typeof cond === "function" ? Boolean(await cond()) : Boolean(cond);
+  } catch (err) {
+    console.log(`FAIL  ${name} (${err.message})`);
+    fail++;
+    return;
+  }
+  if (ok) {
+    pass++;
+    console.log(`  ok  ${name}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${name}`);
+  }
+}
+
+let DatabaseSync = null;
+try {
+  process.removeAllListeners("warning");
+  ({ DatabaseSync } = await import("node:sqlite"));
+} catch {
+  // 没有 node:sqlite 时跳过日志库用例
+}
+
+/* ---------------- 夹具 ---------------- */
+
+const RAW_ACCOUNT = "acct-raw-secret-7781";
+const OTHER_ACCOUNT = "acct-other-5512";
+const RAW_EMAIL = "fixture.person@example.org";
+const CLAUDE_EMAIL = "claude.user@example.net";
+const CLAUDE_UUID = "uuid-claude-raw-99231";
+const RAW_IP = "203.0.113.77";
+const RAW_IP6 = "2001:db8:abcd:12::77";
+const PROXY_SECRET = "pw-very-secret-42";
+const END = Date.now() - 3600000;
+const at = (ms) => new Date(ms).toISOString();
+
+function fakeJwt(plan) {
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `${enc({ alg: "none" })}.${enc({ email: RAW_EMAIL, "https://api.openai.com/auth": { chatgpt_account_id: RAW_ACCOUNT, chatgpt_plan_type: plan }, pad: "x".repeat(40) })}.sig`;
+}
+
+const flaggedWarning = { timestamp: at(END), type: "event_msg", payload: { type: "warning", message: "Your account was flagged for potentially high-risk cyber activity and this request was routed to gpt-6.1-terra as a fallback." } };
+const assistantChatter = { timestamp: at(END), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "We discussed whether accounts get flagged for cyber_policy reasons." }] } };
+const pastedWarning = { timestamp: at(END), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: `Warning: Your account was flagged for potentially high-risk cyber activity, mail ${RAW_EMAIL}` }] } };
+const sessionAt = (account, ms, extra = []) => [
+  { timestamp: at(ms - 60000), type: "session_meta", payload: { id: `s-${account}-${ms}`, creator_account_id: account, cli_version: "0.174.0" } },
+  ...extra,
+  { timestamp: at(ms + 60000), type: "turn_context", payload: { model: "gpt-6.1-sol", effort: "high" } },
+];
+const rerouteLogs = [
+  ...Array.from({ length: 5 }, () => "app-server event: turn/completed targeted_connections=1"),
+  "app-server event: model/rerouted targeted_connections=1",
+  "app-server event: turn/moderationMetadata targeted_connections=1",
+];
+
+function makeCodexHome(name, { sessions, logRows = [], config = 'model = "gpt-6.1-sol"\n' }) {
+  const home = path.join(TMP, name, ".codex");
+  mkdirSync(path.join(home, "sessions", "2026", "12", "01"), { recursive: true });
+  writeFileSync(path.join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: RAW_ACCOUNT, id_token: fakeJwt("pro"), access_token: fakeJwt("pro") } }));
+  writeFileSync(path.join(home, "config.toml"), config);
+  sessions.forEach((lines, i) => writeFileSync(path.join(home, "sessions", "2026", "12", "01", `rollout-${i}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+  if (DatabaseSync && logRows.length) {
+    const db = new DatabaseSync(path.join(home, "logs_2.sqlite"));
+    db.exec("create table logs (id integer primary key autoincrement, ts integer not null, ts_nanos integer not null, level text not null, target text not null, feedback_log_body text)");
+    const ins = db.prepare("insert into logs (ts, ts_nanos, level, target, feedback_log_body) values (?, 0, 'TRACE', 'codex_app_server::outgoing_message', ?)");
+    for (const body of logRows) ins.run(Math.floor(END / 1000), body);
+    db.close();
+  }
+  return home;
+}
+
+/** 用户目录：含 .claude / .claude.json / .gemini。 */
+function makeUserHome(name, { claudeSettings = {}, claudeState = {}, gemini = null, antigravity = false } = {}) {
+  const home = path.join(TMP, name);
+  mkdirSync(path.join(home, ".claude"), { recursive: true });
+  writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify(claudeSettings));
+  writeFileSync(path.join(home, ".claude.json"), JSON.stringify(claudeState));
+  if (gemini || antigravity) {
+    mkdirSync(path.join(home, ".gemini", "config"), { recursive: true });
+    if (antigravity) mkdirSync(path.join(home, ".gemini", "antigravity"), { recursive: true });
+    if (gemini?.settings) writeFileSync(path.join(home, ".gemini", "settings.json"), JSON.stringify(gemini.settings));
+    if (gemini?.config) writeFileSync(path.join(home, ".gemini", "config", "config.json"), JSON.stringify(gemini.config));
+  }
+  return home;
+}
+
+const direct = { mode: "direct", reason: "未设置代理环境变量" };
+function trace(id, vendor, host, loc, { ip = RAW_IP, route = direct, ok = true, status = 200, error = null } = {}) {
+  return { id, vendor, host, kind: "trace", route, status, ok, trace: ok ? { ip, loc, colo: "SIN", warp: "off", tls: "TLSv1.3", http: "http/1.1" } : null, remoteFamily: 4, elapsedMs: 120, error };
+}
+function makeExits({ loc = "SG", ip = RAW_IP, route = direct, googleRoute = route, dual = null, anthropicStatus = 200 } = {}) {
+  return {
+    targets: [
+      trace("chatgpt", "openai", "chatgpt.com", loc, { ip, route }),
+      trace("openai-api", "openai", "api.openai.com", loc, { ip, route }),
+      trace("claude-ai", "anthropic", "claude.ai", loc, { ip, route }),
+      anthropicStatus === 200
+        ? trace("anthropic-api", "anthropic", "api.anthropic.com", loc, { ip, route })
+        : trace("anthropic-api", "anthropic", "api.anthropic.com", loc, { ip, route, ok: false, status: anthropicStatus, error: `HTTP ${anthropicStatus}` }),
+      { id: "gemini-api", vendor: "google", host: "generativelanguage.googleapis.com", kind: "connectivity", route: googleRoute, status: 404, ok: true, elapsedMs: 200, error: null },
+      { id: "cloudcode", vendor: "google", host: "cloudcode-pa.googleapis.com", kind: "connectivity", route: googleRoute, status: 404, ok: true, elapsedMs: 200, error: null },
+    ],
+    dualStack: dual,
+    dualStackSkipped: dual ? null : "走代理时由代理决定地址族，不做双栈对比",
+  };
+}
+const sysOff = { supported: true, enabled: false, server: null, pac: null };
+const sgLocale = { timeZone: "Asia/Singapore", locale: "zh-CN" };
+const baseCtx = (over = {}) => ({ info: { authMode: "oauth", present: true }, exits: makeExits(), system: { sysProxy: sysOff, locale: sgLocale, fakeIp: null }, reputation: {}, history: [], pooled: null, billingCountry: null, codexAccounts30d: 1, wrappers: [], otherRelays: [], ...over });
+const F = (a) => Object.fromEntries(a.factors.map((f) => [f.id, f]));
+const dcRep = { [RAW_IP]: normalizeReputation({ ipinfo: { ip: RAW_IP, country: "SG", org: "AS14061 DigitalOcean, LLC" } }) };
+
+/* ---------------- 1. 技能骨架 ---------------- */
+
+const skillMd = readFileSync(path.join(SKILL_DIR, "SKILL.md"), "utf8");
+const yaml = readFileSync(path.join(SKILL_DIR, "agents", "openai.yaml"), "utf8");
+await check("AC-1 SKILL.md 声明 disable-model-invocation: true", /^disable-model-invocation:\s*true\s*$/m.test(skillMd));
+await check("AC-1 openai.yaml 声明 allow_implicit_invocation: false", /allow_implicit_invocation:\s*false/.test(yaml));
+await check("AC-8 SKILL.md 不再提 E5 / 额度反推", !/E5|额度反推|额度上涨/.test(skillMd));
+
+/* ---------------- 2. 代理解析与隧道 ---------------- */
+
+await check("AC-2 HTTPS_PROXY 优先于 ALL_PROXY 与 HTTP_PROXY", resolveProxy("chatgpt.com", { HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "socks5://127.0.0.1:2", HTTP_PROXY: "http://127.0.0.1:3" }).proxy.port === 1);
+await check("AC-2 小写变量优先（与 curl 一致）", resolveProxy("chatgpt.com", { https_proxy: "http://127.0.0.1:11", HTTPS_PROXY: "http://127.0.0.1:12" }).proxy.port === 11);
+await check("AC-2 只有 HTTP_PROXY 时标记 httpProxyFallback", resolveProxy("chatgpt.com", { HTTP_PROXY: "127.0.0.1:7890" }).httpProxyFallback === true);
+await check("AC-2 无协议前缀按 http 解析", parseProxyUrl("127.0.0.1:7890")?.protocol === "http");
+await check("AC-2 NO_PROXY 后缀匹配", noProxyMatch("api.openai.com", 443, "localhost,.openai.com") && noProxyMatch("claude.ai", 443, "claude.ai") && !noProxyMatch("notclaude.ai", 443, "claude.ai"));
+await check("AC-2 NO_PROXY 端口与通配", noProxyMatch("x.com", 443, "x.com:443") && !noProxyMatch("x.com", 443, "x.com:8443") && noProxyMatch("any.host", 443, "*"));
+await check("AC-2 NO_PROXY 命中时直连", resolveProxy("claude.ai", { HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "claude.ai" }).mode === "direct");
+await check("AC-2 非法代理地址判 invalid", resolveProxy("claude.ai", { HTTPS_PROXY: "ftp://x" }).mode === "invalid");
+await check("AC-4 settings 代理覆盖终端变量（大小写一起替换）", resolveProxy("claude.ai", mergeProxyEnv({ https_proxy: "http://127.0.0.1:1" }, { HTTPS_PROXY: "http://127.0.0.1:9" })).proxy.port === 9);
+await check("AC-2 parseTrace 解析 Cloudflare 文本", (() => {
+  const t = parseTrace(`fl=1\nh=chatgpt.com\nip=${RAW_IP}\nloc=sg\ncolo=SIN\nwarp=off\n`);
+  return t.loc === "SG" && t.ip === RAW_IP && t.colo === "SIN";
+})());
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+}
+// 目标：回显服务
+const echo = net.createServer((s) => s.on("data", (d) => s.write(Buffer.concat([Buffer.from("echo:"), d]))));
+const echoPort = await listen(echo);
+
+// HTTP CONNECT 假代理：记录 CONNECT 目标与认证头
+const httpSeen = [];
+const httpProxy = net.createServer((c) => {
+  let buf = "";
+  const onData = (d) => {
+    buf += d.toString("latin1");
+    const i = buf.indexOf("\r\n\r\n");
+    if (i < 0) return;
+    c.removeListener("data", onData);
+    const target = buf.match(/^CONNECT (\S+)/)?.[1];
+    const auth = buf.match(/Proxy-Authorization: Basic (\S+)/i)?.[1];
+    httpSeen.push({ target, auth: auth ? Buffer.from(auth, "base64").toString() : null });
+    if (target?.startsWith("deny")) return c.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+    const [, port] = target.split(":");
+    const up = net.connect(Number(port), "127.0.0.1", () => {
+      c.write("HTTP/1.1 200 Connection established\r\n\r\n");
+      c.pipe(up).pipe(c);
+    });
+    up.on("error", () => c.destroy());
+  };
+  c.on("data", onData);
+  c.on("error", () => {});
+});
+const httpProxyPort = await listen(httpProxy);
+
+// SOCKS5 假代理：记录地址类型与认证
+const socksSeen = [];
+const socksProxy = net.createServer((c) => {
+  let stage = 0;
+  let buf = Buffer.alloc(0);
+  let rec = {};
+  c.on("error", () => {});
+  c.on("data", function onData(d) {
+    buf = Buffer.concat([buf, d]);
+    if (stage === 0 && buf.length >= 2 && buf.length >= 2 + buf[1]) {
+      const methods = [...buf.subarray(2, 2 + buf[1])];
+      buf = buf.subarray(2 + buf[1]);
+      stage = methods.includes(2) ? 1 : 2;
+      c.write(Buffer.from([5, methods.includes(2) ? 2 : 0]));
+    }
+    if (stage === 1 && buf.length >= 2) {
+      const ulen = buf[1];
+      if (buf.length < 3 + ulen) return;
+      const plen = buf[2 + ulen];
+      if (buf.length < 3 + ulen + plen) return;
+      rec.user = buf.subarray(2, 2 + ulen).toString();
+      rec.pass = buf.subarray(3 + ulen, 3 + ulen + plen).toString();
+      buf = buf.subarray(3 + ulen + plen);
+      stage = 2;
+      c.write(Buffer.from([1, rec.pass === "good" ? 0 : 1]));
+      if (rec.pass !== "good") return c.end();
+    }
+    if (stage === 2 && buf.length >= 5) {
+      const atyp = buf[3];
+      const alen = atyp === 1 ? 4 : atyp === 4 ? 16 : buf[4] + 1;
+      if (buf.length < 4 + alen + 2) return;
+      rec.atyp = atyp;
+      if (atyp === 3) rec.domain = buf.subarray(5, 5 + buf[4]).toString();
+      const port = buf.readUInt16BE(4 + alen);
+      buf = buf.subarray(4 + alen + 2);
+      stage = 3;
+      socksSeen.push(rec);
+      c.removeListener("data", onData);
+      const up = net.connect(port, "127.0.0.1", () => {
+        c.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+        c.pipe(up).pipe(c);
+      });
+      up.on("error", () => c.destroy());
+    }
+  });
+});
+const socksPort = await listen(socksProxy);
+
+async function roundTrip(proxyUrl, host) {
+  const sock = await openTunnel(parseProxyUrl(proxyUrl), host, echoPort);
+  return new Promise((resolve, reject) => {
+    sock.once("data", (d) => {
+      sock.destroy();
+      resolve(d.toString());
+    });
+    sock.once("error", reject);
+    sock.resume();
+    sock.write("ping");
+  });
+}
+
+await check("AC-2 HTTP CONNECT 隧道打通并带上认证", async () => {
+  const r = await roundTrip(`http://alice:s3cret@127.0.0.1:${httpProxyPort}`, "localhost");
+  const seen = httpSeen.at(-1);
+  return r === "echo:ping" && seen.target === `localhost:${echoPort}` && seen.auth === "alice:s3cret";
+});
+await check("AC-2 HTTP CONNECT 非 200 时报错", async () => {
+  try {
+    await openTunnel(parseProxyUrl(`http://127.0.0.1:${httpProxyPort}`), "deny.example", 443);
+    return false;
+  } catch (err) {
+    return /407/.test(err.message);
+  }
+});
+await check("AC-2 socks5h 把域名交给代理解析（ATYP=3）", async () => {
+  const r = await roundTrip(`socks5h://127.0.0.1:${socksPort}`, "localhost");
+  const seen = socksSeen.at(-1);
+  return r === "echo:ping" && seen.atyp === 3 && seen.domain === "localhost";
+});
+await check("AC-2 socks5 由本机解析后发 IP（ATYP=1/4）", async () => {
+  const r = await roundTrip(`socks5://127.0.0.1:${socksPort}`, "localhost");
+  return r === "echo:ping" && [1, 4].includes(socksSeen.at(-1).atyp);
+});
+await check("AC-2 SOCKS5 用户名密码认证", async () => {
+  const r = await roundTrip(`socks5h://bob:good@127.0.0.1:${socksPort}`, "localhost");
+  return r === "echo:ping" && socksSeen.at(-1).user === "bob";
+});
+await check("AC-2 SOCKS5 认证失败时报错", async () => {
+  try {
+    await openTunnel(parseProxyUrl(`socks5h://bob:bad@127.0.0.1:${socksPort}`), "localhost", echoPort);
+    return false;
+  } catch (err) {
+    return /认证失败/.test(err.message);
+  }
+});
+await check("AC-4 probeExits 按厂商路由：Anthropic 用 settings 代理，其余用终端变量", async () => {
+  const calls = [];
+  const get = async (host, p, { route, family }) => {
+    calls.push({ host, route, family });
+    return { ok: true, status: host.includes("googleapis") ? 404 : 200, body: `ip=${RAW_IP}\nloc=SG\n`, elapsedMs: 1 };
+  };
+  const r = await probeExits({ env: { HTTPS_PROXY: "http://127.0.0.1:7001" }, vendorEnv: { anthropic: { HTTPS_PROXY: "socks5h://127.0.0.1:7002" } }, get });
+  const via = (h) => calls.find((c) => c.host === h).route.proxy.port;
+  return via("chatgpt.com") === 7001 && via("api.anthropic.com") === 7002 && via("claude.ai") === 7002 && via("cloudcode-pa.googleapis.com") === 7001 && r.dualStack === null && r.targets.length === 6;
+});
+await check("AC-2 直连时额外做 IPv4 / IPv6 双栈探测", async () => {
+  const fam = [];
+  const get = async (host, p, { family }) => {
+    if (family) fam.push(family);
+    return { ok: true, status: 200, body: `ip=${RAW_IP}\nloc=SG\n`, elapsedMs: 1 };
+  };
+  const r = await probeExits({ env: {}, get });
+  return fam.sort().join(",") === "4,6" && r.dualStack.length === 2;
+});
+
+/* ---------------- 3. 本机检查 ---------------- */
+
+await check("AC-4 Windows 注册表代理解析", (() => {
+  const r = parseWindowsReg("    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7890\r\n");
+  return r.enabled && r.server === "127.0.0.1:7890";
+})());
+await check("AC-4 macOS scutil 代理解析", (() => {
+  const r = parseScutil("<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 7890\n  HTTPSProxy : 127.0.0.1\n}");
+  return r.enabled && r.server === "127.0.0.1:7890";
+})());
+await check("AC-4 DNS 分类：回环 / fake-ip / 私网 / 公网", classifyIp("127.0.0.1") === "loopback" && classifyIp("198.18.0.2") === "fake-ip" && classifyIp("192.168.1.1") === "private" && classifyIp("8.8.8.8") === "public");
+await check("AC-4 DNS 服务器去端口", readDns(["1.2.3.4:5353", "[2001:db8::1]:53", "8.8.8.8"]).map((d) => d.server).join("|") === "1.2.3.4|2001:db8::1|8.8.8.8");
+await check("AC-4 时区对照", tzCountry("Asia/Shanghai") === "CN" && tzCountry("America/Los_Angeles") === "US" && tzCountry("Mars/Base") === null);
+
+const claudeOauthHome = makeUserHome("claude-oauth", { claudeState: { oauthAccount: { emailAddress: CLAUDE_EMAIL, accountUuid: CLAUDE_UUID } } });
+const claudeRelayHome = makeUserHome("claude-relay", { claudeSettings: { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8080", ANTHROPIC_AUTH_TOKEN: "tok-should-hide-123", HTTPS_PROXY: `http://u:${PROXY_SECRET}@127.0.0.1:7890` } } });
+const claudeKeyHome = makeUserHome("claude-key", { claudeSettings: { env: { ANTHROPIC_API_KEY: "sk-ant-should-hide-1234567890" } }, claudeState: { oauthAccount: { accountUuid: CLAUDE_UUID } } });
+await check("AC-4 Claude OAuth 识别，账号只存哈希", (() => {
+  const c = inspectClaude({ home: claudeOauthHome, env: {} });
+  return c.authMode === "oauth" && c.accountHash.length === 8 && !JSON.stringify(c).includes(CLAUDE_UUID);
+})());
+await check("AC-4 Claude 本机转发识别为 relay(local)，settings 代理只显示主机", (() => {
+  const c = inspectClaude({ home: claudeRelayHome, env: {} });
+  return c.authMode === "relay" && c.relay.local && c.settingsProxy.HTTPS_PROXY === "http://127.0.0.1:7890" && !JSON.stringify(c).includes(PROXY_SECRET) && c.proxyEnv.HTTPS_PROXY.includes(PROXY_SECRET);
+})());
+await check("AC-4 Claude API Key 优先于 OAuth 判 api_key", inspectClaude({ home: claudeKeyHome, env: {} }).authMode === "api_key");
+await check("AC-4 终端 ANTHROPIC_BASE_URL 指向第三方判 relay", inspectClaude({ home: claudeOauthHome, env: { ANTHROPIC_BASE_URL: "https://relay.example.com/v1" } }).relay?.host === "https://relay.example.com");
+
+const googleRelayHome = makeUserHome("google-relay", { antigravity: true, gemini: { settings: { security: { auth: { selectedType: "oauth-personal" } }, advanced: { baseUrl: "https://my-relay.example.com/v1" } } } });
+const googleOkHome = makeUserHome("google-ok", { antigravity: true, gemini: { config: { userSettings: { remoteControlHostname: "box" }, plugins: { a: { url: "https://generativelanguage.googleapis.com" } } } } });
+await check("AC-4 Google 配置里的非官方端点判 relay", (() => {
+  const g = inspectGoogle({ home: googleRelayHome, env: {} });
+  return g.authMode === "relay" && g.nonOfficialEndpoints[0].host === "https://my-relay.example.com";
+})());
+await check("AC-4 Google 官方端点 + Antigravity 目录判 oauth", (() => {
+  const g = inspectGoogle({ home: googleOkHome, env: {} });
+  return g.authMode === "oauth" && g.nonOfficialEndpoints.length === 0;
+})());
+await check("AC-4 环境变量 CODE_ASSIST_ENDPOINT 指向第三方被识别", inspectGoogle({ home: googleOkHome, env: { CODE_ASSIST_ENDPOINT: "http://127.0.0.1:9000" } }).nonOfficialEndpoints[0]?.local === true);
+
+/* ---------------- 4. Codex 证据（迁移） ---------------- */
+
+const flaggedHome = makeCodexHome("codex-flagged", { sessions: [sessionAt(RAW_ACCOUNT, END, [flaggedWarning, assistantChatter])], logRows: rerouteLogs });
+const cleanHome = makeCodexHome("codex-clean", { sessions: [sessionAt(RAW_ACCOUNT, END, [assistantChatter, pastedWarning])], logRows: rerouteLogs.slice(0, 5) });
+const mixedHome = makeCodexHome("codex-mixed", { sessions: [sessionAt(RAW_ACCOUNT, END), sessionAt(OTHER_ACCOUNT, END)], logRows: rerouteLogs });
+const relayCodexHome = makeCodexHome("codex-relay", { sessions: [], config: 'model_provider = "pool"\n[model_providers.pool]\nbase_url = "https://pool.example.com/v1?key=abc"\n' });
+
+await check("AC-3 会话：系统警告算证据，助手正文不算，用户粘贴只记疑似", (() => {
+  const a = parseRolloutFile(path.join(flaggedHome, "sessions", "2026", "12", "01", "rollout-0.jsonl"));
+  const b = parseRolloutFile(path.join(cleanHome, "sessions", "2026", "12", "01", "rollout-0.jsonl"));
+  return a.flagHits.length === 1 && a.suspectedHits.length === 0 && b.flagHits.length === 0 && b.suspectedHits.length === 1 && !b.suspectedHits[0].text.includes(RAW_EMAIL);
+})());
+await check("AC-3 探针输出识别分流", parseExecJsonl('{"type":"item.completed","item":{"type":"error","message":"model rerouted: gpt-6.1-sol -> gpt-6.1-terra (highRiskCyberActivity)"}}').reroutes[0]?.to === "gpt-6.1-terra");
+await check("AC-4 Codex 自定义 provider 判 relay，地址去掉查询串", (() => {
+  const c = inspectCodex(relayCodexHome);
+  return c.authMode === "relay" && c.customBaseUrl === "https://pool.example.com";
+})());
+if (DatabaseSync) {
+  const evid = async (home) => {
+    const s = loadSessions(home);
+    const acct = inspectCodex(home).accountHash;
+    const mine = s.filter((x) => x.accountHash === acct);
+    return assessCodexEvidence({ logs: await scanLogDatabases(home, s, acct), sessionHits: mine.flatMap((x) => x.flagHits), suspectedHits: mine.flatMap((x) => x.suspectedHits), probe: { ran: false } });
+  };
+  await check("AC-3 单账号目录：日志分流归属当前账号 → FLAG_CONFIRMED", async () => {
+    const e = await evid(flaggedHome);
+    return e.verdict === "FLAG_CONFIRMED" && e.confirmed.some((c) => c.includes("model/rerouted")) && e.blindSpots.length === 4;
+  });
+  await check("AC-3 多账号目录：日志事件不归给当前账号", async () => {
+    const e = await evid(mixedHome);
+    return e.verdict === "NO_EVIDENCE_FOUND_PASSIVE_ONLY" && e.notes.some((n) => n.includes("无法归属"));
+  });
+  await check("AC-3 干净目录 + 用户粘贴：只记疑似", async () => {
+    const e = await evid(cleanHome);
+    return e.verdict === "NO_EVIDENCE_FOUND_PASSIVE_ONLY" && e.notes.some((n) => n.includes("疑似"));
+  });
+} else console.log("  --  跳过日志库用例（无 node:sqlite）");
+
+/* ---------------- 5. 风险分层 ---------------- */
+
+await check("AC-5 机房 IP：Claude 订阅 HIGH", F(assessVendor("anthropic", baseCtx({ reputation: dcRep }))).F2.weight === "HIGH");
+await check("AC-5 机房 IP：Codex 订阅 MEDIUM", F(assessVendor("openai", baseCtx({ reputation: dcRep }))).F2.weight === "MEDIUM");
+await check("AC-5 机房 IP：Antigravity MEDIUM（同路由借用地区与 IP）", F(assessVendor("google", baseCtx({ reputation: dcRep }))).F2.weight === "MEDIUM");
+await check("AC-5 机房 IP：API Key 只判 LOW", F(assessVendor("anthropic", baseCtx({ info: { authMode: "api_key" }, reputation: dcRep }))).F2.weight === "LOW");
+await check("AC-5 不支持地区判 HIGH（三家）", ["openai", "anthropic", "google"].every((v) => assessVendor(v, baseCtx({ exits: makeExits({ loc: "HK" }) })).level === "HIGH"));
+await check("AC-5 名单外地区判 UNVERIFIED 并给出官方链接", /anthropic\.com\/supported-countries/.test(F(assessVendor("anthropic", baseCtx({ exits: makeExits({ loc: "BR" }) }))).F1.detail));
+await check("AC-5 自报共享池只影响对应厂商", (() => {
+  const ctx = baseCtx({ pooled: new Set(["openai"]) });
+  return assessVendor("openai", ctx).level === "HIGH" && F(assessVendor("anthropic", ctx)).F10.status === "CLEAR";
+})());
+await check("AC-5 中转模式：网络因子不适用", (() => {
+  const f = F(assessVendor("anthropic", baseCtx({ info: { authMode: "relay", relay: { host: "https://relay.example.com", local: false } }, reputation: dcRep })));
+  return f.F1.status === "NA" && f.F2.status === "NA" && f.F9.status === "HIT";
+})());
+await check("AC-5 Google 配置有非官方端点判 HIGH", assessVendor("google", baseCtx({ info: { authMode: "relay", nonOfficialEndpoints: [{ key: "baseUrl", host: "https://x.example" }] } })).level === "HIGH");
+await check("AC-5 Claude 指向本机转发时，Google/Codex 提示自查而不升级", (() => {
+  const f = F(assessVendor("google", baseCtx({ otherRelays: ["Claude Code 指向本机转发 http://127.0.0.1:8080"] })));
+  return f.F9.status === "UNVERIFIED";
+})());
+await check("AC-5 未查信誉 → LOW_WITH_GAPS", assessVendor("openai", baseCtx()).level === "LOW_WITH_GAPS");
+await check("AC-5 当前被 403 拦截判 HIGH", F(assessVendor("anthropic", baseCtx({ exits: makeExits({ anthropicStatus: 403 }) }))).F0.weight === "HIGH");
+await check("AC-5 IPv4/IPv6 出口地区不一致判 MEDIUM", (() => {
+  const dual = [{ family: 4, ok: true, trace: { ip: RAW_IP, loc: "SG" } }, { family: 6, ok: true, trace: { ip: RAW_IP6, loc: "CN" } }];
+  return F(assessVendor("openai", baseCtx({ exits: makeExits({ dual }) }))).F5.weight === "MEDIUM";
+})());
+await check("AC-5 系统代理开、CLI 直连：Claude 订阅判分裂 MEDIUM，fake-ip 时不判", (() => {
+  const sp = { supported: true, enabled: true, server: "127.0.0.1:7890", pac: null };
+  const hit = F(assessVendor("anthropic", baseCtx({ system: { sysProxy: sp, locale: sgLocale, fakeIp: { fakeIp: false } } }))).F6;
+  const tun = F(assessVendor("anthropic", baseCtx({ system: { sysProxy: sp, locale: sgLocale, fakeIp: { fakeIp: true } } }))).F6;
+  return hit.status === "HIT" && hit.weight === "MEDIUM" && tun.status === "CLEAR";
+})());
+await check("AC-5 时区与出口不一致：Claude 订阅 MEDIUM、Codex LOW", (() => {
+  const ctx = baseCtx({ system: { sysProxy: sysOff, locale: { timeZone: "Asia/Shanghai" }, fakeIp: null } });
+  return F(assessVendor("anthropic", ctx)).F7.weight === "MEDIUM" && F(assessVendor("openai", ctx)).F7.weight === "LOW";
+})());
+await check("AC-5 socks5（不带 h）提示 DNS 不经代理", (() => {
+  const route = { mode: "proxy", via: "socks5://127.0.0.1:1080", fromVar: "ALL_PROXY" };
+  return F(assessVendor("openai", baseCtx({ exits: makeExits({ route }) }))).F8.status === "HIT";
+})());
+await check("AC-5 出口跳变：30 天内跨地区判 HIT", (() => {
+  const now = Date.now();
+  const history = ["SG", "SG", "JP", "SG"].map((loc, i) => ({ ts: new Date(now - (10 - i * 3) * 86400000).toISOString(), vendors: { anthropic: { loc, prefixHash: "aa" } } }));
+  return F(assessVendor("anthropic", baseCtx({ history }), now)).F4.status === "HIT";
+})());
+await check("AC-5 本机 ≥3 个 Codex 账号判 HIT", F(assessVendor("openai", baseCtx({ codexAccounts30d: 3 }))).F12.status === "HIT");
+await check("AC-5 Google 与 Cloudflare 不同路由时地区判 UNKNOWN", (() => {
+  const exits = makeExits({ googleRoute: { mode: "proxy", via: "http://127.0.0.1:1", fromVar: "HTTPS_PROXY" } });
+  return F(assessVendor("google", baseCtx({ exits }))).F1.status === "UNKNOWN";
+})());
+await check("AC-5 级别取最高权重", levelOf([{ id: "F3", status: "HIT", weight: "LOW" }, { id: "F6", status: "HIT", weight: "MEDIUM" }]) === "MEDIUM");
+await check("AC-5 同路由但各家出口网段不同：检出分流，Google 地区不再借用", (() => {
+  const exits = makeExits();
+  exits.targets[2].trace.ip = "198.51.100.9";
+  exits.targets[3].trace.ip = "198.51.100.9";
+  const split = detectExitSplit(exits);
+  const f1 = F(assessVendor("google", baseCtx({ exits }))).F1;
+  return split?.distinctPrefixes === 2 && f1.status === "UNKNOWN" && /透明分流/.test(f1.detail) && detectExitSplit(makeExits()) === null;
+})());
+await check("AC-7 出口历史只存地区与前缀哈希", (() => {
+  const h = JSON.stringify(historyEntry(makeExits()));
+  return h.includes('"loc":"SG"') && !h.includes("203.0.113");
+})());
+
+/* ---------------- 6. 脱敏 ---------------- */
+
+await check("AC-7 redactText 覆盖 JWT / sk / AIza / Bearer / 邮箱 / 公网 IP / URL 凭据，保留回环", (() => {
+  const s = redactText(`${fakeJwt("pro")} sk-abcdefghijklmnop1234 AIza${"x".repeat(35)} Bearer abcdefghijklmnopqrstu ${RAW_EMAIL} ${RAW_IP} ${RAW_IP6} http://u:${PROXY_SECRET}@127.0.0.1:7890`);
+  return !s.includes("eyJ") && !s.includes("sk-abc") && !s.includes("AIza") && !s.includes(RAW_EMAIL) && !s.includes(RAW_IP) && !s.includes(RAW_IP6) && !s.includes(PROXY_SECRET) && s.includes("127.0.0.1");
+})());
+await check("AC-7 maskIp 打码 IPv4 与 IPv6", maskIp(RAW_IP) === "203.0.113.*" && maskIp(RAW_IP6) === "2001:db8:abcd::*");
+
+/* ---------------- 7. CLI 黑盒 ---------------- */
+
+// 陷阱代理：记录所有 CONNECT 目标并拒绝，用来证明“发了哪些包”
+const trapSeen = [];
+const trap = net.createServer((c) => {
+  c.on("error", () => {});
+  c.once("data", (d) => {
+    trapSeen.push(d.toString("latin1").match(/^CONNECT (\S+)/)?.[1] || "non-connect");
+    c.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+});
+const trapPort = await listen(trap);
+
+const CLEAN_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?_proxy|all_proxy|no_proxy|anthropic_|claude_|gemini_|google_|code_assist|ipapi_key|codex_home)/i.test(k)));
+function runCli(args, { env = {}, expect = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ["--no-warnings", CLI, ...args], { env: { ...CLEAN_ENV, ...env }, encoding: "utf8", timeout: 60000 }, (err, stdout, stderr) => {
+      const code = err ? err.code : 0;
+      if (code !== expect) return reject(new Error(`期望退出码 ${expect}，实际 ${code}: ${String(stderr || stdout).slice(0, 300)}`));
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+const fullHome = makeUserHome("full", {
+  claudeSettings: { env: { HTTPS_PROXY: `http://u:${PROXY_SECRET}@127.0.0.1:7890` } },
+  claudeState: { oauthAccount: { emailAddress: CLAUDE_EMAIL, accountUuid: CLAUDE_UUID } },
+  antigravity: true,
+});
+const fixturePath = path.join(TMP, "fixture.json");
+writeFileSync(fixturePath, JSON.stringify({
+  exits: makeExits({ dual: [{ family: 4, ok: true, trace: { ip: RAW_IP, loc: "SG" } }, { family: 6, ok: false, trace: null, error: "ENETUNREACH" }] }),
+  fakeIp: { host: "chatgpt.com", fakeIp: false, families: [4] },
+  sysProxy: sysOff,
+  dns: [{ server: "8.8.8.8", kind: "public" }],
+  locale: sgLocale,
+  reputation: { [RAW_IP]: { ipinfo: { ip: RAW_IP, country: "SG", org: "AS14061 DigitalOcean, LLC" } } },
+}));
+const outPath = path.join(TMP, "out", "env.json");
+const stateDir = path.join(TMP, "state");
+const common = ["--home", fullHome, "--codex-home", flaggedHome, "--state-dir", stateDir];
+
+await check("AC-6 --probe 未确认额度：退出码 3 且不发任何网络包", async () => {
+  const before = trapSeen.length;
+  const r = await runCli([...common, "--probe", "--models", "gpt-6.1-sol", "--out", outPath], { env: { HTTPS_PROXY: `http://127.0.0.1:${trapPort}` }, expect: 3 });
+  return /--confirm-quota/.test(r.stdout) && trapSeen.length === before;
+});
+await check("AC-6 --offline 不发任何网络包", async () => {
+  const before = trapSeen.length;
+  const r = await runCli([...common, "--offline", "--json", "--out", outPath], { env: { HTTPS_PROXY: `http://127.0.0.1:${trapPort}` } });
+  const rep = JSON.parse(r.stdout);
+  return trapSeen.length === before && rep.exits === null && rep.vendors.length === 3;
+});
+await check("AC-6 默认模式只请求三家自己的域名（不含 ipinfo 等第三方），Claude 走 settings 代理", async () => {
+  const before = trapSeen.length;
+  const trapHome = makeUserHome("trap", { claudeSettings: { env: { HTTPS_PROXY: `http://127.0.0.1:${trapPort}` } } });
+  await runCli(["--home", trapHome, "--codex-home", cleanHome, "--state-dir", stateDir, "--json", "--out", outPath], { env: { HTTPS_PROXY: `http://127.0.0.1:${trapPort}` } });
+  const hosts = new Set(trapSeen.slice(before).map((t) => t.split(":")[0]));
+  const allowed = new Set(["chatgpt.com", "api.openai.com", "claude.ai", "api.anthropic.com", "generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com"]);
+  return hosts.size === 6 && [...hosts].every((h) => allowed.has(h));
+});
+await check("AC-6 非法参数早失败", async () => {
+  await runCli(["--billing-country", "CHN"], { expect: 1 });
+  await runCli(["--pooled", "foo"], { expect: 1 });
+  await runCli(["--offline", "--ip"], { expect: 1 });
+  await runCli(["--platforms", "claude", "--probe"], { expect: 1 });
+  return true;
+});
+
+let fullOut = null;
+await check("AC-5 夹具全流程：三家结论与权重符合预期", async () => {
+  fullOut = await runCli([...common, "--ip", "--pooled", "none", "--billing-country", "sg", "--fixture", fixturePath, "--out", outPath]);
+  const rep = JSON.parse(readFileSync(outPath, "utf8"));
+  const by = Object.fromEntries(rep.vendors.map((v) => [v.vendor, v]));
+  return by.anthropic.level === "HIGH" && by.openai.level === "MEDIUM" && by.google.level === "MEDIUM" && rep.codexEvidence.verdict === "FLAG_CONFIRMED";
+});
+await check("AC-7 报告、终端、状态文件都不含凭据、邮箱、账号 ID、完整 IP", () => {
+  const blobs = [readFileSync(outPath, "utf8"), fullOut.stdout, readFileSync(path.join(stateDir, "exit-history.jsonl"), "utf8")];
+  const banned = [RAW_IP, RAW_ACCOUNT, RAW_EMAIL, CLAUDE_EMAIL, CLAUDE_UUID, PROXY_SECRET, "eyJ"];
+  return blobs.every((b) => banned.every((x) => !b.includes(x)));
+});
+await check("AC-8 报告不含 E5 / 额度反推，并声明不是降智证据", () => {
+  const s = readFileSync(outPath, "utf8");
+  return !/E5|额度上涨|quota/i.test(s) && s.includes("不是“已被降智”的证据");
+});
+await check("AC-5 人类可读输出包含浏览器人工核对", () => /浏览器人工核对/.test(fullOut.stdout) && /cdn-cgi\/trace/.test(fullOut.stdout));
+
+/* ---------------- 收尾 ---------------- */
+
+for (const s of [echo, httpProxy, socksProxy, trap]) s.close();
+rmSync(TMP, { recursive: true, force: true });
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exitCode = fail ? 1 : 0;

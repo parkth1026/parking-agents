@@ -1,0 +1,7 @@
+interface:
+  display_name: "ai-env-check"
+  short_description: "体检 Codex、Claude Code、Antigravity/Gemini 的网络出口与风控风险，扫描已知官方标记证据"
+  default_prompt: "使用 $ai-env-check 先做零额度体检：看三家官方域名的真实出口、代理与本地配置；需要查 IP 信誉或跑 Codex 分流探针时先征得同意。"
+
+policy:
+  allow_implicit_invocation: false
