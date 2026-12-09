@@ -5,7 +5,7 @@
   "type": "module",
   "main": ".opencode/plugins/parking-skills.js",
   "scripts": {
-    "check:repo": "node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/matt-skills/engineering --bootstrap none --allow skills/matt-skills/ && node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/matt-skills/productivity --bootstrap none --allow skills/matt-skills/ && node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/pub --bootstrap none",
+    "check:repo": "node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/third-party/matt-skills --bootstrap none --allow skills/third-party/matt-skills/ && node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/pub --bootstrap none",
     "install:skills": "node scripts/install-skills.mjs --target both",
     "uninstall:skills": "node scripts/uninstall-skills.mjs --target both",
     "evals": "node scripts/run-evals.mjs",

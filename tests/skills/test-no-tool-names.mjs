@@ -80,11 +80,11 @@ const ALLOWLIST = [
 	// Upstream Matt Pocock skills are kept byte-identical for future syncs
 	// (README: 迁移时保持正文原文). Their own wording says "Skill tool";
 	// rewording would fork the upstream text. Synced in check:repo via
-	// --allow skills/matt-skills/.
-	"skills/matt-skills/",
+	// --allow skills/third-party/matt-skills/.
+	"skills/third-party/matt-skills/",
 	// Vendored pstack retains upstream host vocabulary. The sync report explicitly
 	// labels host behavior NOT_RUN; source integrity is checked by #212's pipeline.
-	"skills/pstack/",
+	"skills/third-party/pstack/",
 	// Subject matter IS the tool-name vocabulary: this deprecated skill
 	// converts between harness tool tables. Exempt by location (dev side)
 	// before the reorg moved it into the tree; check:repo does not scan

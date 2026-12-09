@@ -33,5 +33,4 @@ hooks/session-start text eol=lf
 # bytes, including LICENSE and dotfiles, across checkouts. Upstream whitespace
 # is preserved too; our generator/adapter sources retain normal whitespace checks.
 third-party/upstream/** -text -whitespace
-skills/pstack/** -text -whitespace
-skills/matt-skills/** -text -whitespace
+skills/third-party/** -text -whitespace

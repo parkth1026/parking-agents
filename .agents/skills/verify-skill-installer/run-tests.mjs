@@ -14,7 +14,7 @@ const proofFile = join(mkdtempSync(join(evidenceRoot, "run-")), "proof.json");
 const home = mkdtempSync(join(tmpdir(), "verify-skill-installer-"));
 const env = { ...process.env, HOME: home, USERPROFILE: home };
 const target = join(home, ".agents", "skills");
-const pstack = join(root, "skills", "pstack");
+const pstack = join(root, "skills", "third-party", "pstack");
 const source = join(pstack, "why");
 const installed = join(target, "why");
 const proof = { result: "NOT_RUN", commands: [], observations: {} };
@@ -80,13 +80,15 @@ try {
     .filter(entry => entry.isDirectory() && existsSync(join(pstack, entry.name, "SKILL.md")));
   proof.observations.defaultSkills = {};
   for (const { name } of expected) {
-    const entry = join(target, name);
+    // Aliased skills (pstack-tdd, ...) install under the name in their .install-name file.
+    const alias = join(pstack, name, ".install-name");
+    const entry = join(target, existsSync(alias) ? readFileSync(alias, "utf8").trim() : name);
     assert.equal(realpathSync(entry), realpathSync(join(pstack, name)));
     assert.deepEqual(readFileSync(join(entry, "SKILL.md")), readFileSync(join(pstack, name, "SKILL.md")));
     proof.observations.defaultSkills[name] = realpathSync(entry);
   }
   assert.equal(realpathSync(join(target, "wayfinder")),
-    realpathSync(join(root, "skills", "matt-skills", "engineering", "wayfinder")));
+    realpathSync(join(root, "skills", "third-party", "matt-skills", "wayfinder")));
 
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
   proof.observations.afterUninstall = readdirSync(target);

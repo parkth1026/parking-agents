@@ -50,7 +50,7 @@ for (const excluded of new Set(Object.values(SETS).flat())) {
 }
 
 // A category directory is either a skill (has SKILL.md) or a group of skills
-// (matt-skills/engineering/<name>). Deeper grouping or stray files are smells.
+// (third-party/<source>/<name>). Deeper grouping or stray files are smells.
 for (const category of categories) {
 	const categoryRoot = join(skillsDir, category);
 	const entries = readdirSync(categoryRoot, { withFileTypes: true });
@@ -200,5 +200,5 @@ const countBy = (list, cat) => list.filter((skill) => skill.category === cat).le
 const groups = [...new Set(skills.map((skill) => skill.category))].sort().join(", ");
 console.log(
 	`PASS — ${skills.length} skills across [${groups}] ` +
-		`(matt-skills: ${countBy(skills, "matt-skills")}, deprecated: ${countBy(skills, "deprecated")}, in-progress: ${countBy(skills, "in-progress")}), all categorized with valid frontmatter`
+		`(third-party: ${countBy(skills, "third-party")}, deprecated: ${countBy(skills, "deprecated")}, in-progress: ${countBy(skills, "in-progress")}), all categorized with valid frontmatter`
 );

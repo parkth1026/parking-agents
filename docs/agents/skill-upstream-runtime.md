@@ -11,9 +11,9 @@ pstack 的每个生成技能入口都会先引导读取 `runtime/HOST.md`。该�
 转换后的别名技能引用附带真实源路径，poteto-mode 的原版泛化目录说明也通过带次数断言的补丁修订。日志曾揭示 agent 猜测别名目录后读取失败；修订后实际用例检查不再出现该错误，完整正文也逐文件对照实际工具输出。
 
 ```powershell
-node skills/pstack/runtime/resolve.mjs --skill pstack-unslop
-node skills/pstack/runtime/resolve.mjs --playbook investigation
-node skills/pstack/runtime/resolve.mjs --agent poteto-agent
+node skills/third-party/pstack/runtime/resolve.mjs --skill pstack-unslop
+node skills/third-party/pstack/runtime/resolve.mjs --playbook investigation
+node skills/third-party/pstack/runtime/resolve.mjs --agent poteto-agent
 ```
 
 ## 一次注册，持续读取同步后的角色

@@ -24,7 +24,7 @@
 
 `skills/` 有两条不可违背的约束（两条都有 `npm test` / `check:repo` 兜底）：
 
-- **分类下递归到 SKILL.md 为止**：`skills/<分类>/<名字>/SKILL.md`（matt-skills 例外地多一层子组 `skills/matt-skills/<组>/<名字>/`）。嵌套过深会让技能在所有平台**静默消失**；本机 junction 安装器按名扁平化，所以树内分类不影响已装目标。`.agents/skills/` 孵化位是不分组的一层扁平
+- **分类下递归到 SKILL.md 为止**：`skills/<分类>/<名字>/SKILL.md`，最多再加一层组：`skills/<分类>/<组>/<名字>/SKILL.md`（如 `skills/third-party/<来源>/<名字>/`；上游自带的子组由同步工具拍平，原始分组留在 `third-party/upstream/` 快照）。嵌套过深会让技能在所有平台**静默消失**；本机 junction 安装器按名扁平化，所以树内分类不影响已装目标。`.agents/skills/` 孵化位是不分组的一层扁平
 - **正文只写动作，不写工具名**：一句 "use the Agent tool" 在一个平台上对，在另外八个平台上静默出错
 
 ---

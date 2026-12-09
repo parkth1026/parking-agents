@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 const toml = value => JSON.stringify(value);
-export function installAgents({ workspace, runtime = path.join(repo, 'skills/pstack/runtime'), model, effort, check = false }) {
+export function installAgents({ workspace, runtime = path.join(repo, 'skills/third-party/pstack/runtime'), model, effort, check = false }) {
   if ((model && !effort) || (!model && effort)) throw new Error('Supply both model and effort, or neither to retain host inheritance');
   if (model && !/^[a-zA-Z0-9_.:-]+$/.test(model)) throw new Error('Invalid model identity');
   if (effort && !['minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) throw new Error('Invalid reasoning effort');

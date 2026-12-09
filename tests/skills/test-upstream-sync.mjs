@@ -111,7 +111,9 @@ test('Matt imports explicit selections and reports candidates without publishing
   const f = fixture(t, 'matt'); const p = f.plan(); f.apply(p);
   assert.equal(p.report.selected.length, 1);
   assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/deprecated/old/SKILL.md')));
-  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/matt/deprecated/old/SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/matt/old/SKILL.md')));
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/matt/example/SKILL.md')), 'grouped skills publish flat');
+  assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/engineering/example/SKILL.md')), 'archive keeps upstream grouping');
 });
 
 test('plugin layout archives only the scoped paths and publishes the selected skill with its license', t => {
@@ -139,6 +141,26 @@ test('layout policy mistakes fail loudly instead of publishing nothing', t => {
   f.config.sources.fixture.include = ['core'];
   f.config.sources.fixture.skillsRoot = 'skills';
   assert.throws(() => f.plan(), /No skills found under skills\//);
+});
+
+test('moving a source target relocates managed files and removes the old copies', t => {
+  const f = fixture(t); f.apply(f.plan());
+  f.config.sources.fixture.target = 'skills/third-party/pstack';
+  const p = f.plan(); assert.deepEqual(p.blockers, []); f.apply(p);
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/third-party/pstack/entry/SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/pstack/entry/SKILL.md')));
+  assert.deepEqual(f.plan().changes, []);
+});
+
+test('a lock entry outside the output roots cannot be planned for deletion', t => {
+  const f = fixture(t); f.apply(f.plan());
+  fs.writeFileSync(path.join(f.workspace, 'AGENTS.md'), 'keep me');
+  const lockPath = path.join(f.workspace, 'config/upstream-skills.lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.sources.fixture.files['AGENTS.md'] = hash(Buffer.from('keep me'));
+  fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+  assert.throws(() => f.plan(), /not in this source's declared roots: AGENTS\.md/);
+  assert.equal(fs.readFileSync(path.join(f.workspace, 'AGENTS.md'), 'utf8'), 'keep me');
 });
 
 test('new installation name collisions block before publication', t => {

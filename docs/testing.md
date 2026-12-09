@@ -29,7 +29,7 @@ npm test
 
 `test-no-tool-names.mjs` 是整套改造的支点。动作语言纪律没有编译器保证 —— 它靠的是人不写错。这个测试是唯一的自动防线。
 
-豁免名单见该文件 `ALLOWLIST`：上游 Matt 技能保持正文原文（`skills/matt-skills/`），工具名转换类技能（`claude-to-vscode-skill-converter`、`making-skills-cross-platform`）的主题就是工具名对照表，`workflow-interview/references/asking.md` 是带无工具回退的提问工具能力说明。新增豁免必须在 `ALLOWLIST` 注明理由；若该分类在 `package.json` `check:repo` 的扫描范围内，还须同步其 `--allow`。
+豁免名单见该文件 `ALLOWLIST`：上游 Matt 与 pstack 技能保持正文原文（`skills/third-party/matt-skills/`、`skills/third-party/pstack/`），工具名转换类技能（`claude-to-vscode-skill-converter`、`making-skills-cross-platform`）的主题就是工具名对照表，`workflow-interview/references/asking.md` 是带无工具回退的提问工具能力说明。新增豁免必须在 `ALLOWLIST` 注明理由；若该分类在 `package.json` `check:repo` 的扫描范围内，还须同步其 `--allow`。
 
 ### 2. Hook 输出契约 —— `tests/hooks/`
 

@@ -64,9 +64,9 @@ async function runCase(kind) {
     const originalLog = console.log; const installLog = [];
     try {
       console.log = (...args) => installLog.push(args.join(' '));
-      const installed = installSkills({ sources: [path.join(repo, 'skills')], target: path.join(directory, '.agents/skills'), only: 'pstack' });
+      const installed = installSkills({ sources: [path.join(repo, 'skills/third-party/pstack')], target: path.join(directory, '.agents/skills') });
       if (installed.failures.length) throw new Error(installed.failures.join('\n'));
-      const matt = installSkills({ sources: [path.join(repo, 'skills')], target: path.join(directory, '.agents/skills'), only: 'matt-skills' });
+      const matt = installSkills({ sources: [path.join(repo, 'skills/third-party/matt-skills')], target: path.join(directory, '.agents/skills') });
       if (matt.failures.length) throw new Error(matt.failures.join('\n'));
     } finally { console.log = originalLog; }
     put('installation.log', installLog.join('\n'));

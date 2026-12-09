@@ -1,17 +1,17 @@
 # matt-skills复用关系
 
-只在进入对应阶段时读取上游 SKILL.md。通过宿主技能目录按名称查找，或在 parking-agents 源码仓的 `skills/matt-skills/` 下定位；孵化目录与安装目录深度不同，避免硬编码某台机器的绝对路径。若副本同名，记录实际采用路径。
+只在进入对应阶段时读取上游 SKILL.md。通过宿主技能目录按名称查找，或在 parking-agents 源码仓的 `skills/third-party/matt-skills/` 下定位；孵化目录与安装目录深度不同，避免硬编码某台机器的绝对路径。若副本同名，记录实际采用路径。
 
 | 阶段 | 上游相对 matt-skills 的路径 | 复用内容 |
 | --- | --- | --- |
-| 目标歧义 | engineering/wayfinder/SKILL.md | Destination、决策前沿、迷雾、票与答案索引 |
-| 人类决定与术语 | productivity/grilling/SKILL.md；engineering/domain-modeling/SKILL.md | 问清影响结果的选择、沿用领域语言 |
-| 需要具体讨论物 | engineering/prototype/SKILL.md | 低成本对照物；不冒充正式实现 |
-| 执行拆票 | engineering/to-tickets/SKILL.md | 可演示纵向切片、一窗大小、依赖、用户确认 |
-| 故事执行 | engineering/implement-spec/SKILL.md | 新上下文实现者、依赖图调度、集成与最终审查 |
-| 单票实现 | engineering/implement/SKILL.md；engineering/tdd/SKILL.md | 已同意验证表面的局部实现与回归 |
-| 故障归因 | engineering/diagnosing-bugs/SKILL.md | 收集事实、解释失败、验证修复 |
-| 最终代码审查 | engineering/code-review/SKILL.md | Standards／Spec 两轴的新上下文审查 |
+| 目标歧义 | wayfinder/SKILL.md | Destination、决策前沿、迷雾、票与答案索引 |
+| 人类决定与术语 | grilling/SKILL.md；domain-modeling/SKILL.md | 问清影响结果的选择、沿用领域语言 |
+| 需要具体讨论物 | prototype/SKILL.md | 低成本对照物；不冒充正式实现 |
+| 执行拆票 | to-tickets/SKILL.md | 可演示纵向切片、一窗大小、依赖、用户确认 |
+| 故事执行 | implement-spec/SKILL.md | 新上下文实现者、依赖图调度、集成与最终审查 |
+| 单票实现 | implement/SKILL.md；tdd/SKILL.md | 已同意验证表面的局部实现与回归 |
+| 故障归因 | diagnosing-bugs/SKILL.md | 收集事实、解释失败、验证修复 |
+| 最终代码审查 | code-review/SKILL.md | Standards／Spec 两轴的新上下文审查 |
 
 本入口只适配这些差异，其余沿用上游：
 

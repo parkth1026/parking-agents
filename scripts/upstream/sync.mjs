@@ -61,6 +61,8 @@ const loadState = root => {
   return content ? JSON.parse(content) : { schemaVersion: 1, sources: {} };
 };
 const inOutput = (p, source) => [source.archive, source.target].some(root => p.startsWith(root + '/'));
+// Every source writes only below these roots (validateSource), so a moved target's old paths stay bounded.
+const inGlobalRoots = p => p.startsWith('skills/') || p.startsWith('third-party/upstream/');
 
 export function readSnapshot(sourceRoot, source, ref) {
   const origin = git(sourceRoot, ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim();
@@ -166,7 +168,8 @@ export function makePlan({ workspace, config, sourceId, sourceRoot, ref }) {
   const before = {};
   const casePaths = new Map();
   for (const p of paths) {
-    if (!inOutput(p, source)) throw new Error(`Output is not in this source's declared roots: ${p}`);
+    // Paths this source managed before stay deletable after its archive/target moves.
+    if (!inOutput(p, source) && !(Object.hasOwn(previousFiles, p) && inGlobalRoots(p))) throw new Error(`Output is not in this source's declared roots: ${p}`);
     const caseKey = fold(p);
     if (casePaths.has(caseKey) && casePaths.get(caseKey) !== p) throw new Error(`Case-insensitive output collision: ${p}`);
     casePaths.set(caseKey, p);
@@ -195,7 +198,8 @@ export function makePlan({ workspace, config, sourceId, sourceRoot, ref }) {
   }
   for (const existing of discoverSkills(path.join(workspace, 'skills'))) {
     const relative = path.relative(workspace, existing.dir).split(path.sep).join('/');
-    if (!relative.startsWith(source.target + '/') && selectedNames.has(fold(existing.name))) blockers.push({ path: relative, reason: `install name clash: ${existing.name}` });
+    const removedByThisPlan = Object.hasOwn(previousFiles, `${relative}/SKILL.md`) && !Object.hasOwn(outputs, `${relative}/SKILL.md`);
+    if (!relative.startsWith(source.target + '/') && !removedByThisPlan && selectedNames.has(fold(existing.name))) blockers.push({ path: relative, reason: `install name clash: ${existing.name}` });
   }
   for (const edge of converted.report.references) if (!converted.outputs.has(edge.to)) blockers.push({ path: edge.from, reason: `unresolved static reference: ${edge.to}` });
   const plan = {
@@ -224,7 +228,7 @@ function restore(workspace, config, journal) {
   const source = sourceFor(config, journal.sourceId, workspace);
   // Validate the entire journal before touching any entry.
   for (const entry of journal.entries) {
-    if (entry.path !== statePath && !inOutput(entry.path, source)) throw new Error(`Recovery path is outside declared roots: ${entry.path}`);
+    if (entry.path !== statePath && !inGlobalRoots(entry.path)) throw new Error(`Recovery path is outside declared roots: ${entry.path}`);
     safePath(workspace, entry.path);
   }
   for (const entry of [...journal.entries].reverse()) {
@@ -301,7 +305,10 @@ export function checkSource({ workspace, config, sourceId, sourceRoot }) {
   if (locked.generatorHash !== toolHash()) failures.push('Converter changed; rebuild and apply the locked commit');
   if (locked.configHash !== hash(json(source))) failures.push('Source policy changed; regenerate and apply');
   for (const [p, expected] of Object.entries(locked.files)) {
-    if (!inOutput(p, source)) throw new Error(`Invalid managed path: ${p}`);
+    if (!inOutput(p, source)) {
+      if (!inGlobalRoots(p) || locked.configHash === hash(json(source))) throw new Error(`Invalid managed path: ${p}`);
+      continue; // Target moved; already reported as a policy change.
+    }
     if (fileHash(workspace, p) !== expected) failures.push(`Modified/missing: ${p}`);
   }
   if (sourceRoot) {

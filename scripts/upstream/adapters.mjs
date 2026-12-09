@@ -31,17 +31,25 @@ export function convert(source, files) {
   // the transaction only deletes previous managed, unmodified files.
   const removedSelections = selected.filter(p => !available.includes(p));
   const selectedSet = new Set(selected.filter(p => available.includes(p)));
+  // Published folders are flat (target/<leaf>): installs are keyed by leaf name, and the
+  // repo layout caps skills at category/group/name. Upstream grouping survives in the archive.
+  const leaf = posix.basename;
+  const leaves = new Map();
+  for (const id of selectedSet) {
+    if (leaves.has(leaf(id))) throw new Error(`Selected skills share a folder name: ${leaves.get(leaf(id))} and ${id}`);
+    leaves.set(leaf(id), id);
+  }
   const published = new Map();
   for (const p of files.keys()) {
     if (!p.startsWith(prefix)) continue;
-    const relative = p.slice(prefix.length);
-    if (selectedSet.has(relative.split('/').slice(0, depth).join('/'))) published.set(p, `${source.target}/${relative}`);
+    const segments = p.slice(prefix.length).split('/');
+    if (selectedSet.has(segments.slice(0, depth).join('/'))) published.set(p, `${source.target}/${segments.slice(depth - 1).join('/')}`);
   }
   const aliases = source.installNames ?? {};
   const rewrite = (text, originalPath) => {
     for (const [original, alias] of Object.entries(aliases)) {
       // Skill references only: keep English verbs, historical source links and paths intact.
-      const physical = posix.relative(posix.dirname(originalPath), `${prefix}${original}/SKILL.md`);
+      const physical = posix.relative(posix.dirname(originalPath), `${prefix}${leaves.get(original) ?? original}/SKILL.md`);
       text = text.replace(new RegExp(`\\*\\*${escape(original)}\\*\\*`, 'g'), `**${alias}** ([source](${physical}))`);
       text = text.replace(new RegExp(`(?<![\\w/:.-])/${escape(original)}(?=[\\s\x60\\](),.!?]|$)`, 'g'), `/${alias}`);
       text = text.replace(new RegExp(`\x60${escape(original)}\x60(?= skill|[, ]+cite)`, 'g'), `\x60${alias}\x60`);
@@ -90,7 +98,8 @@ export function convert(source, files) {
     add(target, bytes, original);
   }
   for (const dir of selectedSet) {
-    if (files.has('LICENSE') && !outputs.has(`${source.target}/${dir}/LICENSE`)) add(`${source.target}/${dir}/LICENSE`, files.get('LICENSE'), 'LICENSE');
+    const license = `${source.target}/${leaf(dir)}/LICENSE`;
+    if (files.has('LICENSE') && !outputs.has(license)) add(license, files.get('LICENSE'), 'LICENSE');
   }
   if (source.runtime === 'codex') {
     for (const [p, bytes] of runtimeFiles(source, files, names)) add(p, bytes);

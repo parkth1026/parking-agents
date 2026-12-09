@@ -7,7 +7,7 @@
 - `config/upstream-skills.json`：远端、初始 commit、选取策略、安装名映射、已分类的斜杠引用。
 - `config/upstream-skills.lock.json`：当前实际采用的 commit、转换器指纹和受管文件哈希。后续默认采用该版本，避免退回初始版本。
 - `third-party/upstream/{pstack,matt}/`：完整的固定版本来源快照；安全的源内符号链接展开为普通文件，并在迁移报告中列明。
-- `skills/pstack/`、`skills/matt-skills/`：安装用产物。不要直接修改受管文件；修订转换规则后重新生成。目录内已有的手工 README、未纳管文件不会被批量清除。
+- `skills/third-party/<来源>/`：安装用产物，一律拍平为 `<来源>/<技能>/`。改 `target` 后重新 plan/apply，工具会删除旧位置的受管文件并在新位置写入。不要直接修改受管文件；修订转换规则后重新生成。目录内已有的手工 README、未纳管文件不会被批量清除。
 - `.upstream-sync/`：不提交的计划、缓存、互斥锁和失败恢复日志。
 
 参考仓库只读。脚本不对它们执行 pull、reset、checkout，也不修改个人安装目录。只有 `fetch` 会更新脚本自己的 Git 缓存。

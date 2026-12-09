@@ -7,7 +7,7 @@
       "ref": "a19705b938adff9da71d626b13e8c7901370f8ef",
       "runtime": "codex",
       "archive": "third-party/upstream/pstack",
-      "target": "skills/pstack",
+      "target": "skills/third-party/pstack",
       "reviewedSlashTokens": {
         "add-plugin": "Cursor installation command; host-specific",
         "create-skill": "Cursor built-in authoring skill; host-specific",
@@ -45,7 +45,7 @@
       "ref": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
       "skillDepth": 2,
       "archive": "third-party/upstream/matt",
-      "target": "skills/matt-skills",
+      "target": "skills/third-party/matt-skills",
       "reviewedSlashTokens": {
         "build-tool": "package.json/build-tool prose separator, not a command",
         "clear": "Host context reset command",

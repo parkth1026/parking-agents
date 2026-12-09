@@ -10,7 +10,7 @@
 
 ## Driving it with Node
 
-Preconditions: 隔离的 agents 目录中已有一个外部技能。执行 `node scripts/install-skills.mjs --target agents --skills why --dry-run`。在待创建清单中读回技能名 `why` 和仓库来源 `skills/pstack/why`，随后从磁盘检查目录内容与预览前完全相同。
+Preconditions: 隔离的 agents 目录中已有一个外部技能。执行 `node scripts/install-skills.mjs --target agents --skills why --dry-run`。在待创建清单中读回技能名 `why` 和仓库来源 `skills/third-party/pstack/why`，随后从磁盘检查目录内容与预览前完全相同。
 
 ## Gotchas
 
