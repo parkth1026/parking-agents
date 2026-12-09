@@ -60,7 +60,7 @@ const loadState = root => {
   const content = currentFile(root, statePath);
   return content ? JSON.parse(content) : { schemaVersion: 1, sources: {} };
 };
-const inOutput = (p, source) => [source.archive, source.target].some(root => p.startsWith(root + '/'));
+const inOutput = (p, source) => [source.archive, source.target].some(root => root && p.startsWith(root + '/'));
 // Every source writes only below these roots (validateSource), so a moved target's old paths stay bounded.
 const inGlobalRoots = p => p.startsWith('skills/') || p.startsWith('third-party/upstream/');
 
@@ -114,7 +114,34 @@ export function readSnapshot(sourceRoot, source, ref) {
     materializedLinks.push({ path: p, target });
   }
   const bare = git(sourceRoot, ['rev-parse', '--is-bare-repository'], { encoding: 'utf8' }).trim() === 'true';
-  return { commit, files, materializedLinks, dirty: !bare && git(sourceRoot, ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
+  const tag = git(sourceRoot, ['tag', '--points-at', commit, '--sort=-v:refname'], { encoding: 'utf8' }).split('\n')[0].trim() || null;
+  const committedAt = git(sourceRoot, ['show', '-s', '--format=%cI', commit], { encoding: 'utf8' }).trim();
+  return { commit, tag, committedAt, files, materializedLinks, dirty: !bare && git(sourceRoot, ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
+}
+
+/** Keep the locked tag while the commit is unchanged: later tag moves in a clone must not alter managed output. */
+const pinTag = (snapshot, previous) => {
+  if (previous?.commit === snapshot.commit && Object.hasOwn(previous, 'tag')) snapshot.tag = previous.tag;
+  return snapshot;
+};
+
+/** Converter output plus the generated version record, shared by plan and apply. */
+function convertSnapshot(sourceId, source, snapshot) {
+  const converted = convert(source, snapshot.files);
+  const scope = [source.subdir, ...(source.paths ?? [])].join(' + ');
+  const record = [
+    `# ${sourceId} 上游版本`, '',
+    `- 版本：${snapshot.tag ?? `commit ${snapshot.commit}`}`,
+    `- commit：${snapshot.commit}`,
+    `- commit 日期：${snapshot.committedAt}`,
+    `- 仓库：${source.url.replace(/\.git$/, '')}`,
+    `- 同步范围：${scope}`, '',
+    '由 `scripts/sync-upstream-skills.mjs` 生成；有 tag 记 tag，否则记 commit。不要手改。', ''
+  ].join('\n');
+  const recordPath = `${source.target}/UPSTREAM.md`;
+  if (converted.outputs.has(recordPath)) throw new Error(`Generated version record collides with an output: ${recordPath}`);
+  converted.outputs.set(recordPath, Buffer.from(record));
+  return converted;
 }
 
 function validateSource(source, workspace) {
@@ -132,11 +159,14 @@ function validateSource(source, workspace) {
       if (id.split('/').length !== depth) throw new Error(`include entry ${id} must have ${depth} path segment(s)`);
     }
   }
-  for (const key of ['archive', 'target']) {
-    if (typeof source[key] !== 'string') throw new Error(`Missing source ${key}`);
-    safePath(workspace, source[key]);
+  if (typeof source.target !== 'string') throw new Error('Missing source target');
+  safePath(workspace, source.target);
+  if (source.archive !== false) {
+    if (typeof source.archive !== 'string') throw new Error('Source archive must be a path or false');
+    safePath(workspace, source.archive);
+    if (!source.archive.startsWith('third-party/upstream/')) throw new Error('Archive root must be third-party/upstream/');
   }
-  if (!source.target.startsWith('skills/') || !source.archive.startsWith('third-party/upstream/')) throw new Error('Output roots must be skills/ and third-party/upstream/');
+  if (!source.target.startsWith('skills/')) throw new Error('Target root must be skills/');
   if (!/^https:\/\/[^\s]+\.git$/.test(source.url)) throw new Error('Expected an HTTPS Git source URL');
   if (source.subdir !== '.') assertSafeRelative(source.subdir, 'source subtree');
   for (const [key, value] of Object.entries(source.installNames ?? {})) if (![key, value].every(n => /^[a-z0-9][a-z0-9-]*$/.test(n))) throw new Error('Unsafe install identity');
@@ -155,8 +185,8 @@ export function makePlan({ workspace, config, sourceId, sourceRoot, ref }) {
   const source = sourceFor(config, sourceId, workspace);
   const state = loadState(workspace);
   const previous = state.sources[sourceId];
-  const snapshot = readSnapshot(sourceRoot, source, ref ?? previous?.commit ?? source.ref);
-  const converted = convert(source, snapshot.files);
+  const snapshot = pinTag(readSnapshot(sourceRoot, source, ref ?? previous?.commit ?? source.ref), previous);
+  const converted = convertSnapshot(sourceId, source, snapshot);
   const outputs = outputRecord(converted.outputs);
   const previousFiles = previous?.files ?? {};
   const paths = [...new Set([...Object.keys(previousFiles), ...Object.keys(outputs)])].sort();
@@ -262,10 +292,10 @@ export function applyPlan({ workspace, config, plan }) {
     const rebuilt = makePlan({ workspace, config, sourceId: plan.sourceId, sourceRoot: plan.sourceRoot, ref: plan.commit });
     if (json(rebuilt) !== json(plan)) throw new Error('Stale or modified plan: source, destination, report or state changed; run plan again');
     if (plan.blockers.length) throw new Error(`Blocked plan: ${plan.blockers.length} conflict(s)`);
-    const snapshot = readSnapshot(plan.sourceRoot, source, plan.commit);
-    const converted = convert(source, snapshot.files);
+    const snapshot = pinTag(readSnapshot(plan.sourceRoot, source, plan.commit), loadState(workspace).sources[plan.sourceId]);
+    const converted = convertSnapshot(plan.sourceId, source, snapshot);
     const state = loadState(workspace);
-    const nextSource = { commit: plan.commit, source: source.url, subdir: source.subdir, materializedLinks: snapshot.materializedLinks, adapterVersion: converted.report.adapterVersion, generatorHash: toolHash(), configHash: hash(json(source)), files: plan.outputs };
+    const nextSource = { commit: plan.commit, tag: snapshot.tag, source: source.url, subdir: source.subdir, materializedLinks: snapshot.materializedLinks, adapterVersion: converted.report.adapterVersion, generatorHash: toolHash(), configHash: hash(json(source)), files: plan.outputs };
     const nextState = { ...state, sources: { ...state.sources, [plan.sourceId]: nextSource } };
     const lockBytes = Buffer.from(json(nextState));
     const mutations = plan.changes.map(change => ({ path: change.path, data: converted.outputs.get(change.path) ?? null }));

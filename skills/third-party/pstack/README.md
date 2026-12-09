@@ -20,8 +20,8 @@
 
 **从一个问题开始。** 已有一宗反复出现的错误时，先用 why 找回历史依据，再选 correct 查同一类错误的重复记录。缺少可实际操作的验收入口时，使用 create-verification-skill。验收说明与实现逐渐偏离时，使用 maintain-verification-skill。reflect 适用于从一次会话提取可持续复用的修订建议。它的原版流程要求先审阅提案，再修改技能副本。
 
-Matt 的 [Wayfinder](../matt-skills/wayfinder/SKILL.md) 已承接设计决策。[improve-codebase-architecture](../matt-skills/improve-codebase-architecture/SKILL.md) 可用于讨论多种结构调整方案。真实任务暴露出原版能力覆盖不到的地方时，把具体案例带回[首批核心技能评估](https://github.com/parkth1026/parking-agents/issues/177)。
+Matt 的 [Wayfinder](../mattpocock-skills/engineering/wayfinder/SKILL.md) 已承接设计决策。[improve-codebase-architecture](../mattpocock-skills/engineering/improve-codebase-architecture/SKILL.md) 可用于讨论多种结构调整方案。真实任务暴露出原版能力覆盖不到的地方时，把具体案例带回[首批核心技能评估](https://github.com/parkth1026/parking-agents/issues/177)。
 
 ## 仓库安装来源
 
-本目录与 `skills/third-party/matt-skills/`、`skills/third-party/ui-ux-pro-max/` 同属工作区的默认安装源。仓库安装器运行 default 档时自动发现这 60 个技能，Benny 内嵌技能保持休眠，不会被默认安装。保留各技能原版的调用开关。受管产物通过同步脚本更新；需要修改时先修订转换规则，不直接编辑生成文件。完整 22 篇 playbook 位于 [poteto-mode/playbooks](poteto-mode/playbooks/)。
+本目录与 `skills/third-party/mattpocock-skills/`、`skills/third-party/ui-ux-pro-max-skill/` 同属工作区的默认安装源。仓库安装器运行 default 档时自动发现这 60 个技能，Benny 内嵌技能保持休眠，不会被默认安装。保留各技能原版的调用开关。受管产物通过同步脚本更新；需要修改时先修订转换规则，不直接编辑生成文件。完整 22 篇 playbook 位于 [poteto-mode/playbooks](poteto-mode/playbooks/)。

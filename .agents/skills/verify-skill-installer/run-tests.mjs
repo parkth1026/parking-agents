@@ -88,7 +88,7 @@ try {
     proof.observations.defaultSkills[name] = realpathSync(entry);
   }
   assert.equal(realpathSync(join(target, "wayfinder")),
-    realpathSync(join(root, "skills", "third-party", "matt-skills", "wayfinder")));
+    realpathSync(join(root, "skills", "third-party", "mattpocock-skills", "engineering", "wayfinder")));
 
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
   proof.observations.afterUninstall = readdirSync(target);

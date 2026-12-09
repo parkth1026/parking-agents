@@ -111,9 +111,42 @@ test('Matt imports explicit selections and reports candidates without publishing
   const f = fixture(t, 'matt'); const p = f.plan(); f.apply(p);
   assert.equal(p.report.selected.length, 1);
   assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/deprecated/old/SKILL.md')));
-  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/matt/old/SKILL.md')));
-  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/matt/example/SKILL.md')), 'grouped skills publish flat');
-  assert.ok(fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture/skills/engineering/example/SKILL.md')), 'archive keeps upstream grouping');
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'skills/matt/deprecated/old/SKILL.md')));
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/matt/engineering/example/SKILL.md')), 'upstream grouping is kept');
+});
+
+test('the synced version is recorded as the tag when one points at the commit, otherwise as the commit', t => {
+  const f = fixture(t);
+  const lock = () => JSON.parse(fs.readFileSync(path.join(f.workspace, 'config/upstream-skills.lock.json'), 'utf8')).sources.fixture;
+  const record = () => fs.readFileSync(path.join(f.workspace, 'skills/pstack/UPSTREAM.md'), 'utf8');
+  f.apply(f.plan());
+  assert.equal(lock().tag, null);
+  assert.match(record(), new RegExp(`版本：commit ${lock().commit}`));
+  f.git('tag', 'late-local-tag');
+  assert.deepEqual(f.plan().changes, [], 'a tag added later to the locked commit does not change managed output');
+  f.put('skills/entry/SKILL.md', f.skill('entry', 'Release text.'));
+  const release = f.commit(); f.git('tag', 'v1.2.0');
+  f.apply(f.plan(release));
+  assert.equal(lock().tag, 'v1.2.0');
+  assert.match(record(), /版本：v1\.2\.0/);
+  assert.deepEqual(f.plan().changes, []);
+});
+
+test('archive false blocks links to upstream files that are neither published nor archived', t => {
+  const f = fixture(t, 'plugin');
+  f.config.sources.fixture.archive = false;
+  f.put('.claude/skills/core/SKILL.md', f.skill('core', 'See [extra](../extra/SKILL.md).'));
+  const p = f.plan(f.commit());
+  assert.ok(p.blockers.some(b => b.reason.includes('unresolved static reference: .claude/skills/extra/SKILL.md')));
+});
+
+test('archive false publishes skills without keeping an upstream snapshot', t => {
+  const f = fixture(t, 'plugin');
+  f.config.sources.fixture.archive = false;
+  const p = f.plan(); assert.deepEqual(p.blockers, []); f.apply(p);
+  assert.ok(!fs.existsSync(path.join(f.workspace, 'third-party/upstream/fixture')));
+  assert.ok(fs.existsSync(path.join(f.workspace, 'skills/plugin/core/SKILL.md')));
+  assert.ok(Object.keys(JSON.parse(fs.readFileSync(path.join(f.workspace, 'config/upstream-skills.lock.json'), 'utf8')).sources.fixture.files).every(p => p.startsWith('skills/plugin/')));
 });
 
 test('plugin layout archives only the scoped paths and publishes the selected skill with its license', t => {

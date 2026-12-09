@@ -6,8 +6,8 @@
 
 - `config/upstream-skills.json`：远端、初始 commit、选取策略、安装名映射、已分类的斜杠引用。
 - `config/upstream-skills.lock.json`：当前实际采用的 commit、转换器指纹和受管文件哈希。后续默认采用该版本，避免退回初始版本。
-- `third-party/upstream/{pstack,matt}/`：完整的固定版本来源快照；安全的源内符号链接展开为普通文件，并在迁移报告中列明。
-- `skills/third-party/<来源>/`：安装用产物，一律拍平为 `<来源>/<技能>/`。改 `target` 后重新 plan/apply，工具会删除旧位置的受管文件并在新位置写入。不要直接修改受管文件；修订转换规则后重新生成。目录内已有的手工 README、未纳管文件不会被批量清除。
+- `third-party/upstream/<来源>/`：原版仓库里所需那个文件夹（`subdir` 加可选 `paths`）在锁定 commit 下的逐字节快照；安全的源内符号链接展开为普通文件，并在迁移报告中列明。发布产物引用的上游文档落在这里。所需内容已全部发布的来源设 `"archive": false`，不留快照（ui-ux-pro-max-skill）。
+- `skills/third-party/<来源>/`：安装用产物，保持上游技能根目录下的原有结构（如 `mattpocock-skills/engineering/tdd/`）。`UPSTREAM.md` 记录同步版本：锁定 commit 上有 tag 记 tag，否则记 commit；lock 的 `tag` 字段同源。改 `target` 后重新 plan/apply，工具会删除旧位置的受管文件并在新位置写入。不要直接修改受管文件；修订转换规则后重新生成。目录内已有的手工 README、未纳管文件不会被批量清除。
 - `.upstream-sync/`：不提交的计划、缓存、互斥锁和失败恢复日志。
 
 参考仓库只读。脚本不对它们执行 pull、reset、checkout，也不修改个人安装目录。只有 `fetch` 会更新脚本自己的 Git 缓存。
@@ -22,11 +22,11 @@ node scripts/sync-upstream-skills.mjs apply --plan .upstream-sync/pstack-plan.js
 node scripts/sync-upstream-skills.mjs check --source pstack --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins'
 ```
 
-Matt 使用相同流程，`--source matt`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills`，计划另存 `matt-plan.json`。
+Matt 使用相同流程，`--source mattpocock-skills`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills`。
 
-ui-ux-pro-max 同理，`--source uupm`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\ui-ux-pro-max-skill`。它的 `paths` 只快照 `.claude/skills` 与 `LICENSE`，`include` 只发布 `ui-ux-pro-max`；其余 6 个技能只进归档。要发布其中某个，先在 `installNames` 给它起带前缀的别名（如 `uupm-slides`），再加进 `include`。
+ui-ux-pro-max-skill 同理，`--source ui-ux-pro-max-skill`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\ui-ux-pro-max-skill`，锁定发版 tag（`--ref v2.15.0`）。`paths` 只取 `.claude/skills` 与 `LICENSE`，7 个技能全部发布，与上游插件清单和 `uipro init` 一致。
 
-来源布局写在配置里：`skillsRoot`（技能所在目录，默认 `skills`）、`skillDepth`（技能标识占几段路径，默认 1，Matt 为 2）、`include`（省略即全部发布）、`limitations`（写进计划报告的已知限制）。新增来源只改配置，不改转换器。
+来源布局写在配置里：`skillsRoot`（技能所在目录，默认 `skills`）、`skillDepth`（技能标识占几段路径，默认 1，Matt 为 2）、`include`（省略即全部发布）、`paths`（快照只取原版仓库里的这些路径）、`archive`（快照目录，或 `false` 不留快照）、`limitations`（写进计划报告的已知限制）。来源 id 与目录名用上游原名。新增来源只改配置，不改转换器。
 
 先阅读 plan 的 `changes`、`blockers` 和 `report`。遇到阻断，apply 不会执行；plan 退出码非零。apply 重建计划，确认来源、目标、规则和版本锁都没变，才写入。新版本写入后再次 plan 不传 `--ref`，应为零变更。
 
@@ -53,7 +53,7 @@ node scripts/sync-upstream-skills.mjs check --source pstack --source-root .upstr
 `fetch` 只下载缓存，不改变已采用版本。计划也可以直接使用缓存目录。完整真实历史升级演练：
 
 ```powershell
-node scripts/verify-upstream-sync.mjs --pstack-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins' --matt-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --out .upstream-sync/rehearsal.json
+node scripts/verify-upstream-sync.mjs --pstack-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins' --mattpocock-skills-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --out .upstream-sync/rehearsal.json
 ```
 
 ## 安装名与调用关系

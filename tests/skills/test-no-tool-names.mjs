@@ -77,14 +77,11 @@ const DENIED = {
 // category falls inside a check:repo scan root must also be passed as --allow
 // in package.json's check:repo script — keep both in sync.
 const ALLOWLIST = [
-	// Upstream Matt Pocock skills are kept byte-identical for future syncs
-	// (README: 迁移时保持正文原文). Their own wording says "Skill tool";
-	// rewording would fork the upstream text. Synced in check:repo via
-	// --allow skills/third-party/matt-skills/.
-	"skills/third-party/matt-skills/",
-	// Vendored pstack retains upstream host vocabulary. The sync report explicitly
-	// labels host behavior NOT_RUN; source integrity is checked by #212's pipeline.
-	"skills/third-party/pstack/",
+	// Everything under third-party/ is generated from upstream by
+	// scripts/sync-upstream-skills.mjs and kept as the upstream text; rewording a
+	// tool name would fork it and fail `check`. Host behavior is labelled NOT_RUN
+	// in each sync report. check:repo mirrors this with --allow on each Matt group it scans.
+	"skills/third-party/",
 	// Subject matter IS the tool-name vocabulary: this deprecated skill
 	// converts between harness tool tables. Exempt by location (dev side)
 	// before the reorg moved it into the tree; check:repo does not scan

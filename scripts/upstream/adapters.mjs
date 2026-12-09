@@ -20,7 +20,7 @@ export function convert(source, files) {
     const actual = files.get(patch.path).toString('utf8').split(patch.from).length - 1;
     if (actual !== patch.count) throw new Error(`Patch drift: ${patch.path}; expected ${patch.count} occurrence(s), found ${actual}`);
   }
-  for (const [p, bytes] of files) add(`${source.archive}/${p}`, bytes, p);
+  if (source.archive) for (const [p, bytes] of files) add(`${source.archive}/${p}`, bytes, p);
   const prefix = `${source.skillsRoot ?? 'skills'}/`;
   const depth = source.skillDepth ?? 1;
   const skillPattern = new RegExp(`^${escape(prefix)}(?:[^/]+/){${depth}}SKILL\\.md$`);
@@ -31,25 +31,19 @@ export function convert(source, files) {
   // the transaction only deletes previous managed, unmodified files.
   const removedSelections = selected.filter(p => !available.includes(p));
   const selectedSet = new Set(selected.filter(p => available.includes(p)));
-  // Published folders are flat (target/<leaf>): installs are keyed by leaf name, and the
-  // repo layout caps skills at category/group/name. Upstream grouping survives in the archive.
-  const leaf = posix.basename;
-  const leaves = new Map();
-  for (const id of selectedSet) {
-    if (leaves.has(leaf(id))) throw new Error(`Selected skills share a folder name: ${leaves.get(leaf(id))} and ${id}`);
-    leaves.set(leaf(id), id);
-  }
+  // Upstream layout below skillsRoot is kept as-is (target/<group>/<skill>).
   const published = new Map();
   for (const p of files.keys()) {
     if (!p.startsWith(prefix)) continue;
-    const segments = p.slice(prefix.length).split('/');
-    if (selectedSet.has(segments.slice(0, depth).join('/'))) published.set(p, `${source.target}/${segments.slice(depth - 1).join('/')}`);
+    const relative = p.slice(prefix.length);
+    if (selectedSet.has(relative.split('/').slice(0, depth).join('/'))) published.set(p, `${source.target}/${relative}`);
   }
+  const idByFolder = new Map(available.map(id => [posix.basename(id), id]));
   const aliases = source.installNames ?? {};
   const rewrite = (text, originalPath) => {
     for (const [original, alias] of Object.entries(aliases)) {
       // Skill references only: keep English verbs, historical source links and paths intact.
-      const physical = posix.relative(posix.dirname(originalPath), `${prefix}${leaves.get(original) ?? original}/SKILL.md`);
+      const physical = posix.relative(posix.dirname(originalPath), `${prefix}${idByFolder.get(original) ?? original}/SKILL.md`);
       text = text.replace(new RegExp(`\\*\\*${escape(original)}\\*\\*`, 'g'), `**${alias}** ([source](${physical}))`);
       text = text.replace(new RegExp(`(?<![\\w/:.-])/${escape(original)}(?=[\\s\x60\\](),.!?]|$)`, 'g'), `/${alias}`);
       text = text.replace(new RegExp(`\x60${escape(original)}\x60(?= skill|[, ]+cite)`, 'g'), `\x60${alias}\x60`);
@@ -62,7 +56,8 @@ export function convert(source, files) {
       const [file, anchor] = token.split('#');
       const original = posix.normalize(posix.join(posix.dirname(originalPath), file));
       if (!files.has(original)) return token; // Shell placeholders are not static paths.
-      const destination = published.get(original) ?? `${source.archive}/${original}`;
+      const destination = published.get(original) ?? (source.archive && `${source.archive}/${original}`);
+      if (!destination) { references.push({ from: targetPath, to: original }); return token; } // Unpublished and unarchived: blocks the plan.
       let relative = posix.relative(posix.dirname(targetPath), destination);
       if (!relative.startsWith('.')) relative = `./${relative}`;
       return relative + (anchor ? `#${anchor}` : '');
@@ -92,13 +87,13 @@ export function convert(source, files) {
       if (/(?:\.\.\/|\.\/)[^\s`]*[<{]/.test(text)) dynamicReferences.push(target);
       for (const match of text.matchAll(/(?:\.\.\/|\.\/)[A-Za-z0-9_.@/+%-]+/g)) {
         const resolved = posix.normalize(posix.join(posix.dirname(target), match[0]));
-        if ([...published.values()].includes(resolved) || resolved.startsWith(`${source.archive}/`)) references.push({ from: target, to: resolved });
+        if ([...published.values()].includes(resolved) || (source.archive && resolved.startsWith(`${source.archive}/`))) references.push({ from: target, to: resolved });
       }
     }
     add(target, bytes, original);
   }
   for (const dir of selectedSet) {
-    const license = `${source.target}/${leaf(dir)}/LICENSE`;
+    const license = `${source.target}/${dir}/LICENSE`;
     if (files.has('LICENSE') && !outputs.has(license)) add(license, files.get('LICENSE'), 'LICENSE');
   }
   if (source.runtime === 'codex') {

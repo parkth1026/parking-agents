@@ -76,33 +76,34 @@ for (const skill of skills) {
 	if (!skill.category) {
 		fail(`${rel(join(skill.dir, "SKILL.md"))} sits directly under the category root — every skill needs a category directory`);
 	}
-	// matt-skills groups its skills one level deeper (engineering/productivity);
-	// that is the only allowed extra level: category/group/name.
+	// category/group/name at most. third-party keeps upstream layouts one level
+	// deeper (third-party/<source>/<group>/<name>); it is installed only through the
+	// recursive junction installer, never loaded straight from a platform manifest.
 	const depth = relative(skillsDir, skill.dir).split(/[\\/]/).length;
-	if (depth > 3) {
-		fail(`${rel(join(skill.dir, "SKILL.md"))} is nested ${depth} levels deep — max is category/group/name`);
+	const maxDepth = skill.category === "third-party" ? 4 : 3;
+	if (depth > maxDepth) {
+		fail(`${rel(join(skill.dir, "SKILL.md"))} is nested ${depth} levels deep — max is ${maxDepth}`);
 	}
 }
 
-// A directory that holds SKILL.md must never be descended into: nothing that
-// looks like a nested second skill may hide inside an installed skill.
-// walk() at depth d iterates children of a directory d levels below skills/;
-// SKILL.md legitimately appears at depth 2 (category/name) and depth 3
-// (category/group/name, the matt-skills layout).
-function findNestedSkillFiles(dir, depth = 0) {
+// A directory that holds SKILL.md must never be descended into: a SKILL.md below
+// another skill is invisible to discovery, whatever its depth.
+function findNestedSkillFiles(dir, insideSkill = false) {
 	const found = [];
-	for (const e of readdirSync(dir, { withFileTypes: true })) {
+	const entries = readdirSync(dir, { withFileTypes: true });
+	const holdsSkill = entries.some((e) => e.isFile() && e.name === "SKILL.md");
+	for (const e of entries) {
 		const p = join(dir, e.name);
 		if (e.isDirectory()) {
-			found.push(...findNestedSkillFiles(p, depth + 1));
-		} else if (e.name === "SKILL.md" && depth > 3) {
+			found.push(...findNestedSkillFiles(p, insideSkill || holdsSkill));
+		} else if (e.name === "SKILL.md" && insideSkill) {
 			found.push(p);
 		}
 	}
 	return found;
 }
 for (const p of findNestedSkillFiles(skillsDir)) {
-	fail(`${rel(p)} is nested too deep — discovery stops at the first SKILL.md per branch`);
+	fail(`${rel(p)} is nested inside another skill — discovery stops at the first SKILL.md per branch`);
 }
 
 // --- 3. Frontmatter is parseable and consistent ----------------------------------

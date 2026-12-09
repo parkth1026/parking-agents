@@ -8,7 +8,7 @@
 skills/                  # ★ 唯一安装源：分类=顶层目录，63 个技能
 ├── deprecated/ in-progress/    # 生命周期分类，默认不安装
 ├── life/ product/ pub/ third-party/ ue/ workflow/
-│   └── <分类>/<名字>/SKILL.md  （third-party 下按来源再分一层：third-party/<来源>/<名字>/）
+│   └── <分类>/<名字>/SKILL.md  （third-party 保持上游结构：third-party/<来源>/[<组>/]<名字>/）
 
 .agents/skills/          # ★ 新技能孵化位（项目级加载即可用，不参与安装）
 
@@ -144,14 +144,14 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | deprecated | 5 | 已废弃技能 | ✗ |
 | in-progress | 6 | 开发中技能 | ✗ |
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
-| third-party | 88 | 上游同步产物：pstack 60、Matt Pocock 27、ui-ux-pro-max 1（按来源分组，见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
+| third-party | 94 | 上游同步产物，保持上游目录结构：pstack 60、mattpocock-skills 27、ui-ux-pro-max-skill 7（各来源版本见其 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
 | pub | 5 | 对外发布参考 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
 | workflow | 14 | aes-* 访谈/工作流家族与通用流程 | ✓ |
 
 **仅用户可调用** = frontmatter 标 `disable-model-invocation: true`，只能由人显式调用；其余模型按 `description` 自行匹配触发。
 
-### third-party/matt-skills/ —— 日常写码（上游 engineering 组）
+### third-party/mattpocock-skills/engineering/ —— 日常写码
 
 | Skill | 说明 | 触发 |
 |---|---|---|
@@ -174,7 +174,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | triage | 用状态机推进 issue 与外部 PR 的分诊 | 仅用户 |
 | wayfinder | 把超大工作量规划成决策工单地图 | 仅用户 |
 
-### third-party/matt-skills/ —— 通用工作流（上游 productivity 组）
+### third-party/mattpocock-skills/productivity/ —— 通用工作流
 
 | Skill | 说明 | 触发 |
 |---|---|---|
@@ -196,7 +196,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | shadcn | shadcn/ui 组件管理 | 模型 |
 | simplify | 审查当前 diff 的复用/质量/效率，按需窄幅修复 | 模型 |
 
-> third-party/matt-skills/ 出自 [Matt Pocock 的 skills](https://github.com/mattpocock/skills)，迁移时**保持正文原文**便于将来同步上游。ue/、workflow/、life/ 的技能说明见各自 SKILL.md。
+> third-party/mattpocock-skills/ 出自 [Matt Pocock 的 skills](https://github.com/mattpocock/skills)，迁移时**保持正文原文**便于将来同步上游。ue/、workflow/、life/ 的技能说明见各自 SKILL.md。
 
 ## 开发
 

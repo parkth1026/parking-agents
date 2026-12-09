@@ -39,13 +39,14 @@
         "Cursor-only tools, role models, dynamic paths and cross-vendor panels require host-specific validation."
       ]
     },
-    "matt": {
+    "mattpocock-skills": {
       "url": "https://github.com/mattpocock/skills.git",
       "subdir": ".",
+      "paths": ["skills/engineering", "skills/productivity", "LICENSE"],
       "ref": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
       "skillDepth": 2,
-      "archive": "third-party/upstream/matt",
-      "target": "skills/third-party/matt-skills",
+      "archive": "third-party/upstream/mattpocock-skills",
+      "target": "skills/third-party/mattpocock-skills",
       "reviewedSlashTokens": {
         "build-tool": "package.json/build-tool prose separator, not a command",
         "clear": "Host context reset command",
@@ -70,23 +71,31 @@
       ],
       "limitations": ["Only explicit include selections are published; other upstream content remains in the source archive."]
     },
-    "uupm": {
+    "ui-ux-pro-max-skill": {
       "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git",
       "subdir": ".",
       "paths": [".claude/skills", "LICENSE"],
-      "ref": "9ea32acb021f2a8cc1389cc941f9219c75d16e8e",
+      "ref": "a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5",
       "skillsRoot": ".claude/skills",
-      "archive": "third-party/upstream/uupm",
-      "target": "skills/third-party/ui-ux-pro-max",
+      "archive": false,
+      "target": "skills/third-party/ui-ux-pro-max-skill",
       "reviewedSlashTokens": {
         "largest": "Prose separator in \"Dynamic Type/largest system text size\", not a command",
         "native": "Prose separator in \"`disabled`/native disabled props\", not a command",
-        "preview": "Path segment of design-system/<project-slug>/preview.html, not a command"
+        "chrome-devtools": "Path segment of .claude/skills/chrome-devtools/scripts/screenshot.js; an external skill upstream does not ship, needed only for banner-design PNG export"
       },
-      "include": ["ui-ux-pro-max"],
+      "textPatches": [
+        {
+          "path": ".claude/skills/ui-ux-pro-max/SKILL.md",
+          "from": "\"${CLAUDE_PLUGIN_ROOT}/.claude/skills/ui-ux-pro-max/scripts/search.py\"",
+          "to": "scripts/search.py",
+          "count": 11
+        }
+      ],
       "limitations": [
-        "search.py and its siblings need Python 3 (standard library only) on PATH as python, python3 or py -3.",
-        "banner-design, brand, design, design-system, slides and ui-styling stay archived only: generic names overlap existing skills, and design needs third-party image API keys."
+        "All 7 skills are published, matching the upstream plugin manifest and `uipro init`; no snapshot is archived because nothing else is needed.",
+        "ui-ux-pro-max/SKILL.md runs search.py relative to the skill folder instead of the Claude-plugin-only ${CLAUDE_PLUGIN_ROOT} path.",
+        "Scripts need Python 3 (standard library only) as python, python3 or py -3; design needs third-party image API keys (GEMINI, MuAPI, UberLLM, Atlas)."
       ]
     }
   }

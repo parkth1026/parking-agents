@@ -13,15 +13,15 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const opts = {};
 for (let i = 2; i < process.argv.length; i += 2) {
   const key = process.argv[i];
-  if (!['--pstack-root', '--matt-root', '--out'].includes(key) || !process.argv[i + 1]) throw new Error('Expected --pstack-root <repo> --matt-root <repo> --out <report.json>');
+  if (!['--pstack-root', '--mattpocock-skills-root', '--out'].includes(key) || !process.argv[i + 1]) throw new Error('Expected --pstack-root <repo> --mattpocock-skills-root <repo> --out <report.json>');
   opts[key.slice(2)] = process.argv[i + 1];
 }
-if (!opts['pstack-root'] || !opts['matt-root'] || !opts.out) throw new Error('Both reference roots and --out are required');
+if (!opts['pstack-root'] || !opts['mattpocock-skills-root'] || !opts.out) throw new Error('Both reference roots and --out are required');
 const config = JSON.parse(fs.readFileSync(path.join(repo, 'config/upstream-skills.json'), 'utf8'));
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'upstream-rehearsal-'));
 const report = { issue: 212, sources: [], defaultInstall: 'NOT_RUN', skillBehavior: 'NOT_RUN', hostAgentsAndBenny: 'NOT_RUN' };
 try {
-  for (const id of ['pstack', 'matt']) {
+  for (const id of ['pstack', 'mattpocock-skills']) {
     const source = config.sources[id];
     const sourceRoot = opts[`${id}-root`];
     const git = args => execFileSync('git', ['-C', sourceRoot, ...args], { encoding: 'utf8', windowsHide: true }).trim();

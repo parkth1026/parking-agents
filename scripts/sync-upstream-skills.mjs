@@ -6,10 +6,10 @@ import { makePlan, applyPlan, checkSource, recover, defaultWorkspace, safePath }
 
 const [command, ...args] = process.argv.slice(2);
 const help = `Usage:
-  node scripts/sync-upstream-skills.mjs plan --source pstack|matt --source-root <git-repo> [--ref <commit>] --out <plan.json>
+  node scripts/sync-upstream-skills.mjs plan --source <id> --source-root <git-repo> [--ref <commit>] --out <plan.json>
   node scripts/sync-upstream-skills.mjs apply --plan <plan.json>
-  node scripts/sync-upstream-skills.mjs check --source pstack|matt|all [--source-root <git-repo>]
-  node scripts/sync-upstream-skills.mjs fetch --source pstack|matt
+  node scripts/sync-upstream-skills.mjs check --source <id>|all [--source-root <git-repo>]
+  node scripts/sync-upstream-skills.mjs fetch --source <id>
   node scripts/sync-upstream-skills.mjs recover
 
 --workspace <dir> and --config <file> support isolated fixtures.

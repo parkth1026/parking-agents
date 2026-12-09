@@ -23,13 +23,13 @@ check('入口的本地文档引用均可恢复', () => {
 });
 check('复用表中的matt依赖实际存在', () => {
   let ancestor = root;
-  while (!existsSync(resolve(ancestor, 'skills/third-party/matt-skills'))) {
+  while (!existsSync(resolve(ancestor, 'skills/third-party/mattpocock-skills'))) {
     const parent = dirname(ancestor);
     assert.notEqual(parent, ancestor, '未找到matt-skills源码；请在技能源码仓运行分发检查');
     ancestor = parent;
   }
-  for (const match of routing.matchAll(/(?<![\w/-])[\w-]+\/SKILL\.md/g)) {
-    assert.ok(existsSync(resolve(ancestor, 'skills/third-party/matt-skills', match[0])), match[0]);
+  for (const match of routing.matchAll(/(?:engineering|productivity)\/[\w-]+\/SKILL\.md/g)) {
+    assert.ok(existsSync(resolve(ancestor, 'skills/third-party/mattpocock-skills', match[0])), match[0]);
   }
 });
 check('行为用例身份唯一且所有判据指向真实设计依据', () => {
