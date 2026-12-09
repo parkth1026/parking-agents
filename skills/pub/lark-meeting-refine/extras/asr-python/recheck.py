@@ -16,6 +16,12 @@ domain env  asr node of the domain file: python (Whisper env), modelsDir, model,
 output      markdown on stdout and to <out> (default recheck.md next to clips.json). Progress goes to stderr.
             Default prints only the differences against Feishu; --all prints every engine's full text.
 
+Cache (2026-12-09): engine results are kept in <work>/recheck-whisper.json and recheck-paraformer.json keyed by
+clip id, with each clip's span and hint. A clip is re-transcribed only when it is new, its span or hint changed, or a
+requested variant is missing; everything else is reused. --all only changes the printing. --fresh ignores the cache.
+Before this, every run re-transcribed all clips and overwrote the cache (a 139-clip rerun took 7 minutes and dropped
+the hinted variants).
+
 Variants: none = no prompt; hint (Whisper only) = --names + "会上提到了<术语>。". A "术语：X" prompt makes
 Whisper echo the prompt and a names list makes it hallucinate video outros, so neither is used.
 """
@@ -129,6 +135,7 @@ def whisper_worker(a):
             echo = var == "hint" and len(asr_text.norm(text)) <= len(asr_text.norm("".join(terms))) + 2
             if HALLU.search(text) or echo:
                 print("drop %s/%s: %s" % (c["id"], var, "prompt echo" if echo else "hallucination"), file=sys.stderr)
+                texts[var] = None  # 记成已处理：增量缓存不必为被丢弃的变体再转一遍
                 continue
             texts[var] = text
         out[c["id"]] = texts
@@ -136,6 +143,37 @@ def whisper_worker(a):
     with open(a.out_json, "w", encoding="utf-8") as fh:
         json.dump({"model": a.model_name, "device": a.device, "compute": a.compute, "secs": round(time.time() - t1, 1), "clips": out}, fh, ensure_ascii=False, indent=1)
     print("whisper done: %d clips in %.1fs -> %s" % (len(out), time.time() - t1, a.out_json), file=sys.stderr, flush=True)
+
+
+# ---------- cache planning (pure; covered by selftest.py) ----------
+def _reusable(clip, entry, meta, variants):
+    """A cached clip counts as done when its span and hint are unchanged and every requested variant is present.
+    A dropped variant (prompt echo / hallucination) is stored as null and counts as present."""
+    if not isinstance(entry, dict) or not isinstance(meta, dict):
+        return False
+    try:
+        if abs(float(meta.get("start")) - float(clip["start"])) > 0.01 or abs(float(meta.get("end")) - float(clip["end"])) > 0.01:
+            return False
+    except (TypeError, ValueError, KeyError):
+        return False
+    if (meta.get("hint") or "") != (clip.get("hint") or ""):
+        return False
+    wanted = [v for v in variants if v == "none" or (v == "hint" and clip.get("hint"))]
+    return all(v in entry for v in wanted)
+
+
+def plan_work(clips, cache, variants):
+    """Return (todo, done) for the Whisper pass: clips that must be (re)transcribed vs reusable cache entries."""
+    cache = cache if isinstance(cache, dict) else {}
+    have, meta = cache.get("clips") or {}, cache.get("meta") or {}
+    todo = [c for c in clips if not _reusable(c, have.get(str(c["id"])), meta.get(str(c["id"])), variants)]
+    done = [c for c in clips if c not in todo]
+    return todo, done
+
+
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 # ---------- orchestrator ----------
@@ -171,6 +209,7 @@ def main():
     ap.add_argument("--names", default="会议录音。", help="leading sentence of the hint prompt")
     ap.add_argument("--beam", type=int, default=5)
     ap.add_argument("--all", action="store_true", help="print every engine's full text instead of differences only")
+    ap.add_argument("--fresh", action="store_true", help="ignore the engine cache and re-transcribe every clip")
     # internal: the orchestrator re-launches itself in the Whisper env
     ap.add_argument("--worker", help=argparse.SUPPRESS)
     ap.add_argument("--model-dir", help=argparse.SUPPRESS)
@@ -201,47 +240,89 @@ def main():
             asr = (json.load(fh) or {}).get("asr") or {}
     want = [x.strip() for x in args.engines.split(",") if x.strip()]
     results, timing, engines = {}, {}, []
+    variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+    wpath, ppath = os.path.join(work, "recheck-whisper.json"), os.path.join(work, "recheck-paraformer.json")
+
+    def wav_of(cid):
+        return os.path.join(work, "clips", "%s.wav" % cid)
+
+    cache_stats = {}
 
     if "whisper" in want:
         model = args.model or asr.get("model") or "large-v3"
         models_dir, py = asr.get("modelsDir"), asr.get("python") or sys.executable
         if not models_dir:
             sys.exit("asr.modelsDir missing in domain env (pass --env)")
-        out_json = os.path.join(work, "recheck-whisper.json")
-        sub_env = os.environ.copy()
-        if asr.get("cudaDllDirs"):
-            sub_env["ASR_DLL_PATH"] = os.pathsep.join(asr["cudaDllDirs"])
-        device, compute = asr.get("device") or "cpu", asr.get("compute") or "int8"
-        t = time.time()
-        rc = run([py, "-I", "-X", "utf8", os.path.abspath(__file__), args.audio, args.clips, "--worker", "whisper",
-                  "--work", work, "--model-dir", os.path.join(models_dir, model), "--model-name", model,
-                  "--device", device, "--compute", compute, "--variants", args.variants, "--names", args.names,
-                  "--beam", str(args.beam), "--out-json", out_json], sub_env)
-        if rc == 0 and os.path.isfile(out_json):
-            with open(out_json, "r", encoding="utf-8") as fh:
-                results["whisper"] = json.load(fh)["clips"]
-            timing["whisper"] = round(time.time() - t, 1)
-            engines.append("%s（%s/%s）" % (model, device, compute))
+        wcache = None if args.fresh or not os.path.isfile(wpath) else load_json(wpath)
+        todo, _done = plan_work(clips, wcache, variants)
+        # Paraformer reads the clip WAVs the Whisper pass cuts: a cached clip whose WAV is gone must be cut again
+        todo_ids = {str(c["id"]) for c in todo}
+        if "paraformer" in want:
+            for c in clips:
+                if str(c["id"]) not in todo_ids and not os.path.isfile(wav_of(c["id"])):
+                    todo.append(c)
+        todo.sort(key=lambda c: float(c["start"]))
+        cache_stats["whisper"] = (len(clips) - len(todo_ids), len(todo))
+        if not todo:
+            print("whisper: cache hit for all %d clips; nothing to transcribe (--fresh forces a rerun)" % len(clips), file=sys.stderr)
+            results["whisper"] = wcache["clips"]
+            engines.append("%s（缓存）" % model)
         else:
-            print("WARN: whisper pass failed (rc=%d)" % rc, file=sys.stderr)
+            todo_path, new_path = os.path.join(work, "clips.todo.json"), os.path.join(work, "recheck-whisper.new.json")
+            with open(todo_path, "w", encoding="utf-8") as fh:
+                json.dump(todo, fh, ensure_ascii=False)
+            sub_env = os.environ.copy()
+            if asr.get("cudaDllDirs"):
+                sub_env["ASR_DLL_PATH"] = os.pathsep.join(asr["cudaDllDirs"])
+            device, compute = asr.get("device") or "cpu", asr.get("compute") or "int8"
+            t = time.time()
+            rc = run([py, "-I", "-X", "utf8", os.path.abspath(__file__), args.audio, todo_path, "--worker", "whisper",
+                      "--work", work, "--model-dir", os.path.join(models_dir, model), "--model-name", model,
+                      "--device", device, "--compute", compute, "--variants", args.variants, "--names", args.names,
+                      "--beam", str(args.beam), "--out-json", new_path], sub_env)
+            if rc == 0 and os.path.isfile(new_path):
+                fresh = load_json(new_path)
+                merged = dict((wcache or {}).get("clips") or {})
+                meta = dict((wcache or {}).get("meta") or {})
+                merged.update(fresh["clips"])
+                for c in todo:
+                    meta[str(c["id"])] = {"start": float(c["start"]), "end": float(c["end"]), "hint": c.get("hint") or ""}
+                with open(wpath, "w", encoding="utf-8") as fh:
+                    json.dump({"model": fresh.get("model", model), "device": fresh.get("device", device), "compute": fresh.get("compute", compute),
+                               "secs": fresh.get("secs"), "clips": merged, "meta": meta}, fh, ensure_ascii=False, indent=1)
+                os.remove(new_path)
+                results["whisper"] = merged
+                timing["whisper"] = round(time.time() - t, 1)
+                engines.append("%s（%s/%s）" % (model, device, compute))
+            else:
+                print("WARN: whisper pass failed (rc=%d)" % rc, file=sys.stderr)
 
     if "paraformer" in want:
         f = asr.get("funasr") or {}
         if not (f.get("python") and f.get("modelsDir") and os.path.isfile(f["python"])):
             print("WARN: funasr not configured in domain env; paraformer skipped", file=sys.stderr)
-        elif "whisper" not in results:
-            print("WARN: no clip WAVs (whisper pass failed); paraformer skipped", file=sys.stderr)
         else:
-            out_json = os.path.join(work, "recheck-paraformer.json")
-            t = time.time()
-            rc = run([f["python"], "-X", "utf8", os.path.join(HERE, "recheck_paraformer.py"), os.path.join(work, "clips"), out_json, "--ms-cache", f["modelsDir"]])
-            if rc == 0 and os.path.isfile(out_json):
-                with open(out_json, "r", encoding="utf-8") as fh:
-                    results["paraformer"] = json.load(fh)
-                timing["paraformer"] = round(time.time() - t, 1)
-                engines.append("paraformer")
+            pc = {} if args.fresh or not os.path.isfile(ppath) else load_json(ppath)
+            todo_ids = [str(c["id"]) for c in clips if str(c["id"]) not in pc]
+            cache_stats["paraformer"] = (len(clips) - len(todo_ids), len(todo_ids))
+            if not todo_ids:
+                print("paraformer: cache hit for all %d clips; nothing to transcribe (--fresh forces a rerun)" % len(clips), file=sys.stderr)
+                results["paraformer"] = pc
+                engines.append("paraformer（缓存）")
+            elif any(not os.path.isfile(wav_of(i)) for i in todo_ids):
+                print("WARN: clip WAVs missing (whisper pass failed); paraformer skipped", file=sys.stderr)
             else:
-                print("WARN: paraformer pass failed (rc=%d)" % rc, file=sys.stderr)
+                only_path = os.path.join(work, "paraformer.todo.txt")
+                with open(only_path, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(todo_ids) + "\n")
+                t = time.time()
+                rc = run([f["python"], "-X", "utf8", os.path.join(HERE, "recheck_paraformer.py"), os.path.join(work, "clips"), ppath, "--ms-cache", f["modelsDir"], "--only", only_path])
+                if rc == 0 and os.path.isfile(ppath):
+                    results["paraformer"] = load_json(ppath)
+                    timing["paraformer"] = round(time.time() - t, 1)
+                    engines.append("paraformer")
+                else:
+                    print("WARN: paraformer pass failed (rc=%d)" % rc, file=sys.stderr)
 
     if not results:
         sys.exit("no engine produced output")
@@ -256,7 +337,8 @@ def main():
     lines = ["# recheck（%d 条片段，合计 %.0f 秒）" % (len(clips), total),
              "- 引擎：%s；耗时 %s" % ("、".join(engines), "，".join("%s %.1f 秒" % kv for kv in timing.items())),
              "- 读法：各路与飞书一致只列一行。「一致」= 各路替代文本相同，可作 B 级证据；分歧或单路只当线索，定不了记 C 级。",
-             "- 片段时间是录音时间；hint 变体 = 提示词「%s会上提到了<术语>。」。" % args.names, ""]
+             "- 片段时间是录音时间；hint 变体 = 提示词「%s会上提到了<术语>。」。" % args.names,
+             "- 缓存：%s（复用 / 本次重转的片段数；--fresh 全部重转）" % ("；".join("%s %d / %d" % (k, v[0], v[1]) for k, v in cache_stats.items()) or "未使用"), ""]
     same_n = 0
     for c in clips:
         cid = c["id"]

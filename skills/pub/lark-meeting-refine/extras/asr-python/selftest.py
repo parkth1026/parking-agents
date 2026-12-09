@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Self-test for the stdlib comparison helpers (asr_text.py, multi_compare.py). No models, no audio, no
-network. Run after editing anything in extras/asr-python:
+"""Self-test for the stdlib comparison helpers (asr_text.py, multi_compare.py) and the recheck cache planning.
+No models, no audio, no network. Run after editing anything in extras/asr-python:
 
   python -I -X utf8 selftest.py
 """
@@ -119,6 +119,36 @@ segs = mc.segments(p, "".join(E))
 check("mis-read first word stays in its utterance", segs[1], "标哥我觉得需要1个数据")
 check("speech Feishu lacks stays in the previous tail", segs[2], "对吧ok那好像这个是偏程序的话scaning")
 check("short utterance placed by text, not by time", (segs[3], segs[4]), ("这就是有的", "肯定啊你要仿真"))
+
+# ---------- recheck incremental cache (2026-12-09: a rerun re-transcribed all clips and dropped the hinted variants) ----------
+import copy  # noqa: E402
+import recheck  # noqa: E402
+
+clips = [
+    {"id": "C01", "start": 1.0, "end": 5.0, "hint": "标哥"},
+    {"id": "C02", "start": 6.0, "end": 9.0, "hint": ""},
+    {"id": "C03", "start": 6.0, "end": 9.5, "hint": ""},
+]
+cache = {
+    "clips": {"C01": {"none": "这个是标哥", "hint": None}, "C02": {"none": "那我们可以"}},
+    "meta": {"C01": {"start": 1.0, "end": 5.0, "hint": "标哥"}, "C02": {"start": 6.0, "end": 9.0, "hint": ""}},
+}
+ids = lambda cs: [c["id"] for c in cs]  # noqa: E731
+todo, done = recheck.plan_work(clips, cache, ["none", "hint"])
+check("cache reuse: only the new clip is work", ids(todo), ["C03"])
+check("cache reuse: dropped hint variant counts as done", ids(done), ["C01", "C02"])
+moved = copy.deepcopy(cache)
+moved["meta"]["C02"]["end"] = 8.0
+check("cache reuse: changed span is work", ids(recheck.plan_work(clips, moved, ["none", "hint"])[0]), ["C02", "C03"])
+rehint = copy.deepcopy(cache)
+rehint["meta"]["C01"]["hint"] = "彪哥"
+check("cache reuse: changed hint is work", ids(recheck.plan_work(clips, rehint, ["none", "hint"])[0]), ["C01", "C03"])
+nohint = copy.deepcopy(cache)
+del nohint["clips"]["C01"]["hint"]
+check("cache reuse: missing variant is work", ids(recheck.plan_work(clips, nohint, ["none", "hint"])[0]), ["C01", "C03"])
+check("cache reuse: legacy cache without meta is all work", ids(recheck.plan_work(clips, {"clips": cache["clips"]}, ["none", "hint"])[0]), ["C01", "C02", "C03"])
+check("cache reuse: no cache is all work", ids(recheck.plan_work(clips, None, ["none"])[0]), ["C01", "C02", "C03"])
+check("cache reuse: clip without hint needs no hint variant", ids(recheck.plan_work(clips, cache, ["none"])[0]), ["C03"])
 
 if FAILED:
     print("SELFTEST FAILED (%d)" % len(FAILED))

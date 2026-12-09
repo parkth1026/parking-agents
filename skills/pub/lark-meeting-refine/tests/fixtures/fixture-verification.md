@@ -107,3 +107,55 @@ behavior.md 转换规则变更时（契约「必须停下来问」项），D-01 
 - L1 期望来源：2026-12-09 脚本对合成包的输出，逐项人工核对后冻结。核对项：4 组词表命中及各处计数与附录二冻结的 `candidates.md` 一致；外文 token 4 个 = `candidates.md` 的 8 个减去词表已覆盖的 3 个再减去纯数字 1 个；段间空档 178 秒（191.18 − 13.2）、按最慢语速约 12 秒（39 字 ÷ 3.2）手算一致；自动片段 181.18–195.18（空档前 10 秒到下一句开始后 4 秒，封顶 14 秒）；追加的手工片段编号接为 C02。路径归一为 `<TMP>`。
 - 防自指验证：篡改期望（命中 4 组改 3 组）后门 exit 1；把 `docToken` 改回取 `[1]` 后门 exit 1（token 3 例 FAIL）；恢复后 exit 0。
 - **不覆盖**：`prepare --minutes`（实网）。真实只读验证（2026-12-09，一场 23 分钟会议）：传智能纪要 docx 链接，脚本从标题解析出会议与日期，`minutes +search` 按所有者加 ±1 天搜到 1 条，`note +detail` 核对 docx token 一致；15 秒完成留底、说话人（3 人）、brief（38 行）、clips（12 条 154 秒）。
+
+## 附录四：证据门、期望态与新子命令（2026-12-10 新增）
+
+门脚本仍是 `scripts/verify-asr-fixture.mjs`（新增第 4–6 节）与 `extras/asr-python/selftest.py`（新增缓存规划 8 例）。被测新增：`scripts/asr-core.mjs`（纯函数，期望手写在门脚本里）；`plan` / `apply` 干跑在证据门与跨句预检下的退出码；`ctx` / `nodes` / `fill-ts` / `report` 的冻结输出；`sweep` 在合成包上的分组。
+
+| 产物 | 路径（相对 skill 根） | sha256 |
+| --- | --- | --- |
+| 域文件夹具（改动） | `tests/fixtures/asr/env.json` | `f13cc736…ce9b` |
+| 替换清单（改动） | `tests/fixtures/asr/replacements.json` | `a690daf5…cbaf` |
+| 新期望 ×4 | `tests/fixtures/asr/expected/` | ctx `2665c23d…8bd7`、nodes `e691ecf3…4f9b`、fill-ts `207eca71…9665`、report `86046538…5092` |
+| `report` 的输入 ×2 | `tests/fixtures/asr/report/` | verify.json `4a5c2e60…73bc`、apply-log.json `b1112e01…34bb` |
+| 同音扫描合成包 | `tests/fixtures/asr/sweep/` | 逐字稿 `8a55046a…5d63`、纪要 `6983c9a7…f2e4`、AI 产物 `60739571…c088`、替换清单 `4b0bebbd…0357`、env.json `e959b19f…a643` |
+| 随之改写的既有期望 | `tests/fixtures/asr/expected/` | candidates `39484ba0…6f0f`、plan `656442dc…ff46`、prepare-brief `6c5bcd50…3f69` |
+
+期望怎么来的：
+
+1. `env.json`：5 个词条里 4 个补了 `evidence`（字符串，或带 `source` 的对象），「小鱼圈」保持没有。手写。
+2. `replacements.json`：T03–T06 四条 B 级补 `evidence: {"type":"ctx","why":…}`。手写。`expected/plan.json` 的 `specItems` 同步手工加入这 4 个对象。
+3. `candidates.md`、`prepare-brief.md`：表头与命中行的标记手工改写（【已证实】/【视语境】；词表计数拆成「已证实 N / 视语境 M」）。核对项：5 个词条 4 个已证实、1 个视语境，各处命中数与附录二的冻结值一致。
+4. `ctx.md`、`nodes.md`、`fill-ts.json`、`report.md`：脚本首版对合成包的输出，逐项人工核对后冻结，路径归一为 `<TMP>`。核对项：`ctx` 的 ADS 2 处在两端各有窗口、Isec 在 6 处产物各有命中；`nodes` 的块号、标签、文本与 XML 对应；`fill-ts` 给缺 `ts` 的条目补 P0 的 `00:00:00`；`report` 各节的状态计数与 `verify.json` 一致。
+5. 同音扫描合成包（`sweep/`）：手写 3 段逐字稿、1 份纪要、1 条替换清单、5 条词条的域文件。门不断言整份输出，只断言分组。
+
+防自指验证（2026-12-10，各在一次性拷贝上做；恢复后三道门 exit 0）：
+
+| 故意改坏什么 | 应由谁抓到 | 结果 |
+| --- | --- | --- |
+| A 冻结期望 `expected/ctx.md` 末尾加 1 字节 | 冻结输出比对 | exit 1，`FAIL [ctx.md]` |
+| B 去掉 `glossaryConfirmed` 对「视语境 / 未证实」的判断 | 纯函数 | exit 1，`FAIL [core: 词表判定]` |
+| C 让 audio 证据只凭 Whisper 一路就通过 | 纯函数 | exit 1，`FAIL [core: audio 只有一路 → 不通过]` |
+| D 让 `crossSentence` 永不命中 | 纯函数、`plan`、`apply` 干跑 | exit 1，3 条 FAIL |
+| E 把「后」放进同音扫描的虚词表 | `sweep` 分组 | exit 1，`FAIL [sweep 高置信 后续链]` |
+| F 去掉 recheck 缓存规划里的提示词比较 | `selftest.py` | exit 1，`cache reuse: changed hint is work` |
+
+- 同音扫描用例要域环境 `asr.python` 里有 pypinyin 与 jieba，没有时打印 `SKIP`，不算失败。
+- **不覆盖**：`fetch` / `apply --yes` / `speakers --bind --yes` 的写入路径（需飞书写权限）。
+
+真实会议只读重放（2026-12-10，用 2026-12-09 留底包的副本：一场 111 分钟会议，清单 77 条；原留底包不动，飞书只读）：
+
+| 步 | 结果 |
+| --- | --- |
+| `plan`，原始清单（33 条 B 级都没有 `evidence`） | 退出码 2，逐条列出 |
+| `plan`，按备注声明证据（audio 17 / ctx 16） | 退出码 1，`DOWNGRADED` 12 条。audio 只有 5 条通过两路核对：B01、B07、B20、B21、B24 |
+| `plan`，B 级全部 ctx | 退出码 0，77 条 OK |
+| `verify`，不带 `--done` | 退出码 1：抓到 A10b、B28m 两处「首轮失败、次轮已补写」，并提示 `--done "A10b,B28m"` |
+| `verify --done "A10b,B28m"` | 退出码 0：5 处可写产物逐字一致；已改 157 处；说话人标签改名 2 条计入期望态 |
+| `report` | 269 行写回报告 |
+| `snapshot` | 7 秒；与修前留底逐处比对，只读的章节 / 关键词一致 |
+| `kb` | 索引 3830 个文件，3 个词 2.2 秒 |
+| `sweep` 精确 / 模糊 | 60 = 9 + 33 + 18；123 = 26 + 77 + 20（未处理的高置信 + 未处理的低置信 + 已处理）。词表与替换清单里已知的 18 个纯中文错形全部点到 |
+| `ctx` / `nodes` / `fill-ts` | 正常 |
+
+重放中改掉三处：读法比对不认「012 = 0、1、2」与「四幺七三零九 = 417309」；说话人标签改名没进期望态（飞书的 `speaker_id` 在绑定后整体换掉，改按段位置对照）；补写完成但没登记时没有提示。

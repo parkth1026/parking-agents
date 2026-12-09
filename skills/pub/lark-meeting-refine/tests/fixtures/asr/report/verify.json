@@ -1,0 +1,122 @@
+{
+ "mism": [],
+ "rows": [
+  {
+   "id": "T01",
+   "old": "李小铭",
+   "new": "李小明",
+   "grade": "A",
+   "status": "OK",
+   "ts": "00:00:00",
+   "why": "用户标记的参会人",
+   "keys": {
+    "miaoji-transcript": {
+     "n": 1,
+     "left": 0,
+     "status": "已改"
+    },
+    "summary": {
+     "n": 1,
+     "left": 0,
+     "status": "已改"
+    }
+   }
+  },
+  {
+   "id": "T02",
+   "old": "Isec",
+   "new": "Isaac",
+   "grade": "A",
+   "status": "OK",
+   "ts": "00:00:13",
+   "why": "官网拼写",
+   "keys": {
+    "transcript-doc": {
+     "n": 1,
+     "left": 0,
+     "status": "已改"
+    },
+    "chapter": {
+     "n": 1,
+     "left": 1,
+     "status": "只读残留"
+    }
+   }
+  },
+  {
+   "id": "T03",
+   "old": "ADS",
+   "new": "Alias",
+   "grade": "B→C",
+   "status": "DOWNGRADED",
+   "ts": "",
+   "why": "",
+   "keys": {
+    "miaoji-transcript": {
+     "n": 2,
+     "left": 2,
+     "status": "未采用"
+    }
+   }
+  },
+  {
+   "id": "T04",
+   "old": "USD Craft 有个库",
+   "new": "USDCraft 有个库",
+   "grade": "A",
+   "status": "OK",
+   "ts": "",
+   "why": "",
+   "keys": {
+    "transcript-doc": {
+     "n": 1,
+     "left": 1,
+     "status": "失败未补"
+    }
+   }
+  }
+ ],
+ "aiRows": [
+  {
+   "id": "S01",
+   "doc": "minutes-doc",
+   "old": "讨论资产导入方向",
+   "new": "讨论资产导入方向（未实测）",
+   "status": "已改"
+  },
+  {
+   "id": "S02",
+   "doc": "minutes-doc",
+   "old": "参考 USD Craft 库",
+   "new": "参考 USDCraft 库",
+   "status": "失败未补"
+  }
+ ],
+ "revisions": {
+  "transcript-doc": [
+   5,
+   9
+  ],
+  "minutes-doc": [
+   6,
+   8
+  ]
+ },
+ "speakerLeft": 0,
+ "summaryWritten": true,
+ "summaryMatch": true,
+ "pendingTodo": 0,
+ "readonlyKeys": [
+  "chapter",
+  "keyword"
+ ],
+ "labels": {
+  "miaoji-transcript": "妙记逐字稿",
+  "summary": "妙记总结",
+  "todo": "妙记待办",
+  "chapter": "妙记章节（只读）",
+  "keyword": "妙记关键词（只读）",
+  "transcript-doc": "文字记录 docx",
+  "minutes-doc": "智能纪要 docx"
+ }
+}

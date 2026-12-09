@@ -47,19 +47,31 @@
   "id": "T03",
   "old": "人家 ADS 都是要用的呀",
   "new": "人家 Alias 都是要用的呀",
-  "grade": "B"
+  "grade": "B",
+  "evidence": {
+   "type": "ctx",
+   "why": "全句在讲建模软件，上下文语义唯一"
+  }
  },
  {
   "id": "T04",
   "old": "ADS",
   "new": "Alias",
-  "grade": "B"
+  "grade": "B",
+  "evidence": {
+   "type": "ctx",
+   "why": "同 T03：全段在讲建模软件"
+  }
  },
  {
   "id": "T05",
   "old": "DSA",
   "new": "DSH",
-  "grade": "B"
+  "grade": "B",
+  "evidence": {
+   "type": "ctx",
+   "why": "全句在讲 shell，上下文语义唯一"
+  }
  },
  {
   "id": "T06",
@@ -68,7 +80,11 @@
   "targets": [
    "transcript-doc"
   ],
-  "grade": "B"
+  "grade": "B",
+  "evidence": {
+   "type": "ctx",
+   "why": "上一句在聊产品版本号"
+  }
  },
  {
   "id": "R01",

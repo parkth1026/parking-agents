@@ -51,10 +51,11 @@ python -I -X utf8 $X/multi_compare.py --dir <工作目录> --out <compare.md> --
 python -I -X utf8 $X/selftest.py
 ```
 
-`recheck.py` 选项：`--engines whisper,paraformer`、`--variants none,hint`、`--names "会议录音。"`、`--beam 5`、`--all`（列各路全文）、`--work`、`--env`、`--model`。
+`recheck.py` 选项：`--engines whisper,paraformer`、`--variants none,hint`、`--names "会议录音。"`、`--beam 5`、`--all`（列各路全文）、`--work`、`--env`、`--model`、`--fresh`（忽略缓存，全部重转）。
 
 - 脚本在 `-I`（隔离模式）下运行，自己补回 user site 以加载依赖。读下载件的脚本一律 `-I`。
-- `recheck.py` 按片段起点 seek 解码，不解码全片。片段 WAV 和引擎结果缓存在 `recheck-work/`，重跑只算新片段。
+- **`recheck.py` 的结果有缓存**（`--work` 目录下的 `recheck-whisper.json` 与 `recheck-paraformer.json`）。缓存键是片段的起止时间与提示词；对得上的片段直接复用，只转新片段或改过的片段。2026-12-10 之前重跑会把全部片段重转一遍，还丢掉带提示词那一路的结果；2026-12-09 为打印全文重跑一次，139 条用了 7.0 分钟。现在同批重跑 0.18 秒（2 条），追加 1 条只转那 1 条（18.7 秒）。某条片段的某个变体没出文本时，缓存里记 `null`，算做过，不重转。报告头部标出「复用 / 本次重转」的片段数；引擎名后的「（缓存）」表示这一路没有加载模型。
+- `--all` 只改变打印（列各路全文），不触发重转。
 - `multi_compare.py` 从域文件读词表和名册：某路的读法命中术语或人名时，差异进「词表/名册命中」节。
 - GPU：ctranslate2 需要 CUDA 12 运行库和 cuDNN 9。缺 DLL 时用域文件 `asr.cudaDllDirs` 补目录，否则退到 CPU。
 - 联网下载模型前先确认出站可达。单连接被限速时脚本自动多连接。
@@ -63,9 +64,10 @@ python -I -X utf8 $X/selftest.py
 
 `recheck.py`：每条片段一组，列各路与飞书的差异。
 
-1. 各路给出相同的替代读法 = B 级证据。
+1. 各路给出相同的替代读法 = B 级证据。条目写 `"evidence": {"type":"audio","ts":"HH:MM:SS"}`，`plan` 会回到这份缓存里核对：覆盖该时间点的片段中，两路都给出了新读法才算过（`fix-asr.md` 第 3 节）。
 2. 只有一路 = 线索。像错字的，回 L2 查知识库。
 3. 各路分歧且知识库无据 = C 级，列给用户。
+4. 各路与飞书听成一样 = 回声，不是证据。
 
 `multi_compare.py`（默认）：七节，按优先级排。
 
@@ -126,8 +128,10 @@ GPU 上 large-v3 全片 141 秒，CPU Paraformer-VAD 55 秒。
 1. Whisper 提示词会回声。写「术语：X」时模型把提示词念出来；写「参会人：…」会触发「请不吝点赞订阅」幻觉。可用格式只有一种：`会议录音。会上提到了X、Y。`
 2. Whisper 偶发输出繁体。比较前统一转简体（Windows `LCMapStringW` 加残留表）。
 3. 逐句窗口定不了句界。句首或句尾被听错的词，放在上一句句尾和这一句句首得分相同，而它正是证据。`multi_compare.py` 改为全文一次字符对齐再映射句界。
-4. Windows 排序键不是拼音，不能用它判同音。本机没有 pypinyin，所以只做文本级比较。
+4. Windows 排序键不是拼音，不能用它判同音。同音扫描（`asr-fix.mjs sweep`，脚本 `homophone_sweep.py`）用 pypinyin，装在域环境 `asr.python` 里；比较器 `multi_compare.py` 仍只做文本级比较。
 5. Python 的 `\s` 会删掉 `\x1c`–`\x1f`。分隔符用 `^`，放进正则时要转义。
 6. 人名提示词会让短片段结尾幻觉（视频结束语）。只跑 `none,hint` 两种变体，`recheck.py` 默认即此。
 7. Windows 终端显示 UTF-8 为乱码是代码页问题，不代表文件损坏。判断编码用程序读字节。
 8. 30 秒窗口编码是固定开销：短片段再短也接近同一耗时，复核条数按需控制。
+9. 同音扫描的三条教训（2026-12-10 定降噪规则时各踩一次）：(a) AI 总结会把逐字稿的错字带进去，所以「AI 产物里也出现这个形」不能用来降档，`巨神`×9 曾因此被压下去；(b) 更长的词组在纪要里出现 ≥ 2 次也不能当「碎片」的依据（`巨神公司`、`四组巡检` 都在纪要里），碎片只认 AI 产物的分词词条与 jieba 的跨词切分；(c) 虚词表里不能放 `后`、`上`、`下` 这类会构成实词的字，否则 `后续链`、`上下位级` 被降档。
+10. jieba 会往 stderr 打加载日志（Building prefix dict…），不是报错。
