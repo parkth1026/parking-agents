@@ -4,6 +4,34 @@
 
 在两台电脑各解压相同包。Skill 若放入各自 `%USERPROFILE%\.agents\skills\windows-ssh-link`，可让各自 Codex 使用 `$windows-ssh-link`。B 不装 Codex 也能直接跑 CLI。以下命令均假定当前目录为包内 `windows-ssh-link\bin`；也可将 EXE 换成绝对路径。示例 B 的 `10.66.8.220` 仅作示例，必须用 B 实际网卡地址。每次只选一台 B。
 
+## 方式一：单机双击极简引导（手动使用最推荐，无需预先拷 EXE 到 B）
+
+只需在发起端 A 直接双击（或无参数运行）`.\ssh-link.exe`：
+
+1. **第 1 步**：输入 B 的 IP（支持 `IP` 或 `IP:端口`）、登录账号、连接别名（回车用默认值）。工具先自动探测 `B:22`，若 B 已允许密码登录则自动跳过第 2 步。
+2. **第 2 步**：工具自动把目标端启动命令写入本机剪贴板（双保险：普通权限默认给**零回连自包含脚本**，穿透本机防火墙与单向 VPN/NAT；管理员权限或按 `S` 切换为**本机一次性 HTTP 下载服务 + ~140 字短命令**，临时单 IP 防火墙规则在结束后自动清理）。去 B 的管理员 PowerShell/CMD 粘贴回车，A 端后台每 1.5 秒自动侦测，B 就绪后自动进入第 3 步（也可按回车立即检测）。
+3. **第 3 步**：按提示输入一次 B 的 Windows 密码，自动完成公钥部署、ACL 收紧、本机别名保存、免密复测，并自动将 B 临时开启的密码登录关回。输入 `m` 可随时进入进阶工具箱。
+
+## 方式二：命令行两步打通（代理与命令行使用）
+
+B 的管理员终端（RDM 远程桌面里即可）只做一件事：
+
+```powershell
+.\ssh-link.exe accept serve            # 先看计划
+.\ssh-link.exe accept serve --apply    # 安装/启动 sshd、自启、放行端口，打印主机指纹
+```
+
+A 的日常用户终端（必须由用户本人运行，需要输入一次密码）：
+
+```powershell
+.\ssh-link.exe connect link --host 10.66.8.220 --user B的账号 --alias win-node-1 --apply
+ssh win-node-1 whoami
+```
+
+`connect link` 会：没有密钥时生成无口令 Ed25519（已有则复用，可 `--key-path` 指定）；`ssh-keyscan` 取主机公钥，默认首次信任并显示指纹（可与 B 上 `accept serve` 打印的指纹对照；传 `--fingerprint SHA256:...` 则严格比对，不符直接停止且不会提示密码）；用一次密码登录在 B 上把公钥追加到有效 sshd 配置指定的文件（管理员为 `administrators_authorized_keys`）并修正 ACL，原文件先备份为 `.ssh-link-bak-时间`；最后写 A 的 known_hosts 和 `~/.ssh/config` 别名，用纯公钥模式重测。密码登录失败时 A 的本地文件不变。端口非 22 时两端都加 `--port`。
+
+以下是高级流程（不使用密码登录、严格带外交接指纹）。
+
 ## A：准备客户端
 
 手动使用可直接打开 EXE，按中文向导选择角色；以下参数命令供代理自动执行和排障。使用 RDM 时，在 B 的远程桌面里执行 `accept`，回 A 的本地终端执行 `connect`。

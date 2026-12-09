@@ -181,7 +181,7 @@ public sealed class WindowsHost(ICommandRunner runner) : IWindowsHost
               }
             } catch { [Console]::Error.WriteLine($_.Exception.Message);exit 1 }
             """;
-        if (operation != "list" && !Regex.IsMatch(name, @"^WindowsSshLink-\d+-\d+-\d+-\d+-\d+$")) throw new ArgumentException("规则名不受本工具管理。");
+        if (operation != "list" && !Regex.IsMatch(name, RuleNames.FirewallPattern)) throw new ArgumentException("规则名不受本工具管理。");
         var result = await runner.Run(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
             ["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))], 45,
             new Dictionary<string, string> { ["SSH_LINK_FIREWALL_INPUT"] = Json.Encode(new { Operation = operation, Name = name, Ip = ip, Port = port }) });

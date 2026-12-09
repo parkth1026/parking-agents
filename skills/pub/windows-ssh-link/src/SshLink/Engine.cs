@@ -10,7 +10,7 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
     Snapshot? snapshot;
     string Key(Options o) => Path.GetFullPath(o.Get("key-path", paths.DefaultKey));
     static int Port(Options o) => int.TryParse(o.Get("port", "22"), out int p) && p is >= 1 and <= 65535 ? p : throw new ArgumentException("端口范围 1–65535。");
-    public static bool Mutating(string action) => action is "setup" or "trust" or "keygen" or "agent" or "restore";
+    public static bool Mutating(string action) => action is "serve" or "link" or "setup" or "trust" or "keygen" or "agent" or "restore";
     void Begin(string purpose) { snapshot = new Snapshot(paths, purpose); Report.Backup = snapshot.DirectoryPath; }
     static void PrivatePath(string path)
     {
@@ -31,6 +31,8 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
             Report.Executed = true;
             switch (o.Action)
             {
+                case "serve": await Serve(o); break;
+                case "link": await Link(o); break;
                 case "check": if (o.Role == "connect") await ClientCheck(o); else await ServerCheck(o); break;
                 case "keygen": await Generate(o); break;
                 case "agent": await Agent(); break;
@@ -44,13 +46,15 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
     }
     static void ValidateRole(Options o)
     {
-        if (o.Role == "accept" && o.Action is "trust" or "test" or "keygen" or "agent") throw new ArgumentException("该操作仅用于 connect 发起端。");
-        if (o.Role == "connect" && o.Action == "export") throw new ArgumentException("export 仅在 accept 被连接端运行。");
+        if (o.Role == "accept" && o.Action is "link" or "trust" or "test" or "keygen" or "agent") throw new ArgumentException("该操作仅用于 connect 发起端。");
+        if (o.Role == "connect" && o.Action is "export" or "serve") throw new ArgumentException($"{o.Action} 仅在 accept 被连接端运行。");
         if (o.Role == "accept" && o.Has("target-file")) throw new ArgumentException("目标 JSON 仅供 connect 端使用。");
         var common = new[] { "json", "report-file" }.ToHashSet();
         if (Mutating(o.Action)) common.Add("apply");
         string[] allowed = (o.Role, o.Action) switch
         {
+            ("accept", "serve") => ["port", "peer-ip"],
+            ("connect", "link") => ["host", "user", "alias", "port", "key-path", "fingerprint"],
             ("accept", "check") => ["peer-ip", "user", "port", "public-key-file"],
             ("accept", "setup") => ["peer-ip", "user", "port", "public-key-file"],
             ("accept", "export") => ["peer-ip", "user", "port", "local-ip", "alias", "out-file"],
@@ -74,6 +78,15 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
         }
         switch (o.Action)
         {
+            case "serve":
+                return $"本机安装/启用系统 OpenSSH Server：端口 {Port(o)}、自动启动、注释掉不属于本机网卡的 ListenAddress；防火墙允许 {(o.Has("peer-ip") ? o.Get("peer-ip") : "任意来源")}；保留密码登录，供发起端用账号密码首次连接。";
+            case "link":
+                var lt = LinkTarget(o); string lk = Key(o);
+                if (File.Exists(lk)) { PrivatePath(lk); if (!File.Exists(lk + ".pub")) throw new FileNotFoundException("私钥旁缺少 .pub 公钥。"); }
+                else if (File.Exists(lk + ".pub")) throw new IOException("发现同名公钥但没有私钥，请先找回密钥或换 --key-path。");
+                _ = Config.Client(File.Exists(paths.Config) ? File.ReadAllText(paths.Config) : "", lt, lk);
+                return $"{(File.Exists(lk) ? "使用密钥 " + lk : "创建无口令专用密钥 " + lk)}；读取 {lt.HostId} 主机指纹（{(o.Has("fingerprint") ? "须匹配 " + o.Get("fingerprint") : "首次信任并显示指纹")}）；" +
+                    $"用 {lt.User} 的密码登录一次，写入远端授权公钥与 ACL；本机写 known_hosts 与别名 {lt.Alias}，再用公钥免密复测。";
             case "setup" when o.Role == "connect":
                 if (t == null) throw new ArgumentException("需要 --target-file。"); PrivatePath(Key(o));
                 _ = Config.Client(File.Exists(paths.Config) ? File.ReadAllText(paths.Config) : "", t, Key(o));
@@ -116,11 +129,17 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
     }
     async Task Generate(Options o)
     {
-        string key = Key(o); Files.NoLinks(key); Directory.CreateDirectory(Path.GetDirectoryName(key)!);
+        string key = Key(o); Files.NoLinks(key);
+        if (File.Exists(key) || File.Exists(key + ".pub")) throw new IOException("密钥已存在，不覆盖。");
+        await CreateKey(key);
+        Report.Add("专用密钥", "PASS", "已生成无口令 Ed25519 密钥并复核私钥 ACL；私钥不导出。"); await ClientCheck(o);
+    }
+    async Task CreateKey(string key)
+    {
+        Files.NoLinks(key); Directory.CreateDirectory(Path.GetDirectoryName(key)!);
         if (File.Exists(key) || File.Exists(key + ".pub")) throw new IOException("密钥已存在，不覆盖。");
         var result = await runner.Run(Tools.Find("ssh-keygen"), ["-q", "-t", "ed25519", "-f", key, "-N", "", "-C", "ssh-link-" + Environment.MachineName]);
         result.RequireSuccess("生成密钥"); Permissions.Set(key, Permissions.Me, [Permissions.Me, Permissions.Admin, Permissions.System]);
-        Report.Add("专用密钥", "PASS", "已生成无口令 Ed25519 密钥并复核私钥 ACL；私钥不导出。"); await ClientCheck(o);
     }
     async Task Agent()
     {
@@ -151,6 +170,15 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
     async Task Trust(Options o, Target t)
     {
         var keys = Confirmed(o, t); foreach (var k in keys) await PublicKey.Parse(k.Line).Validate(runner);
+        string text = await KnownHostsWith(t, keys);
+        Begin("核对单台主机信任"); snapshot!.Track(paths.KnownHosts);
+        try { Files.AtomicWrite(paths.KnownHosts, text); Permissions.Set(paths.KnownHosts, Permissions.Me, [Permissions.Me, Permissions.Admin, Permissions.System]); }
+        catch { await Rollback(false); throw; }
+        Report.Add("主机信任", "PASS", $"{t.HostId} / {o.Get("fingerprint")}；只写入已核对密钥。");
+    }
+    // Returns known_hosts text with the keys appended; refuses any existing entry for the host that is not among t.HostKeys.
+    async Task<string> KnownHostsWith(Target t, IEnumerable<HostKey> keys)
+    {
         Files.NoLinks(paths.KnownHosts);
         string old = File.Exists(paths.KnownHosts) ? File.ReadAllText(paths.KnownHosts) : "";
         if (File.Exists(paths.KnownHosts))
@@ -170,10 +198,14 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
             var pub = PublicKey.Parse(k.Line); string line = $"{t.HostId} {pub.Type} {pub.Blob}";
             if (!text.Split('\n').Any(l => l.TrimEnd('\r') == line)) text = text.TrimEnd('\r', '\n') + (text.Length == 0 ? "" : "\r\n") + line + "\r\n";
         }
-        Begin("核对单台主机信任"); snapshot!.Track(paths.KnownHosts);
-        try { Files.AtomicWrite(paths.KnownHosts, text); Permissions.Set(paths.KnownHosts, Permissions.Me, [Permissions.Me, Permissions.Admin, Permissions.System]); }
-        catch { await Rollback(false); throw; }
-        Report.Add("主机信任", "PASS", $"{t.HostId} / {o.Get("fingerprint")}；只写入已核对密钥。");
+        return text;
+    }
+    List<string> StrictArgs(Options o, Target t)
+    {
+        List<string> args = ["-F", paths.Config];
+        foreach (string option in new[] { "BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=5", "ConnectionAttempts=1", "PreferredAuthentications=publickey", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "IdentitiesOnly=yes", "UpdateHostKeys=no", "ForwardAgent=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "ControlMaster=no", "ControlPath=none", "ProxyCommand=none", "ProxyJump=none" }) { args.Add("-o"); args.Add(option); }
+        args.AddRange(["-i", Key(o), t.Alias]);
+        return args;
     }
     async Task Test(Options o, Target t)
     {
@@ -182,9 +214,7 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
         Report.Add("有效配置", "PASS", $"{t.User}@{t.Ip}:{t.Port}");
         var tcp = await Network.Tcp(t.Ip, t.Port); Report.Add("TCP", tcp.Ok ? "PASS" : "FAIL", tcp.Detail, tcp.Ok ? null : "先查目标网卡地址、实际服务监听、睡眠/VPN/防火墙/网络隔离。");
         if (!tcp.Ok) { Report.Add("SSH 认证", "SKIP", "TCP 未通过，不尝试认证。"); return; }
-        List<string> args = ["-F", paths.Config];
-        foreach (string option in new[] { "BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=5", "ConnectionAttempts=1", "PreferredAuthentications=publickey", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "IdentitiesOnly=yes", "UpdateHostKeys=no", "ForwardAgent=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "ControlMaster=no", "ControlPath=none", "ProxyCommand=none", "ProxyJump=none" }) { args.Add("-o"); args.Add(option); }
-        args.AddRange(["-i", Key(o), t.Alias]);
+        List<string> args = StrictArgs(o, t);
         var identity = await runner.Run(ssh, args.Concat(["whoami"]), 25);
         Report.Add("严格主机校验与公钥登录", identity.ExitCode == 0 ? "PASS" : "FAIL",
             identity.ExitCode == 0 ? "已通过严格主机校验，并使用公钥完成非交互登录。" : identity.Stderr,
@@ -211,8 +241,7 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
     }
     async Task<Dictionary<string, string>> Effective(ServiceInfo s, LocalAccount? account = null, string? peer = null)
     {
-        List<string> args = ["-T", "-f", s.Config];
-        if (account != null) args.AddRange(["-C", $"user={account.Name},host={Environment.MachineName},addr={peer}"]);
+        List<string> args = ["-T", "-f", s.Config, "-C", $"user={account?.Name ?? Environment.UserName},host={Environment.MachineName},addr={peer ?? "127.0.0.1"}"];
         var result = await runner.Run(s.Exe, args); result.RequireSuccess("sshd 有效配置"); return Config.Map(result.Stdout);
     }
     static string KeyFile(Dictionary<string, string> map, LocalAccount account)
@@ -220,7 +249,8 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
         string raw = map.GetValueOrDefault("authorizedkeysfile", "").Trim('"').Replace("__PROGRAMDATA__", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), StringComparison.OrdinalIgnoreCase).Replace('/', '\\');
         string adminPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ssh", "administrators_authorized_keys");
         if (raw.Equals(adminPath, StringComparison.OrdinalIgnoreCase)) return adminPath;
-        if (raw is @".ssh\authorized_keys" or @"%h\.ssh\authorized_keys" && account.Profile != null) return Path.Combine(account.Profile, ".ssh", "authorized_keys");
+        if (raw is @".ssh\authorized_keys" or @"%h\.ssh\authorized_keys" or @".ssh\authorized_keys .ssh\authorized_keys2" or @"%h\.ssh\authorized_keys %h\.ssh\authorized_keys2" && account.Profile != null)
+            return Path.Combine(account.Profile, ".ssh", "authorized_keys");
         throw new InvalidDataException($"非标准/多路径 AuthorizedKeysFile，停止自动写入：{raw}");
     }
     static string[] KeyAllowed(string path, LocalAccount account) => Path.GetFileName(path).Equals("administrators_authorized_keys", StringComparison.OrdinalIgnoreCase)
@@ -273,14 +303,14 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
             if (s == null) { snapshot.Manifest.Notes.Add("可能安装系统 OpenSSH 功能；恢复不会卸载。"); snapshot.Save(); await host.Install(); s = host.Service() ?? throw new IOException("安装后未发现 sshd。"); }
             if (!File.Exists(s.Config)) { await host.Start(false, false); s = host.Service()!; }
             snapshot.Track(s.Config);
-            string updated = Config.Server(File.ReadAllText(s.Config), port); string candidate = s.Config + ".ssh-link-check-" + Guid.NewGuid().ToString("N");
+            string updated = Config.Server(Config.DropStaleListen(File.ReadAllText(s.Config), Network.LocalIps()), port); string candidate = s.Config + ".ssh-link-check-" + Guid.NewGuid().ToString("N");
             try { Files.CreateNew(candidate, updated); (await runner.Run(s.Exe, ["-t", "-f", candidate])).RequireSuccess("候选 sshd 配置校验"); }
             finally { if (File.Exists(candidate)) File.Delete(candidate); }
             Files.AtomicWrite(s.Config, updated);
             var effective = await Effective(s, account, peer);
             if (effective.GetValueOrDefault("pubkeyauthentication") != "yes" || effective.GetValueOrDefault("forcecommand") != "none") throw new InvalidDataException("Match/Include 公钥认证或 ForceCommand 策略阻止自动配置；保留策略并停止。");
             await Deploy(s, account, peer, key);
-            string rule = "WindowsSshLink-" + peer.Replace('.', '-') + "-" + port;
+            string rule = RuleNames.For(peer, port);
             if (await host.EnsureRule(rule, peer, port)) { snapshot.Manifest.CreatedRules.Add(rule); snapshot.Save(); }
             await host.Start(true, true); s = host.Service()!;
             if (s.State != 4 || !host.Listens(s, port)) throw new IOException("重启后未发现实际 sshd PID 对外监听预期 IPv4 端口。");
@@ -289,20 +319,287 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
         }
         catch { await Rollback(wasRunning); throw; }
     }
+    async Task<List<HostKey>> ServiceHostKeys(ServiceInfo s)
+    {
+        // Keep all repeated hostkey lines; a dictionary would lose enabled algorithms. Always pass -C for OpenSSH 7.7/8.1 Match Group compatibility.
+        var raw = await runner.Run(s.Exe, ["-T", "-f", s.Config, "-C", $"user={Environment.UserName},host={Environment.MachineName},addr=127.0.0.1"]); raw.RequireSuccess("读取有效主机密钥路径");
+        List<HostKey> keys = [];
+        foreach (string line in raw.Stdout.Split('\n').Where(l => l.StartsWith("hostkey ", StringComparison.Ordinal)))
+        {
+            string file = line[8..].Trim().Trim('"').Replace("__PROGRAMDATA__", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), StringComparison.OrdinalIgnoreCase) + ".pub";
+            if (!File.Exists(file)) continue;
+            string text = File.ReadAllText(file).TrimStart();
+            if (text.StartsWith("ssh-dss ", StringComparison.Ordinal)) continue;
+            var pub = PublicKey.Parse(text); await pub.Validate(runner); keys.Add(new(pub.Line, pub.Fingerprint));
+        }
+        return keys.Count > 0 ? keys : throw new IOException("未读取到有效主机公钥。");
+    }
+    async Task ValidateAndWrite(ServiceInfo s, string text)
+    {
+        string candidate = s.Config + ".ssh-link-check-" + Guid.NewGuid().ToString("N");
+        try { Files.CreateNew(candidate, text); (await runner.Run(s.Exe, ["-t", "-f", candidate])).RequireSuccess("候选 sshd 配置校验"); }
+        finally { if (File.Exists(candidate)) File.Delete(candidate); }
+        Files.AtomicWrite(s.Config, text);
+    }
+    public static bool SupportsPassword(string methods) =>
+        methods.Split(',').Select(m => m.Trim()).Any(m => m.Equals("password", StringComparison.OrdinalIgnoreCase) || m.Equals("keyboard-interactive", StringComparison.OrdinalIgnoreCase));
+    public async Task<string?> ProbeAuthMethods(string ip, int port, string user, string? knownHosts = null)
+    {
+        string ssh;
+        try { ssh = Tools.Find("ssh"); } catch (FileNotFoundException) { return null; }
+        string portText = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        List<string> args = ["-v", "-F", "none", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=none", "-o", "ConnectTimeout=5", "-o", "UpdateHostKeys=no"];
+        if (knownHosts != null) args.AddRange(["-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "GlobalKnownHostsFile=" + knownHosts]);
+        else args.AddRange(["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL", "-o", "GlobalKnownHostsFile=NUL"]);
+        args.AddRange(["-p", portText, "-l", user, ip, "exit"]);
+        var probe = await runner.Run(ssh, args, 15);
+        const string prefix = "Authentications that can continue:";
+        string? line = probe.Stderr.Split('\n').FirstOrDefault(l => l.Contains(prefix, StringComparison.Ordinal));
+        return line == null ? null : line[(line.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length)..].Trim();
+    }
+    static bool EffectiveAllowsPassword(Dictionary<string, string> effective) =>
+        effective.GetValueOrDefault("passwordauthentication", "yes") == "yes"
+        && effective.GetValueOrDefault("authenticationmethods", "any").Equals("any", StringComparison.OrdinalIgnoreCase);
+    async Task Serve(Options o)
+    {
+        host.RequireAdmin(); int port = Port(o); string? peer = o.Has("peer-ip") ? o.Get("peer-ip") : null;
+        Begin("启动本机 SSH 服务"); var s = host.Service(); bool wasRunning = s?.State == 4;
+        snapshot!.Manifest.Notes.Add($"原服务状态={s?.State}，启动类型={s?.StartType}；文件恢复不卸载组件或恢复启动类型。"); snapshot.Save();
+        try
+        {
+            if (s == null) { snapshot.Manifest.Notes.Add("可能安装系统 OpenSSH 功能；恢复不会卸载。"); snapshot.Save(); await host.Install(); s = host.Service() ?? throw new IOException("安装后未发现 sshd。"); }
+            if (!File.Exists(s.Config)) { await host.Start(false, false); s = host.Service()!; }
+            snapshot.Track(s.Config);
+            string original = File.ReadAllText(s.Config), listen = Config.DropStaleListen(original, Network.LocalIps());
+            if (listen != original) Report.Add("ListenAddress", "WARN", "已注释不属于本机网卡的监听地址（常见于克隆镜像或换 IP），否则 sshd 无法启动。");
+            bool hadTemp = Config.HasTempPassword(listen);
+            string updated = Config.Server(Config.DropTempPassword(listen), port);
+            await ValidateAndWrite(s, updated);
+            var effective = await Effective(s);
+            if (effective.GetValueOrDefault("pubkeyauthentication") != "yes") throw new InvalidDataException("Match/Include 策略关闭了公钥认证；保留策略并停止。");
+            string password = "on";
+            if (hadTemp || !EffectiveAllowsPassword(effective) || Config.HasPasswordRestriction(updated))
+            {
+                await ValidateAndWrite(s, Config.EnableTempPassword(updated));
+                effective = await Effective(s);
+                if (EffectiveAllowsPassword(effective)) password = "temp";
+                else { await ValidateAndWrite(s, updated); password = "off"; }
+            }
+            string rule = RuleNames.For(peer, port);
+            if (await host.EnsureRule(rule, peer ?? "Any", port)) { snapshot.Manifest.CreatedRules.Add(rule); snapshot.Save(); }
+            await host.Start(true, true); s = host.Service()!;
+            if (s.State != 4 || !host.Listens(s, port)) throw new IOException("重启后未发现实际 sshd PID 对外监听预期 IPv4 端口。");
+            string? liveMethods = null;
+            if (s.Exe != "fixture-sshd")
+            {
+                string probeIp = (await Network.Tcp("127.0.0.1", port)).Ok ? "127.0.0.1" : (Network.LocalIps().FirstOrDefault() ?? "127.0.0.1");
+                liveMethods = await ProbeAuthMethods(probeIp, port, Environment.UserName);
+                if (liveMethods != null && !SupportsPassword(liveMethods) && password == "on")
+                {
+                    await ValidateAndWrite(s, Config.EnableTempPassword(updated));
+                    await host.Start(true, true); s = host.Service()!;
+                    liveMethods = await ProbeAuthMethods(probeIp, port, Environment.UserName);
+                    password = liveMethods != null && SupportsPassword(liveMethods) ? "temp" : "off";
+                }
+                else if (liveMethods != null && !SupportsPassword(liveMethods))
+                {
+                    password = "off";
+                }
+            }
+            Report.Add("SSH 服务", "PASS", $"sshd 自动启动，IPv4:{port} 正在监听；防火墙允许 {peer ?? "任意来源"}。");
+            string liveSuffix = liveMethods == null ? "" : $"（本机握手实测开放认证：{liveMethods}）";
+            if (password == "temp")
+                Report.Add("密码登录", "WARN", "本机 sshd 原本限制了密码登录（含顶层、Match 段或 AuthenticationMethods），已临时开启，供发起端输入一次密码；connect link 装好公钥后会自动关回。" + liveSuffix);
+            else if (password == "on")
+                Report.Add("密码登录", "PASS", "服务端允许密码与公钥认证。" + liveSuffix);
+            else if (password == "off")
+                Report.Add("密码登录", "FAIL", $"sshd 启动后仍拒绝密码登录{(liveMethods == null ? "" : $"（实测仅允许：{liveMethods}）")}，发起端无法用密码首次连接。",
+                    $"检查 {s.Config} 及其 Include 子配置文件中的 Match / AuthenticationMethods 策略，或改用 accept setup/export 公钥交接流程。");
+            string[] accountFilters = new[] { "allowusers", "denyusers", "allowgroups", "denygroups" }
+                .Where(k => effective.TryGetValue(k, out string? v) && !string.IsNullOrWhiteSpace(v) && v != "none")
+                .Select(k => $"{k}={effective[k]}").ToArray();
+            if (accountFilters.Length > 0)
+                Report.Add("账号访问限制", "WARN", "当前 sshd 配置了账号白名单/黑名单：" + string.Join("；", accountFilters), "确认待登录的 Windows 账号在允许范围内。");
+            foreach (var k in await ServiceHostKeys(s)) Report.Add("主机指纹", "INFO", PublicKey.Parse(k.Line).Type + " " + k.Fingerprint);
+            string ips = string.Join(" / ", Network.LocalIps());
+            string nextCmd = $"ssh-link connect link --host <{ips}> --user {Environment.UserName} --apply";
+            Report.Meta["NextCommand"] = nextCmd;
+            Report.Add("下一步", "INFO", $"在发起端运行 {nextCmd}，输入一次密码。");
+        }
+        catch { await Rollback(wasRunning); throw; }
+    }
+    Target LinkTarget(Options o)
+    {
+        string ip = o.Need("host");
+        var t = new Target { Ip = ip, User = o.Need("user"), Port = Port(o), Alias = o.Get("alias", "win-" + ip.Replace('.', '-')) };
+        Config.Validate(t); return t;
+    }
+    const string ResultMarker = "SSH-LINK-RESULT:";
+    const string ErrorMarker = "SSH-LINK-ERROR:";
+    // Runs on the target through the one password login; must stay compatible with Windows PowerShell 5.1 and
+    // small enough for cmd.exe's 8191-character limit when cmd is the default SSH shell.
+    public static string RemoteScript(PublicKey key) => """
+        $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8
+        try{
+        $k='@LINE@';$t='@TYPE@';$b='@BLOB@'
+        $id=[Security.Principal.WindowsIdentity]::GetCurrent();$adm=([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $f=Join-Path $env:USERPROFILE '.ssh\authorized_keys';$tp=$false
+        if($adm){$p=(Get-CimInstance Win32_Service -Filter "Name='sshd'").PathName;if($p.StartsWith('"')){$exe=$p.Split('"')[1]}else{$exe=$p.Split(' ')[0]}
+        $c=Join-Path $env:ProgramData 'ssh\sshd_config';if($p -match '(?:^|\s)-f\s+(?:"([^"]+)"|(\S+))'){$c=if($Matches[1]){$Matches[1]}else{$Matches[2]}}
+        $ct=[IO.File]::ReadAllText($c);$tp=$ct -match '(?m)^# ssh-link temp-(?:password|disabled):'
+        $a=(& $exe -T -f $c -C ('user='+$env:USERNAME+',host='+$env:COMPUTERNAME+',addr=127.0.0.1')|?{$_ -like 'authorizedkeysfile *'}) -replace '^authorizedkeysfile ',''
+        if($a -match 'administrators_authorized_keys' -or $ct -match '(?im)^[ \t]*AuthorizedKeysFile[ \t]+[^\r\n]*administrators_authorized_keys'){$f=Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'}elseif($a -notmatch '^\.ssh[\\/]authorized_keys(\s|$)'){throw "非标准 AuthorizedKeysFile=$a"}}
+        $d=Split-Path $f;if(!(Test-Path $d)){New-Item -ItemType Directory $d|Out-Null}
+        $o='';if(Test-Path $f){$o=[IO.File]::ReadAllText($f)}
+        $has=@($o -split "`n"|?{$_.TrimStart() -notlike '#*' -and $_ -match ('(^|\s)'+[regex]::Escape($t)+'\s+'+[regex]::Escape($b)+'(\s|$)')}).Count -gt 0
+        if(!$has){if(Test-Path $f){Copy-Item $f ($f+'.ssh-link-bak-'+(Get-Date -f yyyyMMddHHmmss))};$n=$o.TrimEnd("`r","`n");if($n){$n+="`r`n"};[IO.File]::WriteAllText($f,$n+$k+"`r`n",(New-Object Text.UTF8Encoding $false))}
+        $g=@('/grant','*S-1-5-32-544:F','/grant','*S-1-5-18:F');if($f -notmatch 'administrators_authorized_keys'){$g+=@('/grant',('*'+$id.User.Value+':F'))}
+        icacls $f /inheritance:r @g|Out-Null;if($LASTEXITCODE){throw 'icacls 设置授权文件权限失败'}
+        '@MARK@'+(@{User=$id.Name;Computer=[Net.Dns]::GetHostName();File=$f;Admin=$adm;Added=!$has;TempPassword=$tp}|ConvertTo-Json -Compress)
+        }catch{'@ERR@'+$_.Exception.Message;exit 1}
+        """.Replace("@LINE@", key.Line.Replace("'", "''")).Replace("@TYPE@", key.Type).Replace("@BLOB@", key.Blob).Replace("@MARK@", ResultMarker).Replace("@ERR@", ErrorMarker);
+    // Runs over the key login as admin. sshd is restarted by a one-shot SYSTEM task because processes inside an
+    // OpenSSH session are terminated with it.
+    public static string RestoreScript() => """
+        $ErrorActionPreference='Stop';$p=(Get-CimInstance Win32_Service -Filter "Name='sshd'").PathName;if($p.StartsWith('"')){$exe=$p.Split('"')[1]}else{$exe=$p.Split(' ')[0]}
+        $c=Join-Path $env:ProgramData 'ssh\sshd_config';if($p -match '(?:^|\s)-f\s+(?:"([^"]+)"|(\S+))'){$c=if($Matches[1]){$Matches[1]}else{$Matches[2]}}
+        $o=[IO.File]::ReadAllText($c)
+        $n=[regex]::Replace($o,'(?m)^# ssh-link temp-password:.*\r?\n[ \t]*PasswordAuthentication[ \t]+yes[ \t]*(?:\r?\n[ \t]*AuthenticationMethods[ \t]+any[ \t]*)?(\r?\n|$)','')
+        $n=[regex]::Replace($n,'(?m)^# ssh-link temp-disabled: ([^\r\n]*)(?=\r?$)','$1')
+        if($n -ne $o){$tmp=$c+'.ssh-link-check';[IO.File]::WriteAllText($tmp,$n,(New-Object Text.UTF8Encoding $false));& $exe -t -f $tmp;$e=$LASTEXITCODE;Remove-Item $tmp;if($e){throw 'sshd -t failed'}
+        [IO.File]::WriteAllText($c,$n,(New-Object Text.UTF8Encoding $false))
+        $a=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -Command "Start-Sleep 2;Restart-Service sshd -Force;Unregister-ScheduledTask -TaskName ssh-link-restart -Confirm:$false"'
+        Register-ScheduledTask -TaskName ssh-link-restart -Action $a -User SYSTEM -RunLevel Highest -Force|Out-Null;Start-ScheduledTask -TaskName ssh-link-restart}
+        '@MARK@'+(@{Restored=($n -ne $o)}|ConvertTo-Json -Compress)
+        """.Replace("@MARK@", ResultMarker);
+    async Task Link(Options o)
+    {
+        var t = LinkTarget(o); string key = Key(o), ssh = Tools.Find("ssh"), port = t.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!File.Exists(key)) { await CreateKey(key); Report.Add("专用密钥", "PASS", "已生成无口令 Ed25519 密钥并限制私钥 ACL；私钥不导出。"); }
+        var pub = PublicKey.Parse(File.ReadAllText(key + ".pub")); await pub.Validate(runner);
+        var tcp = await Network.Tcp(t.Ip, t.Port);
+        Report.Add("TCP", tcp.Ok ? "PASS" : "FAIL", tcp.Detail, tcp.Ok ? null : "先在目标电脑用管理员运行 ssh-link accept serve --apply 启动 SSH 服务，再核对 IP 与网络。");
+        if (!tcp.Ok) return;
+
+        var scan = await runner.Run(Tools.Find("ssh-keyscan"), ["-p", port, "-T", "5", t.Ip], 30);
+        foreach (string line in scan.Stdout.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')))
+        {
+            string[] cols = Regex.Split(line, @"\s+");
+            if (cols.Length < 3 || cols[1] == "ssh-dss") continue;
+            var hk = PublicKey.Parse(cols[1] + " " + cols[2]);
+            if (!t.HostKeys.Any(k => k.Fingerprint == hk.Fingerprint)) t.HostKeys.Add(new(hk.Line, hk.Fingerprint));
+        }
+        if (t.HostKeys.Count == 0) throw new IOException("未读取到目标主机公钥：" + scan.Stderr);
+        string shown = string.Join(" / ", t.HostKeys.Select(k => PublicKey.Parse(k.Line).Type + " " + k.Fingerprint));
+        if (o.Has("fingerprint")) { t.HostKeys = Confirmed(o, t); Report.Add("主机指纹", "PASS", $"与指定指纹一致：{o.Get("fingerprint")}"); }
+        else Report.Add("主机指纹", "WARN", "首次信任：" + shown, "要防中间人，在目标电脑核对该指纹，或下次带 --fingerprint。");
+        _ = await KnownHostsWith(t, t.HostKeys);
+
+        string temp = Path.Combine(Path.GetTempPath(), "ssh-link-known-" + Guid.NewGuid().ToString("N"));
+        CommandResult login;
+        try
+        {
+            Files.CreateNew(temp, string.Concat(t.HostKeys.Select(k => { var p = PublicKey.Parse(k.Line); return $"{t.HostId} {p.Type} {p.Blob}\n"; })));
+            string known = "\"" + temp.Replace('\\', '/') + "\"";
+            string? offered = await ProbeAuthMethods(t.Ip, t.Port, t.User, known);
+            if (offered != null && !SupportsPassword(offered))
+            {
+                Report.Add("远端密码登录检查", "FAIL",
+                    $"目标电脑 {t.HostId} 当前拒绝密码登录（服务端仅允许：{offered}），无法通过输入密码打通。",
+                    "请先在目标电脑管理员终端运行最新版 ssh-link.exe accept serve --apply 临时开启密码登录；若组织严禁密码登录，请改用公钥交接流程。");
+                return;
+            }
+            if (offered != null) Report.Add("远端密码登录检查", "PASS", $"服务端已开放密码登录（{offered}）。");
+            Program.WriteColored(Console.Error, Program.UseColor(Console.IsErrorRedirected, Environment.GetEnvironmentVariable("NO_COLOR")),
+                ConsoleColor.Cyan, $"\n>>> 请输入 {t.User}@{t.Ip} 的 Windows 登录密码（输入时不显示字符，输完按回车，全程只需这一次）：");
+            login = await runner.RunInteractive(ssh, ["-F", "none", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=" + known,
+                "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=3",
+                "-o", "IdentitiesOnly=yes", "-o", "PreferredAuthentications=publickey,keyboard-interactive,password", "-i", key, "-p", port, "-l", t.User, t.Ip,
+                "powershell -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(RemoteScript(pub)))], 300);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+        string? marker = login.Stdout.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith(ResultMarker, StringComparison.Ordinal));
+        if (login.ExitCode != 0 || marker == null)
+        {
+            string? remoteErr = login.Stdout.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith(ErrorMarker, StringComparison.Ordinal));
+            if (remoteErr != null)
+            {
+                Report.Add("密码登录并写入公钥", "FAIL", $"密码验证已通过，但远端写入公钥或权限失败：{remoteErr[ErrorMarker.Length..]}",
+                    "确认目标账号具有修改其授权公钥文件的权限，并查看目标机 C:\\ProgramData\\ssh\\sshd_config 的 AuthorizedKeysFile 配置。");
+            }
+            else if (!login.Stderr.Contains("Permission denied", StringComparison.OrdinalIgnoreCase) &&
+                (login.Stderr.Contains("Connection closed", StringComparison.OrdinalIgnoreCase) ||
+                 login.Stderr.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+                 login.Stderr.Contains("Connection reset", StringComparison.OrdinalIgnoreCase)))
+            {
+                Report.Add("密码登录并写入公钥", "FAIL", $"等待输入密码超时，远端已断开本次连接（尚未验证密码，ssh 退出码 {login.ExitCode}）。",
+                    "切回本窗口后输入 R 重新唤起密码提示，再输入一次目标电脑的 Windows 登录密码即可。");
+            }
+            else
+            {
+                Report.Add("密码登录并写入公钥", "FAIL", $"密码验证未通过（ssh 退出码 {login.ExitCode}）：目标电脑 {t.Ip} 拒绝了账号 {t.User} 的登录密码。{login.Stdout}".Trim(),
+                    $"1) 核对 {t.User} 在目标电脑 {t.Ip} 上的 Windows 登录密码；2) 确认 {t.User} 是该机有效登录账号（域账号请写 域名\\账号 或 账号@域名）。");
+            }
+            return;
+        }
+        var remote = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(marker[ResultMarker.Length..]);
+        t.Computer = remote.GetProperty("Computer").GetString() ?? "";
+        Report.Add("密码登录并写入公钥", "PASS", $"{remote.GetProperty("User").GetString()} / 管理员={remote.GetProperty("Admin").GetBoolean()} / {remote.GetProperty("File").GetString()} / " +
+            (remote.GetProperty("Added").GetBoolean() ? "已追加公钥" : "公钥已存在") + "；ACL 已收紧。");
+
+        string knownText = await KnownHostsWith(t, t.HostKeys), config = Config.Client(File.Exists(paths.Config) ? File.ReadAllText(paths.Config) : "", t, key);
+        Begin("账号密码一键打通"); snapshot!.Track(paths.KnownHosts); snapshot.Track(paths.Config);
+        try
+        {
+            Files.AtomicWrite(paths.KnownHosts, knownText); Permissions.Set(paths.KnownHosts, Permissions.Me, [Permissions.Me, Permissions.Admin, Permissions.System]);
+            Files.AtomicWrite(paths.Config, config);
+            var g = await runner.Run(ssh, ["-G", "-F", paths.Config, t.Alias]); g.RequireSuccess("ssh -G"); Config.Match(Config.Map(g.Stdout), t);
+            Permissions.Set(paths.Config, Permissions.Me, [Permissions.Me, Permissions.Admin, Permissions.System]);
+        }
+        catch { await Rollback(false); throw; }
+        Report.Add("本机信任与别名", "PASS", $"已写入 known_hosts 与 config；之后直接 ssh {t.Alias}。");
+        Report.Meta["Alias"] = t.Alias;
+        Report.Meta["TargetEndpoint"] = $"{t.Computer} ({t.Ip}:{t.Port})";
+        await Test(o, t);
+        await CloseTempPassword(o, t, remote);
+    }
+    async Task CloseTempPassword(Options o, Target t, System.Text.Json.JsonElement remote)
+    {
+        const string stage = "关闭临时密码登录";
+        if (!remote.GetProperty("Admin").GetBoolean())
+        {
+            Report.Add(stage, "WARN", "目标账号不是管理员，无法检查或关闭 accept serve 临时开启的密码登录。", "在目标电脑管理员终端删除 sshd_config 顶部 ssh-link temp-password 两行并重启 sshd。");
+            return;
+        }
+        if (!(remote.TryGetProperty("TempPassword", out var temp) && temp.GetBoolean())) return;
+        if (Report.Rows.Any(r => r.State == "FAIL")) { Report.Add(stage, "WARN", "公钥登录未通过，暂时保留密码登录以便排查。", "修复后重跑 connect link。"); return; }
+        string ssh = Tools.Find("ssh");
+        var restore = await runner.Run(ssh, StrictArgs(o, t).Concat(["powershell -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(RestoreScript()))]), 60);
+        if (restore.ExitCode != 0 || !restore.Stdout.Contains(ResultMarker))
+        {
+            Report.Add(stage, "WARN", $"恢复脚本失败（退出码 {restore.ExitCode}）：{restore.Stderr}".Trim(), "在目标电脑管理员终端删除 sshd_config 顶部 ssh-link temp-password 两行并重启 sshd。");
+            return;
+        }
+        // sshd restarts asynchronously; wait until it advertises key-only auth, then prove the key still works.
+        for (int i = 0; i < 10; i++)
+        {
+            await Task.Delay(3000);
+            var probe = await runner.Run(ssh, ["-F", paths.Config, "-v", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "PreferredAuthentications=none", "-o", "ConnectTimeout=5", t.Alias, "exit"], 20);
+            string? line = probe.Stderr.Split('\n').FirstOrDefault(l => l.Contains("Authentications that can continue:"));
+            if (line == null || line.Contains("password")) continue;
+            var who = await runner.Run(ssh, StrictArgs(o, t).Concat(["whoami"]), 25);
+            Report.Add(stage, who.ExitCode == 0 ? "PASS" : "FAIL", who.ExitCode == 0 ? "sshd 已重启，只接受公钥，公钥登录复测通过。" : "sshd 重启后公钥登录失败：" + who.Stderr,
+                who.ExitCode == 0 ? null : "在目标电脑查看 OpenSSH/Operational 日志与 sshd_config。");
+            return;
+        }
+        Report.Add(stage, "WARN", "30 秒内未确认 sshd 已停止提供密码登录。", $"稍后运行 ssh -v {t.Alias} 查看 Authentications that can continue；仍含 password 时在目标电脑重启 sshd。");
+    }
     async Task Export(Options o)
     {
         host.RequireAdmin(); var s = host.Service() ?? throw new IOException("未发现 sshd。"); var account = host.Account(o.Need("user"));
         var map = await Effective(s, account, o.Need("peer-ip"));
         var t = new Target { Computer = Environment.MachineName, Alias = o.Get("alias"), User = account.Name, Ip = o.Get("local-ip"), Port = Port(o) };
-        // Keep all repeated hostkey lines; a dictionary would lose enabled algorithms.
-        var raw = await runner.Run(s.Exe, ["-T", "-f", s.Config]); raw.RequireSuccess("读取有效主机密钥路径");
-        foreach (string line in raw.Stdout.Split('\n').Where(l => l.StartsWith("hostkey ", StringComparison.Ordinal)))
-        {
-            string file = line[8..].Trim().Trim('"').Replace("__PROGRAMDATA__", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), StringComparison.OrdinalIgnoreCase) + ".pub";
-            var pub = PublicKey.Parse(File.ReadAllText(file)); await pub.Validate(runner); t.HostKeys.Add(new(pub.Line, pub.Fingerprint));
-            Report.Add("主机指纹", "INFO", pub.Type + " " + pub.Fingerprint);
-        }
-        if (t.HostKeys.Count == 0) throw new IOException("未读取到有效主机公钥。");
+        foreach (var k in await ServiceHostKeys(s)) { t.HostKeys.Add(k); Report.Add("主机指纹", "INFO", PublicKey.Parse(k.Line).Type + " " + k.Fingerprint); }
         if (s.State != 4 || !host.Listens(s, t.Port) || map.GetValueOrDefault("pubkeyauthentication") != "yes") throw new IOException("服务、监听或公钥策略不满足导出条件；先完成本机配置。");
         Files.CreateNew(o.Need("out-file"), Json.Encode(t)); Report.Meta["ExportFile"] = Path.GetFullPath(o.Get("out-file"));
         Report.Add("目标导出", "PASS", "已导出主机公钥与单个目标参数；在发起端从可信渠道核对指纹。");
@@ -338,7 +635,7 @@ public sealed class Engine(Paths paths, ICommandRunner runner, IWindowsHost host
             if (!client && !server) throw new IOException("备份包含非受管路径，拒绝恢复。");
             if (server) Permissions.RequireAdmin();
         }
-        foreach (string rule in m.CreatedRules) { if (!Regex.IsMatch(rule, @"^WindowsSshLink-\d+-\d+-\d+-\d+-\d+$")) throw new IOException("备份含未知规则。"); Permissions.RequireAdmin(); }
+        foreach (string rule in m.CreatedRules) { if (!Regex.IsMatch(rule, RuleNames.Pattern)) throw new IOException("备份含未知规则。"); Permissions.RequireAdmin(); }
         return (m, dir);
     }
     static bool Same(string path, string? other) => other != null && path.Equals(Path.GetFullPath(other), StringComparison.OrdinalIgnoreCase);

@@ -1,0 +1,25 @@
+{
+  "skill": "windows-ssh-link",
+  "runs": [
+    {
+      "date": "2026-12-09T18:31:49+08:00",
+      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\windows-ssh-link-workspace\\iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 94563.6667,
+          "mean_tokens": 29964
+        },
+        "without_skill": {
+          "pass_rate": 0.25,
+          "mean_ms": 81894,
+          "mean_tokens": 29914
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[0]"
+}

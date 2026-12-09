@@ -39,6 +39,13 @@ public sealed record PublicKey(string Line, string Type, string Blob, string Fin
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 }
+public static class RuleNames
+{
+    public const string Pattern = @"^WindowsSshLink-(?:\d+-\d+-\d+-\d+|Any)-\d+$";
+    public const string FirewallPattern = @"^WindowsSshLink-(?:Http-)?(?:\d+-\d+-\d+-\d+|Any)-\d+$";
+    public static string For(string? peer, int port) => "WindowsSshLink-" + (string.IsNullOrEmpty(peer) ? "Any" : peer.Replace('.', '-')) + "-" + port;
+    public static string ForHttp(string peer, int port) => "WindowsSshLink-Http-" + peer.Replace('.', '-') + "-" + port;
+}
 public static class Config
 {
     public static void Validate(Target t)
@@ -85,6 +92,38 @@ public static class Config
             lines.Add(!match && Regex.IsMatch(line, @"^\s*(Port|PubkeyAuthentication)\s", RegexOptions.IgnoreCase) ? "# ssh-link previous: " + line : line);
         }
         return $"# BEGIN WINDOWS-SSH-LINK\r\nPort {port}\r\nPubkeyAuthentication yes\r\n# END WINDOWS-SSH-LINK\r\n" + string.Join("\r\n", lines);
+    }
+    // A ListenAddress copied from an older image/IP makes sshd fail to bind; keep wildcard, loopback and current NIC addresses.
+    public static string DropStaleListen(string existing, IEnumerable<string> localIps)
+    {
+        var keep = new HashSet<string>(localIps.Concat(["0.0.0.0", "::", "127.0.0.1", "::1", "localhost"]), StringComparer.OrdinalIgnoreCase);
+        return Regex.Replace(existing, @"(?im)^([ \t]*ListenAddress[ \t]+(\S+)[ \t]*)(?=\r?$)", m =>
+        {
+            string value = m.Groups[2].Value, address = value.StartsWith('[') ? value[1..value.IndexOf(']')] : value.Count(c => c == ':') == 1 ? value[..value.IndexOf(':')] : value;
+            return keep.Contains(address) ? m.Value : "# ssh-link stale: " + m.Groups[1].Value.Trim();
+        });
+    }
+    // serve inserts this header and comments conflicting directives when password login is blocked; connect link restores both after key login works.
+    public const string TempPasswordMark = "# ssh-link temp-password: removed by 'ssh-link connect link' after key login works";
+    const string TempHeaderPattern = @"(?m)^# ssh-link temp-password:.*\r?\n[ \t]*PasswordAuthentication[ \t]+yes[ \t]*(?:\r?\n[ \t]*AuthenticationMethods[ \t]+any[ \t]*)?(\r?\n|$)";
+    const string TempDisabledPrefix = "# ssh-link temp-disabled: ";
+    public static bool HasPasswordRestriction(string text)
+    {
+        string clean = DropTempPassword(text);
+        return Regex.IsMatch(clean, @"(?im)^[ \t]*PasswordAuthentication[ \t]+no(?:[ \t]+|#|\r?$)")
+            || Regex.IsMatch(clean, @"(?im)^[ \t]*AuthenticationMethods[ \t]+(?!any(?:[ \t]+|#|\r?$))\S+");
+    }
+    public static bool HasTempPassword(string text) => Regex.IsMatch(text, TempHeaderPattern) || text.Contains(TempDisabledPrefix, StringComparison.Ordinal);
+    public static string DropTempPassword(string text)
+    {
+        string withoutHeader = Regex.Replace(text, TempHeaderPattern, "");
+        return Regex.Replace(withoutHeader, @"(?m)^# ssh-link temp-disabled: ([^\r\n]*)(?=\r?$)", "$1");
+    }
+    public static string EnableTempPassword(string text)
+    {
+        string clean = DropTempPassword(text);
+        string commented = Regex.Replace(clean, @"(?im)^([ \t]*(?:PasswordAuthentication|AuthenticationMethods)[ \t]+\S[^\r\n]*)(?=\r?$)", TempDisabledPrefix + "$1");
+        return TempPasswordMark + "\r\nPasswordAuthentication yes\r\nAuthenticationMethods any\r\n" + commented;
     }
     public static Dictionary<string, string> Map(string text) => Regex.Split(text, "\r?\n").Where(l => l.Contains(' '))
         .GroupBy(l => l[..l.IndexOf(' ')], StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First()[(g.First().IndexOf(' ') + 1)..], StringComparer.OrdinalIgnoreCase);

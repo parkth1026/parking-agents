@@ -7,7 +7,7 @@ public record Finding(string Stage, string State, string Detail, string? Remedy 
 public sealed class Report
 {
     public int SchemaVersion { get; set; } = 2;
-    public string Version { get; set; } = "2.0.0";
+    public string Version { get; set; } = "2.1.0";
     public string Role { get; set; } = "";
     public string Action { get; set; } = "";
     public string Machine { get; set; } = Environment.MachineName;
@@ -48,7 +48,7 @@ public sealed class Options
     public string Action { get; private set; } = "";
     readonly Dictionary<string, string> values = new(StringComparer.Ordinal);
     static readonly HashSet<string> Flags = ["apply", "json", "no-passphrase", "check-codex"];
-    static readonly HashSet<string> Values = ["peer-ip", "local-ip", "user", "alias", "port", "key-path", "public-key-file", "target-file", "fingerprint", "out-file", "manifest", "report-file"];
+    static readonly HashSet<string> Values = ["host", "peer-ip", "local-ip", "user", "alias", "port", "key-path", "public-key-file", "target-file", "fingerprint", "out-file", "manifest", "report-file"];
     public static IEnumerable<string> AllNames => Flags.Concat(Values);
     public bool Has(string key) => values.ContainsKey(key);
     public string Get(string key, string fallback = "") => values.GetValueOrDefault(key, fallback);
@@ -56,7 +56,7 @@ public sealed class Options
     public static Options Parse(string[] args)
     {
         if (args.Length < 2 || args[0] is not ("connect" or "accept")) throw new ArgumentException("用法：ssh-link <connect|accept> <action>，查看 --help。");
-        if (args[1] is not ("check" or "setup" or "export" or "trust" or "test" or "keygen" or "agent" or "restore")) throw new ArgumentException("未知 action。");
+        if (args[1] is not ("serve" or "link" or "check" or "setup" or "export" or "trust" or "test" or "keygen" or "agent" or "restore")) throw new ArgumentException("未知 action。");
         var o = new Options { Role = args[0], Action = args[1] };
         for (int i = 2; i < args.Length; i++)
         {

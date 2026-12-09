@@ -1,0 +1,7 @@
+interface:
+  display_name: "windows-ssh-link"
+  short_description: "Windows 到 Windows 单台 OpenSSH 免密配对、零预拷贝引导与权限排障"
+  default_prompt: "使用 $windows-ssh-link 检查当前机器角色与目标机 SSH 状态，按零预拷贝引导或两步 CLI 完成可备份的免密配对与严格连通验证。"
+
+policy:
+  allow_implicit_invocation: true

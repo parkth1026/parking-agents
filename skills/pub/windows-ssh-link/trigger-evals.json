@@ -1,0 +1,105 @@
+{
+  "skill": "windows-ssh-link",
+  "queries": [
+    {
+      "id": "q1",
+      "text": "我本机是 10.66.8.27，想跟局域网里 10.66.8.157 这台刚重装的 Windows 10 测试机（账号 Administrator）配通免密 SSH，不想预先往对面拷任何 exe 文件，最好只输一次密码就能搞定",
+      "should_trigger": true
+    },
+    {
+      "id": "q2",
+      "text": "刚往对面 Windows 服务器本地管理员账号配了公钥，写进了 C:\\Users\\Administrator\\.ssh\\authorized_keys，结果本机 ssh 连过去还是一直弹密码框，帮我按规范排查并修好权限和路径",
+      "should_trigger": true
+    },
+    {
+      "id": "q3",
+      "text": "用 $windows-ssh-link 先帮我只读检查一下本机发起端到 10.66.9.51 的 Windows OpenSSH 配置、密钥和连通状态，先不要改任何文件",
+      "should_trigger": true
+    },
+    {
+      "id": "q4",
+      "text": "两台内网 Windows 11 工作站之间合规规定严禁开启密码登录，要求严格人工带外核对主机指纹并手动交接 .pub 公钥，帮我给出从信任指纹到配置并验证免密登录的完整步骤",
+      "should_trigger": true
+    },
+    {
+      "id": "q5",
+      "text": "我已经用远程桌面打开了对面 Windows 渲染机的管理员 CMD，想把它上面的 sshd 服务装好启动、设开机自启并放行端口，接着从我这台 Windows 开发机一键把公钥配进去并写好 ~/.ssh/config 别名",
+      "should_trigger": true
+    },
+    {
+      "id": "q6",
+      "text": "昨天配 Windows 到 Windows 的 OpenSSH 时改坏了对面机器的 sshd_config 和 administrators_authorized_keys 权限，%LOCALAPPDATA%\\WindowsSshLink\\backups 下还有当时的受管备份，帮我安全回退恢复",
+      "should_trigger": true
+    },
+    {
+      "id": "q7",
+      "text": "目标 Windows 机器 10.66.8.252 的 sshd_config 里之前配了 Match 段和 AuthenticationMethods publickey 禁用了密码登录，我想用本机 ssh-link 临时开密码配好公钥，配完自动把密码登录关回去",
+      "should_trigger": true
+    },
+    {
+      "id": "q8",
+      "text": "帮我排查一下为什么局域网对面那台 Windows 电脑（10.66.12.88）装了 OpenSSH Server 服务却连不上 22 端口，顺便检查修复 sshd_config 里残留的失效 ListenAddress IPv4 地址",
+      "should_trigger": true
+    },
+    {
+      "id": "q9",
+      "text": "我挂了公司 VPN 能直连内网 Windows 开发机 10.146.141.55（本地账号 devadmin），帮我用仓库里的 ssh-link.exe 走两步命令行配好免密连接并跑严格主机校验与 whoami 复测",
+      "should_trigger": true
+    },
+    {
+      "id": "q10",
+      "text": "给另一台内网 Windows 电脑跑完 SSH 配对向导之后，怎么确认宿主机剪贴板没有被远程桌面的延迟渲染锁死，以及怎么验证纯公钥无密码登录已经实锤打通？",
+      "should_trigger": true
+    },
+    {
+      "id": "q11",
+      "text": "帮我从本地 Remote Desktop Manager 数据库里查一下 AntAgent 分组下面所有机器的 IP、登录账号以及哪些已经开了 3389 端口",
+      "should_trigger": false
+    },
+    {
+      "id": "q12",
+      "text": "10.66.12.40 这台机器没装 sshd 也不打算装，帮我直接用 devo 后台无头连上它的 3389 RDP 截张当前桌面图看看渲染进度，别抢我本机鼠标",
+      "should_trigger": false
+    },
+    {
+      "id": "q13",
+      "text": "家里电脑没公网 IP 也没挂公司 VPN，只能通过网易 UU 远程建立跨网隧道映射到本地 127.0.0.1:45222，帮我用 uu 远控命令行在远端跑一条构建脚本",
+      "should_trigger": false
+    },
+    {
+      "id": "q14",
+      "text": "帮我把阿里云这台 Ubuntu 24.04 服务器的 /etc/ssh/sshd_config 改成禁止 root 密码登录、端口改成 2222，并用 ufw 放行新端口",
+      "should_trigger": false
+    },
+    {
+      "id": "q15",
+      "text": "我本机 ~/.ssh/config 里的 worker005 早就配好免密能直连了，帮我直接 ssh 上去看一下 D:\\build 目录还剩多少磁盘空间",
+      "should_trigger": false
+    },
+    {
+      "id": "q16",
+      "text": "我在 Windows 上 git clone git@github.com:org/repo.git 报 Permission denied (publickey)，帮我生成一把密钥填到 GitHub 网页后台的个人 SSH Keys 设置里",
+      "should_trigger": false
+    },
+    {
+      "id": "q17",
+      "text": "帮我写一段 ~/.ssh/config 的 ProxyJump 配置，让我从 MacBook 先跳板过 bastion.example.com 再连进 AWS 私网里的 Debian 容器节点",
+      "should_trigger": false
+    },
+    {
+      "id": "q18",
+      "text": "刚才跑 devo login --local 指到 Connections.db 文件之后 workspace 守护进程报 exit code 3 崩溃了，帮我排查怎么修",
+      "should_trigger": false
+    },
+    {
+      "id": "q19",
+      "text": "我们在写一个 WPF 桌面截图贴图软件，调用 System.Windows.Clipboard.SetImage 时偶发 CLIPBRD_E_CANT_OPEN 异常，帮我看下这段 C# 重试代码怎么改",
+      "should_trigger": false
+    },
+    {
+      "id": "q20",
+      "text": "git.51vr.local 的 glab 命令行突然报 401 Unauthorized，Windows 凭据管理器里好像有旧的 PAT token 残留，帮我清理重登",
+      "should_trigger": false
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "skill": "windows-ssh-link",
+  "split": {
+    "train": [
+      "q3",
+      "q2",
+      "q9",
+      "q10",
+      "q5",
+      "q7",
+      "q11",
+      "q12",
+      "q16",
+      "q18",
+      "q13",
+      "q15"
+    ],
+    "test": [
+      "q1",
+      "q8",
+      "q4",
+      "q6",
+      "q20",
+      "q17",
+      "q14",
+      "q19"
+    ],
+    "seed": 42,
+    "holdout": 0.4
+  },
+  "rounds": [
+    {
+      "description": "配置、引导和排查局域网或 VPN 直连下的 Windows 到 Windows 单台 OpenSSH 免密连接。使用随附自包含 bin/ssh-link.exe 执行目标机零预拷贝 sshd 引导、公钥与 administrators_authorized_keys 权限修复、主机指纹信任、备份回退与严格免密复测；不用于 Linux/macOS 目标机、跨网环回端口映射或纯 RDM 台账查询。",
+      "valid_probes": 60,
+      "train": {
+        "queries": 12,
+        "evaluated": 12,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 12,
+        "invalid_queries": 0
+      },
+      "test": {
+        "queries": 8,
+        "evaluated": 8,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 8,
+        "invalid_queries": 0
+      }
+    }
+  ],
+  "best_description": "配置、引导和排查局域网或 VPN 直连下的 Windows 到 Windows 单台 OpenSSH 免密连接。使用随附自包含 bin/ssh-link.exe 执行目标机零预拷贝 sshd 引导、公钥与 administrators_authorized_keys 权限修复、主机指纹信任、备份回退与严格免密复测；不用于 Linux/macOS 目标机、跨网环回端口映射或纯 RDM 台账查询。",
+  "best_description_reason": null,
+  "min_test_queries": 6,
+  "valid_probes": 60,
+  "invalid_probes": 0
+}

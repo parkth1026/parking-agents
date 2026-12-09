@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -12,9 +13,42 @@ public record CommandResult(int ExitCode, string Stdout, string Stderr)
 {
     public void RequireSuccess(string operation) { if (ExitCode != 0) throw new InvalidOperationException($"{operation}：{Stderr} {Stdout}".Trim()); }
 }
-public interface ICommandRunner { Task<CommandResult> Run(string file, IEnumerable<string> args, int timeoutSeconds = 20, IReadOnlyDictionary<string, string>? env = null); }
+public interface ICommandRunner
+{
+    Task<CommandResult> Run(string file, IEnumerable<string> args, int timeoutSeconds = 20, IReadOnlyDictionary<string, string>? env = null);
+    // Console stdin/stderr stay attached so OpenSSH can prompt for the password; only stdout is captured.
+    Task<CommandResult> RunInteractive(string file, IEnumerable<string> args, int timeoutSeconds) => Run(file, args, timeoutSeconds);
+}
 public sealed class CommandRunner : ICommandRunner
 {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetStdHandle(int nStdHandle);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+
+    public async Task<CommandResult> RunInteractive(string file, IEnumerable<string> args, int timeoutSeconds)
+    {
+        IntPtr stdIn = OperatingSystem.IsWindows() ? GetStdHandle(-10) : IntPtr.Zero;
+        IntPtr stdOut = OperatingSystem.IsWindows() ? GetStdHandle(-11) : IntPtr.Zero;
+        uint savedIn = 0, savedOut = 0;
+        bool hasIn = stdIn != IntPtr.Zero && GetConsoleMode(stdIn, out savedIn);
+        bool hasOut = stdOut != IntPtr.Zero && GetConsoleMode(stdOut, out savedOut);
+        try
+        {
+            var info = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8 };
+            foreach (string arg in args) info.ArgumentList.Add(arg);
+            using var process = Process.Start(info) ?? throw new InvalidOperationException("无法启动系统命令。");
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            try { await process.WaitForExitAsync(cancel.Token); }
+            catch (OperationCanceledException) { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } await process.WaitForExitAsync(); throw new TimeoutException($"{Path.GetFileName(file)} 超时（{timeoutSeconds}s），已终止进程树。"); }
+            return new(process.ExitCode, (await stdout).Trim(), "");
+        }
+        finally
+        {
+            if (hasIn) _ = SetConsoleMode(stdIn, savedIn);
+            if (hasOut) _ = SetConsoleMode(stdOut, savedOut);
+        }
+    }
     public async Task<CommandResult> Run(string file, IEnumerable<string> args, int timeoutSeconds = 20, IReadOnlyDictionary<string, string>? env = null)
     {
         var info = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
@@ -105,8 +139,13 @@ public static class Permissions
 }
 public static class Network
 {
-    public static string[] LocalIps() => NetworkInterface.GetAllNetworkInterfaces().SelectMany(n => n.GetIPProperties().UnicastAddresses)
-        .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address)).Select(a => a.Address.ToString()).Distinct().ToArray();
+    public static string[] LocalIps() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address))
+        .Select(a => a.Address.ToString())
+        .Where(ip => !ip.StartsWith("169.254.", StringComparison.Ordinal))
+        .Distinct().ToArray();
     public static bool IsV4(string ip) => System.Text.RegularExpressions.Regex.IsMatch(ip, @"^\d{1,3}(\.\d{1,3}){3}$") && IPAddress.TryParse(ip, out var a) && a.AddressFamily == AddressFamily.InterNetwork;
     public static async Task<(bool Ok, string Detail)> Tcp(string ip, int port)
     {

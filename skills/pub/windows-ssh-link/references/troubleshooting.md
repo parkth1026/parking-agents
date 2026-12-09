@@ -11,6 +11,8 @@
 | sshd 不存在 | B | setup 优先 Windows 可选功能；若独立版 sshd 已存在但未注册，停止叠装，使用其官方安装流程注册服务。 |
 | 功能安装失败/需重启 | B | 查看 Windows Update/WSUS/FoD 源和安装错误，不反复重装；RestartNeeded 按提示重启后重跑。组织源问题不自动换互联网源。 |
 | sshd 启动失败、端口冲突 | B | `Get-CimInstance Win32_Service -Filter "Name='sshd'"` 取真实路径与 -f；以真实 sshd 执行 `-t -f 实际配置`。`Get-NetTCPConnection -State Listen -LocalPort 22` 核对进程。不要杀未知占用进程。 |
+| sshd 起不来且配置里有别的 IP 的 `ListenAddress` | B | 常见于整机克隆/换 IP 后残留，sshd 绑定不存在的地址直接退出。`accept serve`/`setup` 会把不属于本机网卡的 `ListenAddress` 注释为 `# ssh-link stale:` 并给出 WARN；0.0.0.0、::、回环和本机地址保留。 |
+| `connect link` 密码多次失败 | A | 核对 B 的本地账号名（`whoami`）和密码、账号是否启用；`accept serve` 若提示 PasswordAuthentication=no，需按组织策略临时允许或改走高级流程。代理不能代输密码。失败时 A 的本地文件未改动。 |
 | 配置语法/Include/Match/ForceCommand | B | setup 校验候选及有效配置；只支持标准路径，不绕过已有策略。`sshd -T -f 配置 -C user=账号,host=主机名,addr=A的IP` 核对 pubkeyauthentication/authorizedkeysfile/forcecommand。修正需理解原策略，不能删除 Match 解决。 |
 | 目标账号不支持/未建 profile | B | 自动仅支持本地账号；检查启用状态与真实本地组 SID，普通用户先登录一次建立目录。不把 Microsoft/域/Entra 账号当本地账号；Entra 公钥认证存在官方支持限制，域场景另行验证。 |
 | 用户 .ssh 里有 key 仍拒绝 | B | 管理员可能实际使用 `%ProgramData%\ssh\administrators_authorized_keys`；以有效配置决定，不改错文件。工具修复支持路径的所有者/ACL 并复核，不用 chmod 或 Everyone 权限。 |

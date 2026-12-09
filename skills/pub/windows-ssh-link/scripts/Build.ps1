@@ -8,7 +8,13 @@ $output=Join-Path $root ('build\'+$Runtime)
 if($LASTEXITCODE -ne 0){throw 'C# publish failed. Requires .NET 10 SDK.'}
 $bin=Join-Path $root 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
-Copy-Item -LiteralPath (Join-Path $output 'ssh-link.exe') -Destination (Join-Path $bin 'ssh-link.exe') -Force
+$destExe=Join-Path $bin 'ssh-link.exe'
+try {
+    Copy-Item -LiteralPath (Join-Path $output 'ssh-link.exe') -Destination $destExe -Force -ErrorAction Stop
+} catch [System.IO.IOException] {
+    Move-Item -LiteralPath $destExe -Destination (Join-Path $output ('running-'+[guid]::NewGuid().ToString('N')+'.bak')) -Force
+    Copy-Item -LiteralPath (Join-Path $output 'ssh-link.exe') -Destination $destExe -Force
+}
 $assets=Get-Content -Raw (Join-Path $root 'src\SshLink\obj\project.assets.json') | ConvertFrom-Json
 $runtimePackage=$assets.project.frameworks.PSObject.Properties.Value.downloadDependencies | Where-Object name -eq ('Microsoft.NETCore.App.Runtime.'+$Runtime) | Select-Object -First 1
 if(-not $runtimePackage){throw 'Cannot locate runtime package license.'}

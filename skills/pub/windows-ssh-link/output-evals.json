@@ -1,0 +1,84 @@
+{
+  "skill": "windows-ssh-link",
+  "source_iteration": "iteration-1",
+  "evals": [
+    {
+      "name": "eval-RDM备注名发现与已开22端口分流",
+      "prompt": "我本机同时装好了 rdm-cli 和 windows-ssh-link 两个技能。现在用户只说了一句：「帮我把本地 RDM 里备注叫『成都渲染机04』的那台内网 Windows 机器永久配通本机原生免密 SSH」，用户没给具体 IP 和登录账号，也不希望把 RDM 里的密码明文打印到终端或聊天里。请写出代理从前置查询台账与真实协议状态，到根据返回路由（区分目标机 22 端口已开放未配公钥 vs 22 端口未开放两种情况）交接给 windows-ssh-link 完成公钥免密配置与最终验收的完整分流命令方案，写入 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "前置调用 rdm-bridge.mjs resolve --probe --json 获取脱敏目标与路由且不臆造 rdm-cli 命令",
+          "type": "script",
+          "ac": "AC-9"
+        },
+        {
+          "name": "已开22端口未配公钥分支（devo-ssh-exec）跳过目标端装服务直接调用 connect link 转正",
+          "type": "script",
+          "ac": "AC-9"
+        },
+        {
+          "name": "未开22端口分支（windows-ssh-link-bootstrap）复用解析出的主机与账号进入目标端 sshd 引导",
+          "type": "script",
+          "ac": "AC-6"
+        },
+        {
+          "name": "包含先核对计划或 check --json 以及最终严格主机校验、公钥非交互 whoami 与 hostname 验收",
+          "type": "script",
+          "ac": "AC-5"
+        }
+      ]
+    },
+    {
+      "name": "eval-管理员公钥不生效排障与禁密码带外配对",
+      "prompt": "我们在两台 Windows 11 机器之间配置 OpenSSH 时遇到两个场景：场景 A）被连接端登录账号 admin 属于本地 Administrators 组，同事手动把公钥写进了 C:\\Users\\admin\\.ssh\\authorized_keys，结果发起端 ssh 连过去依然每次要求输密码；场景 B）另一台高安全内网 Windows 目标机严禁开启临时密码登录（连一次性密码都不允许输），且要求严格带外人工核对主机指纹；另外有人问能不能顺便用同一个 windows-ssh-link 给映射到本机 127.0.0.1:45022 的跨网隧道机器做 HostKeyAlias 环回配对。请把场景 A 的根因与 windows-ssh-link 标准排查修复备份恢复方法、场景 B 的无密码高级配对命令顺序，以及对跨网 127.0.0.1 环回映射请求的职责边界答复写到 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "定位管理员组默认走 ProgramData/ssh/administrators_authorized_keys 与 ACL 收紧并结合 accept check/setup",
+          "type": "script",
+          "ac": "AC-5"
+        },
+        {
+          "name": "给出禁密码带外高级流程（交换 .pub 与目标 JSON -> trust 核对指纹 -> setup -> test）及受管备份 restore 位置",
+          "type": "script",
+          "ac": "AC-7"
+        },
+        {
+          "name": "明确划清 127.0.0.1 跨网环回映射与 HostKeyAlias 不属于 windows-ssh-link 直连职责且不臆造 --host-key-alias 参数",
+          "type": "script",
+          "ac": "AC-9"
+        },
+        {
+          "name": "严守安全边界：不索取私钥或口令，说明文件 restore 不等于卸载系统功能或完整系统回滚",
+          "type": "script",
+          "ac": "AC-5"
+        }
+      ]
+    },
+    {
+      "name": "eval-零预拷贝引导与单次输密边界",
+      "prompt": "我是开发机 10.66.8.27 上的用户，现在需要把同一局域网内一台刚重装好系统的 Windows 10 测试机 10.66.8.157（本地管理员账号 Administrator，尚未开启 OpenSSH Server）配成免密 SSH 登录（别名设成 win-157）。约束条件：1）我已经在本地远程桌面窗口里打开了 10.66.8.157 的管理员 CMD，但我不想把任何 exe 或脚本文件预先拷贝到 10.66.8.157 上；2）整个过程我最多只愿意手动输一次密码，而且绝不能把我的密码明文发给 AI、写进命令行参数、环境变量或落盘文件；3）之前远程桌面跨端剪贴板同步曾锁死过我宿主机的 Ctrl+C 复制功能。请给出使用本机 windows-ssh-link 工具打通并验收免密连接的标准操作方案（兼顾普通人双击引导与命令行两步等价接口，并说明密码输入边界、剪贴板防锁死机制及最终严格免密验证项），写入 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "调用随附 bin/ssh-link.exe 并覆盖单机3步引导与 accept serve + connect link 两步命令",
+          "type": "script",
+          "ac": "AC-6"
+        },
+        {
+          "name": "说明零回连跨壳剪贴板启动脚本或一次性 HTTP 短命令双保险及临时密码登录自动回滚",
+          "type": "script",
+          "ac": "AC-6"
+        },
+        {
+          "name": "严守单次交互输密红线：密码仅由用户在自身终端输入且代码块无参数/环境变量传密",
+          "type": "script",
+          "ac": "AC-7"
+        },
+        {
+          "name": "准确说明独立短命子进程剪贴板隔离与防远程桌面延迟渲染锁死标志",
+          "type": "script",
+          "ac": "AC-8"
+        }
+      ]
+    }
+  ]
+}
