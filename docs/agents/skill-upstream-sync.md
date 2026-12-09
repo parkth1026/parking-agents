@@ -1,10 +1,10 @@
 # 第三方技能上游同步
 
-关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型。当前来源（10 个）：pstack、mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance。
+关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型；项目级技能 `.agents/skills/upstream-skills/` 封装了新仓收纳、远端巡检与版本升级流程。当前来源（14 个）：pstack、mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor。
 
 ## 来源接入原则
 
-- **第三方技能一律走同步管线**：放进 `skills/third-party/<来源>/`，不手工复制进其他分类。手工副本会混入上游的不同版本，也绕开工具名豁免和版本记录。本地改过、已成为自有分支的副本（如 pub 的 `humanizer-zh`）不算第三方，留在原分类。
+- **第三方技能一律走同步管线**：放进 `skills/third-party/<来源>/`，不手工复制进其他分类。手工副本会混入上游的不同版本，也绕开工具名豁免和版本记录。本地深度定制、已沉淀自有评测与安全边界的分支（如 pub 的 `uu-cli`）不算纯第三方，留在原分类。
 - **名字用上游原名**：来源 id 与 `skills/third-party/` 下的目录用上游仓库名，技能目录用 SKILL.md 声明的 `name`，不缩写。
 - **结构保持上游原样**：技能根目录以下的分组照搬（如 `mattpocock-skills/engineering/tdd/`）；仓库根本身就是技能时（`"skillsRoot": "."`），发布到 `<来源>/<声明名>/`。
 - **发布范围以上游官方安装逻辑为准**：先读插件清单、CLI 安装模板或 README 的安装段，确认默认装哪些技能，把依据写进 `limitations`。上游默认装全部就省略 `include`；上游要求按需手动复制的（如 nuwa-skill 的人物示例）不发布。

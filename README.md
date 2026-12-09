@@ -142,11 +142,11 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | 分类 | 数量 | 内容 | default 档 |
 |---|---|---|---|
 | deprecated | 6 | 已废弃技能 | ✗ |
-| in-progress | 6 | 开发中技能 | ✗ |
+| in-progress | 5 | 开发中技能 | ✗ |
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
 | product | 5 | 产品与商业评审、调研 | ✓ |
-| third-party | 101 | 上游同步产物，保持上游目录结构：pstack 60、mattpocock-skills 27、ui-ux-pro-max-skill 7、nuwa-skill 1、diagram-design 1、unslop 1、guizang-ppt-skill 1、playwright-cli 1、shadcn 1、modern-web-guidance 1（各来源版本见其 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
-| pub | 21 | 对外发布参考 | ✓ |
+| third-party | 105 | 上游同步产物，保持上游目录结构：pstack 60、mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor 各 1（共 14 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
+| pub | 18 | 自有对外发布技能 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
 | workflow | 15 | aes-* 访谈/工作流家族与通用流程 | ✓ |
 
@@ -191,7 +191,6 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 
 | Skill | 说明 | 触发 |
 |---|---|---|
-| gh | GitHub CLI 调用模式（[cli/cli](https://github.com/cli/cli)） | 模型 |
 | aes-glab | glab CLI（自建 GitLab 实例）：安装、钥匙串认证与 issue/MR 使用范式 | 模型 |
 | simplify | 审查当前 diff 的复用/质量/效率，按需窄幅修复 | 模型 |
 

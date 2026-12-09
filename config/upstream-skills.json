@@ -237,6 +237,69 @@
         "Synced from GoogleChrome/modern-web-guidance (the lightweight distribution repository, locked to tag v1.0.4) rather than the 183 MB -src build repository.",
         "Runtime queries invoke npx modern-web-guidance and require Node.js plus network or cached npm package access."
       ]
+    },
+    "humanizer-zh": {
+      "url": "https://github.com/op7418/Humanizer-zh.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "LICENSE"],
+      "ref": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/humanizer-zh",
+      "target": "skills/third-party/humanizer-zh",
+      "reviewedSlashTokens": {},
+      "limitations": [
+        "Upstream has no release tags; locked to commit f4518a8 on main (MIT)."
+      ]
+    },
+    "gh": {
+      "url": "https://github.com/cli/cli.git",
+      "subdir": ".",
+      "paths": ["skills/gh", "LICENSE"],
+      "ref": "9171e63e7e6028db976bd064d9f65ce62c93d2ff",
+      "archive": "third-party/upstream/gh",
+      "target": "skills/third-party/gh",
+      "reviewedSlashTokens": {
+        "comments": "GitHub REST API route suffix repos/{owner}/{repo}/pulls/{n}/comments, not a command"
+      },
+      "limitations": [
+        "Locked to GitHub CLI release tag v2.106.1; syncs skills/gh and root LICENSE via blobless partial clone.",
+        "Requires GitHub CLI (gh) installed and authenticated on the host."
+      ]
+    },
+    "drawio-mcp": {
+      "url": "https://github.com/jgraph/drawio-mcp.git",
+      "subdir": ".",
+      "paths": ["plugins/claude-code/skills/drawio", "LICENSE"],
+      "ref": "a180a6306781f224fd7108e0c634b9a9d698202b",
+      "skillsRoot": "plugins/claude-code/skills",
+      "archive": "third-party/upstream/drawio-mcp",
+      "target": "skills/third-party/drawio-mcp",
+      "reviewedSlashTokens": {
+        "c": "Windows cmd.exe /c flag in WSL/Windows launch examples, not a slash command",
+        "draw": "Path suffix /draw.io.exe in WSL Windows executable lookup, not a slash command",
+        "g": "JavaScript regular expression global flag /g, not a slash command",
+        "s": "Windows reg.exe /s recursive query flag, not a slash command",
+        "v": "Windows reg.exe /v value query flag, not a slash command"
+      },
+      "limitations": [
+        "Upstream has no release tags; locked to commit a180a63 on main. All 6 upstream plugin skill directories (claude-code, codex, cursor, copilot, antigravity, grok-build) are byte-identical.",
+        "Helper scripts under scripts/ require Node.js 18+ and network access (plus local Chrome/Edge/Chromium for mermaid-to-drawio.js or draw.io Desktop CLI for local image export)."
+      ]
+    },
+    "react-doctor": {
+      "url": "https://github.com/millionco/react-doctor.git",
+      "subdir": ".",
+      "paths": ["skills/react-doctor", "LICENSE"],
+      "ref": "695e46eee203a5d1855020191aa7e9c010a1250e",
+      "archive": "third-party/upstream/react-doctor",
+      "target": "skills/third-party/react-doctor",
+      "reviewedSlashTokens": {
+        "doctor": "Upstream /doctor shorthand workflow heading documented inside react-doctor"
+      },
+      "limitations": [
+        "Locked to release tag v2.4.0; syncs skills/react-doctor and root LICENSE via blobless partial clone.",
+        "Invokes npx react-doctor@latest and requires Node.js on the host."
+      ]
     }
   }
 }

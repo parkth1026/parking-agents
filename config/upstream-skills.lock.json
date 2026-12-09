@@ -3466,6 +3466,80 @@
         "third-party/upstream/modern-web-guidance/skills/modern-web-guidance/guides/webmcp/agentic-javascript-tools.md": "e3076f9c93423c077fbc41c38a0e193d351b8d93c0c7c4bb3281501979fbc92e",
         "third-party/upstream/modern-web-guidance/skills/modern-web-guidance/guides/webmcp/webmcp.md": "ed20a7cb5bb400b186e234ec0f4ffa0d923ded078447777ff42499cce902afa9"
       }
+    },
+    "humanizer-zh": {
+      "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "tag": null,
+      "source": "https://github.com/op7418/Humanizer-zh.git",
+      "subdir": ".",
+      "materializedLinks": [],
+      "adapterVersion": 5,
+      "generatorHash": "52816bfedb5aa47bc35be49aa7525db76f669c1ef0cdbfe57792334bb9b4d1df",
+      "configHash": "7b10eeb18426f955237031144b132b4ddae0cc3f03d071999b375bc969d808f6",
+      "files": {
+        "skills/third-party/humanizer-zh/UPSTREAM.md": "95ac562c4b39c83dfe1b2405dbfe420620738093b3457f3af55c5b6faf063b27",
+        "skills/third-party/humanizer-zh/humanizer-zh/LICENSE": "aa00e74769e1b9d8e7fa7094dbfcca9b129a0ded6dce1cf4da050b99146d2fa7",
+        "skills/third-party/humanizer-zh/humanizer-zh/SKILL.md": "95627fd4437d886f98032ccc62d79136e6310f1fc04e354bb86431795ff206df",
+        "third-party/upstream/humanizer-zh/LICENSE": "aa00e74769e1b9d8e7fa7094dbfcca9b129a0ded6dce1cf4da050b99146d2fa7",
+        "third-party/upstream/humanizer-zh/SKILL.md": "95627fd4437d886f98032ccc62d79136e6310f1fc04e354bb86431795ff206df"
+      }
+    },
+    "gh": {
+      "commit": "9171e63e7e6028db976bd064d9f65ce62c93d2ff",
+      "tag": "v2.106.1",
+      "source": "https://github.com/cli/cli.git",
+      "subdir": ".",
+      "materializedLinks": [],
+      "adapterVersion": 5,
+      "generatorHash": "52816bfedb5aa47bc35be49aa7525db76f669c1ef0cdbfe57792334bb9b4d1df",
+      "configHash": "e032a5fcbc21eef6c88fcd8774208ef448e327bd9d3d286396a125bae1f427a5",
+      "files": {
+        "skills/third-party/gh/UPSTREAM.md": "a9e3deb10a7c1a58a0288cc5f364def889f6a4b2db26bb6bf0a7cde364d0e033",
+        "skills/third-party/gh/gh/LICENSE": "6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f",
+        "skills/third-party/gh/gh/SKILL.md": "fd37ad603ee43eb03adb44985e57c5fef023b618704841314d942c05d043286b",
+        "third-party/upstream/gh/LICENSE": "6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f",
+        "third-party/upstream/gh/skills/gh/SKILL.md": "fd37ad603ee43eb03adb44985e57c5fef023b618704841314d942c05d043286b"
+      }
+    },
+    "drawio-mcp": {
+      "commit": "a180a6306781f224fd7108e0c634b9a9d698202b",
+      "tag": null,
+      "source": "https://github.com/jgraph/drawio-mcp.git",
+      "subdir": ".",
+      "materializedLinks": [],
+      "adapterVersion": 5,
+      "generatorHash": "52816bfedb5aa47bc35be49aa7525db76f669c1ef0cdbfe57792334bb9b4d1df",
+      "configHash": "97f07d0f53f31ee3bfed5623ebe7f05aab4a235735bcba12bad68edf8c8ce7e2",
+      "files": {
+        "skills/third-party/drawio-mcp/UPSTREAM.md": "9929c9fbf9681e44df61cdd4348705c21ef9eb272f700356910d204349a3fc7d",
+        "skills/third-party/drawio-mcp/drawio/LICENSE": "006e61a1b8c97620d75ceacc283de7a363d78da7da9a5b92203324c40feb7232",
+        "skills/third-party/drawio-mcp/drawio/SKILL.md": "9d029102d7bc2af063ccc8eeddf372443f6982e99ed964e602d31b3ca3a7f740",
+        "skills/third-party/drawio-mcp/drawio/scripts/find-shapes.js": "374010b6c82387c552dd9ce0207d784b0229015d96e2bef1856bb3745a943944",
+        "skills/third-party/drawio-mcp/drawio/scripts/mermaid-to-drawio.js": "eedf10404ffbb0f8b8feeb88b329866062479be723abbc59deba5aee1b4e5e6e",
+        "third-party/upstream/drawio-mcp/LICENSE": "006e61a1b8c97620d75ceacc283de7a363d78da7da9a5b92203324c40feb7232",
+        "third-party/upstream/drawio-mcp/plugins/claude-code/skills/drawio/SKILL.md": "9d029102d7bc2af063ccc8eeddf372443f6982e99ed964e602d31b3ca3a7f740",
+        "third-party/upstream/drawio-mcp/plugins/claude-code/skills/drawio/scripts/find-shapes.js": "374010b6c82387c552dd9ce0207d784b0229015d96e2bef1856bb3745a943944",
+        "third-party/upstream/drawio-mcp/plugins/claude-code/skills/drawio/scripts/mermaid-to-drawio.js": "eedf10404ffbb0f8b8feeb88b329866062479be723abbc59deba5aee1b4e5e6e"
+      }
+    },
+    "react-doctor": {
+      "commit": "695e46eee203a5d1855020191aa7e9c010a1250e",
+      "tag": "v2.4.0",
+      "source": "https://github.com/millionco/react-doctor.git",
+      "subdir": ".",
+      "materializedLinks": [],
+      "adapterVersion": 5,
+      "generatorHash": "52816bfedb5aa47bc35be49aa7525db76f669c1ef0cdbfe57792334bb9b4d1df",
+      "configHash": "3a302093b01fa35d7fdeb77c785f0ccd0b33bf5fa7c00cb842c7f92b24e38c8c",
+      "files": {
+        "skills/third-party/react-doctor/UPSTREAM.md": "027481dae624038ff17cc7a6f97852fc418831998514b7af8f6358513a669a57",
+        "skills/third-party/react-doctor/react-doctor/LICENSE": "aa9b278de35d20d320e40789db8b3e242096ed4a89c5aaf8fbe23a5e55c08ff1",
+        "skills/third-party/react-doctor/react-doctor/SKILL.md": "9efaa6a77162e0aafa75bcb1ac18f162631a9028d646a3cb2367423073517927",
+        "skills/third-party/react-doctor/react-doctor/references/explain.md": "237dd81672c858c8c52325bafeefdde2d5b842c9a98c2ea6a820534a0df8e927",
+        "third-party/upstream/react-doctor/LICENSE": "aa9b278de35d20d320e40789db8b3e242096ed4a89c5aaf8fbe23a5e55c08ff1",
+        "third-party/upstream/react-doctor/skills/react-doctor/SKILL.md": "9efaa6a77162e0aafa75bcb1ac18f162631a9028d646a3cb2367423073517927",
+        "third-party/upstream/react-doctor/skills/react-doctor/references/explain.md": "237dd81672c858c8c52325bafeefdde2d5b842c9a98c2ea6a820534a0df8e927"
+      }
     }
   }
 }
