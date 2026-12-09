@@ -77,7 +77,7 @@
       "paths": [".claude/skills", "LICENSE"],
       "ref": "a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5",
       "skillsRoot": ".claude/skills",
-      "archive": false,
+      "archive": "third-party/upstream/ui-ux-pro-max-skill",
       "target": "skills/third-party/ui-ux-pro-max-skill",
       "reviewedSlashTokens": {
         "largest": "Prose separator in \"Dynamic Type/largest system text size\", not a command",
@@ -93,7 +93,7 @@
         }
       ],
       "limitations": [
-        "All 7 skills are published, matching the upstream plugin manifest and `uipro init`; no snapshot is archived because nothing else is needed.",
+        "All 7 skills are published, matching the upstream plugin manifest and `uipro init`; the byte-exact v2.15.0 .claude/skills and LICENSE stay in the archive because the published ui-ux-pro-max/SKILL.md is patched.",
         "ui-ux-pro-max/SKILL.md runs search.py relative to the skill folder instead of the Claude-plugin-only ${CLAUDE_PLUGIN_ROOT} path.",
         "Scripts need Python 3 (standard library only) as python, python3 or py -3; design needs third-party image API keys (GEMINI, MuAPI, UberLLM, Atlas)."
       ]
