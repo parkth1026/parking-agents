@@ -28,15 +28,17 @@ function linkNumber(block, fullName, kind) {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-export function parseTrending(html, expectedCount = 20) {
+// expectedCount = Top-N 上限；minCount = 残缺判定下限。
+// 2026-11 起 GitHub weekly 榜常只出 13–19 行（live 与多份 Wayback 快照一致，
+// article 总数与 Box-row 匹配数相等，非解析漏行）：介于下限与上限之间视为真实短榜，
+// 全量收录；< minCount 仍判页面异常/存档残缺并拒绝。
+export function parseTrending(html, expectedCount = 20, minCount = 10) {
   if (!html.includes("Box-row")) {
     throw new ParseError('页面不含 Box-row 区块——trending 页面改版或返回了错误页（限流/登录墙）');
   }
   const blocks = html.match(/<article class="Box-row"[\s\S]*?<\/article>/g) ?? [];
-  // 少于期望=页面异常/存档残缺，拒绝；多于期望（Wayback 存档常见 21-22 行）取前 N，
-  // 与 live 榜单「取 top 20」语义一致
-  if (blocks.length < expectedCount) {
-    throw new ParseError(`解析到 ${blocks.length} 个仓库区块，少于期望的 ${expectedCount} 个——页面结构异常或存档残缺`);
+  if (blocks.length < minCount) {
+    throw new ParseError(`解析到 ${blocks.length} 个仓库区块，少于下限 ${minCount} 个——页面结构异常或存档残缺`);
   }
   const rows = blocks.slice(0, expectedCount);
 

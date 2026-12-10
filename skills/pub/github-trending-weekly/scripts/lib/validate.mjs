@@ -14,7 +14,8 @@ export function validateWeek(doc, { expectedCount = 20 } = {}) {
   if (doc?.staleAt !== undefined && (typeof doc.staleAt !== 'string' || !Number.isFinite(Date.parse(doc.staleAt)))) errs.push('staleAt 必须是 ISO 时间');
   if (doc?.staleReason !== undefined && typeof doc.staleReason !== 'string') errs.push('staleReason 必须是字符串');
   if (!Array.isArray(doc?.repos)) { errs.push("repos 不是数组"); return errs; }
-  if (doc.repos.length !== expectedCount) errs.push(`repos 条数 ${doc.repos.length} ≠ ${expectedCount}`);
+  // expectedCount 为上限（GitHub 短榜周可少于 20，见 parse-html 门禁说明）
+  if (doc.repos.length > expectedCount) errs.push(`repos 条数 ${doc.repos.length} 超过上限 ${expectedCount}`);
 
   doc.repos.forEach((r, i) => {
     const w = where(i);

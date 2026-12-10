@@ -56,15 +56,22 @@ const T1 = mkws("t1");
   check("无 language 仓库为 null", mcp?.language === null);
 }
 
-console.log("== T2/AC-2 页面结构异常必须拒绝 ==");
+console.log("== T2/AC-2 页面结构异常必须拒绝（短榜放行、残缺拦截）==");
 {
   const html = readFileSync(join(FIXTURES, "trending-weekly.html"), "utf8");
   const ws = mkws("t2");
+  // 2026-11 起 GitHub weekly 榜常只有 13–19 行：19 块视为真实短榜，全量收录
   const fewer = html.replace(/<article class="Box-row"[\s\S]*?<\/article>/, "");
   writeFileSync(join(ws, "fewer.html"), fewer);
   const r1 = run("fetch-trending.mjs", ["--workspace", ws, "--html", join(ws, "fewer.html"), "--week", "2026-W36"]);
-  check("条数 19≠20 → exit 1 且 stderr 指明", r1.status === 1 && /19/.test(r1.err) && /期望/.test(r1.err));
-  check("条数异常时不写数据文件", !existsSync(join(ws, "data", "weeks", "2026-W36.json")));
+  check("19 块（GitHub 短榜）→ exit 0 且全量收录", r1.status === 0 && readWeek(ws, "2026-W36").repos.length === 19);
+
+  let removed = 0;
+  const broken = html.replace(/<article class="Box-row"[\s\S]*?<\/article>/g, (m) => (removed++ < 12 ? "" : m));
+  writeFileSync(join(ws, "broken.html"), broken);
+  const r1b = run("fetch-trending.mjs", ["--workspace", ws, "--html", join(ws, "broken.html"), "--week", "2026-W35"]);
+  check("8 块 < 下限 10 → exit 1 且 stderr 指明", r1b.status === 1 && /8/.test(r1b.err) && /下限/.test(r1b.err));
+  check("条数异常时不写数据文件", !existsSync(join(ws, "data", "weeks", "2026-W35.json")));
 
   // 精确定位第一个 stargazers 链接内的数字，避免误伤文章外的同串
   const badNum = html.replace(/(\/tt-a1i\/archify\/stargazers"[^>]*>\s*(?:<svg[\s\S]*?<\/svg>)\s*)41,614/, "$1N/A");
