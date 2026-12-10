@@ -8,11 +8,13 @@
     "check:repo": "node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/third-party/mattpocock-skills/engineering --bootstrap none --allow skills/third-party/mattpocock-skills/ && node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/third-party/mattpocock-skills/productivity --bootstrap none --allow skills/third-party/mattpocock-skills/ && node skills/in-progress/making-skills-cross-platform/scripts/check-skill-repo.mjs . --skills skills/pub --bootstrap none",
     "install:skills": "node scripts/install-skills.mjs --target both",
     "uninstall:skills": "node scripts/uninstall-skills.mjs --target both",
+    "skill-manager": "node scripts/skill-manager.mjs",
+    "test:skill-manager": "node --test apps/skill-manager/test/*.test.mjs",
     "evals": "node scripts/run-evals.mjs",
     "test:aes-qa-screenshot-evidence": "node skills/workflow/aes-qa/run-tests.mjs --contract screenshot-evidence --json",
     "test:upstream-sync": "node --test tests/skills/test-upstream-sync.mjs tests/skills/test-pstack-runtime.mjs && node .agents/skills/upstream-skills/run-tests.mjs",
     "check:upstream-sync": "node scripts/sync-upstream-skills.mjs check --source all",
-    "test": "npm run test:aes-qa-screenshot-evidence && node tests/skills/test-skill-discovery.mjs && node tests/skills/test-install-skills.mjs && node tests/skills/test-no-tool-names.mjs && npm run test:upstream-sync && npm run check:upstream-sync && node tests/hooks/test-session-start.mjs && node --experimental-strip-types --test tests/pi/test-pi-extension.mjs && node --test tests/harnesses/test-harness-manifests.mjs && node scripts/bump-version.mjs --check && node scripts/bump-version.mjs --audit && npm run check:repo"
+    "test": "npm run test:aes-qa-screenshot-evidence && node tests/skills/test-skill-discovery.mjs && node tests/skills/test-install-skills.mjs && npm run test:skill-manager && node tests/skills/test-no-tool-names.mjs && npm run test:upstream-sync && npm run check:upstream-sync && node tests/hooks/test-session-start.mjs && node --experimental-strip-types --test tests/pi/test-pi-extension.mjs && node --test tests/harnesses/test-harness-manifests.mjs && node scripts/bump-version.mjs --check && node scripts/bump-version.mjs --audit && npm run check:repo"
   },
   "license": "MIT",
   "author": "piaotonghu <pb763396199@gmail.com>",

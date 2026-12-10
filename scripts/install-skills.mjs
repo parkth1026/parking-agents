@@ -27,6 +27,7 @@
  * skills inside in-progress).
  */
 
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline/promises";
@@ -70,7 +71,15 @@ function usage() {
   --skills a,b,c                只装指定技能（绕过套档排除，可跨分类；
                                  同上，只动选中项，不做套装外清除）
   --dry-run                     只报告，不改任何东西
-  --list                        按分类列出技能与各套档是否包含，然后退出`);
+  --list                        按分类列出技能与各套档是否包含，然后退出
+  --ui                          直接启动图形管理界面（管理全部 Agent 的技能与 System Prompt）`);
+}
+
+function launchManagerUi() {
+  const result = spawnSync(process.execPath, [join(repoRoot, "scripts", "skill-manager.mjs")], {
+    stdio: "inherit",
+  });
+  return result.status ?? 0;
 }
 
 const TARGET_KEYS = Object.keys(TARGETS);
@@ -83,7 +92,7 @@ const TARGET_LABELS = {
 const keysLabel = (keys) => keys.map((k) => TARGET_LABELS[k]).join(" + ");
 
 function parseArgs(argv) {
-  const options = { target: null, set: null, dryRun: false, only: null, skillNames: null, list: false };
+  const options = { target: null, set: null, dryRun: false, only: null, skillNames: null, list: false, ui: false };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     const value = () => {
@@ -93,6 +102,7 @@ function parseArgs(argv) {
     };
     if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--list") options.list = true;
+    else if (arg === "--ui" || arg === "--manager") options.ui = true;
     else if (arg === "--target") options.target = value();
     else if (arg === "--set") options.set = value();
     else if (arg === "--only") options.only = value();
@@ -195,9 +205,14 @@ async function interactiveTui() {
         : []),
       { value: "both", label: "agents + claude", hint: "不含可选宿主" },
       { value: "all", label: "全部目标", hint: keysLabel(TARGET_KEYS) },
+      { value: "ui", label: "打开图形管理界面（Web UI）", hint: "可视化管理全部 Agent 的技能与 System Prompt" },
     ],
   });
   if (clack.isCancel(target)) return cancelled();
+  if (target === "ui") {
+    clack.outro("正在启动图形管理界面…");
+    return launchManagerUi();
+  }
   const targetRequest = target === "default" ? null : target;
   const targetKeys = resolveTargetKeys(targetRequest);
 
@@ -217,6 +232,16 @@ async function interactiveTui() {
   if (clack.isCancel(confirmed) || !confirmed) return cancelled("已取消，未做任何改动。");
 
   const failed = runInstall({ target: targetRequest, set, dryRun: false, only: null, skillNames: null });
+  if (!failed) {
+    const openUi = await clack.confirm({
+      message: "安装完成。要顺便打开图形管理界面管理其他 Agent 或 System Prompt 吗？",
+      initialValue: false,
+    });
+    if (!clack.isCancel(openUi) && openUi) {
+      clack.outro("正在启动图形管理界面…");
+      return launchManagerUi();
+    }
+  }
   clack.outro(failed ? "安装结束：有失败项，见上方日志" : "安装完成 ✓");
   return failed ? 1 : 0;
 }
@@ -285,8 +310,13 @@ async function interactivePlain() {
     console.log(wbLine);
     console.log(gmLine);
     console.log("  [6] 全部目标" + allHint);
+    console.log("  [g] 打开图形管理界面（管理全部 Agent 的技能与 System Prompt）");
     console.log("  [0] 默认 = " + keysLabel(defaultKeys) + "（回车）");
-    const targetAnswer = await ask("选择 [0-6]（回车=0）: ", ["0", "1", "2", "3", "4", "5", "6"], "0");
+    const targetAnswer = await ask("选择 [0-6/g]（回车=0）: ", ["0", "1", "2", "3", "4", "5", "6", "g", "G"], "0");
+    if (targetAnswer.toLowerCase() === "g") {
+      rl.close();
+      return launchManagerUi();
+    }
 
     console.log("\n② 套档:");
     console.log(`  [1] 默认       (${setCount("default")} 个，排除 deprecated + in-progress)（默认）`);
@@ -334,6 +364,9 @@ try {
   if (options.list) {
     listMode(discoverRepoSkills());
     process.exit(0);
+  }
+  if (options.ui) {
+    process.exit(launchManagerUi());
   }
   const target = options.target ?? null; // null = default: agents+claude+(workbuddy/gemini if detected)
   const set = options.set ?? "default";

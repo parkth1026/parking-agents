@@ -1,0 +1,40 @@
+@reference "./theme.css";
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+}
+
+/* 技能矩阵：首列与表头吸附，横向可滚。 */
+.matrix-scroll {
+  overflow: auto;
+  max-height: calc(100vh - 13rem);
+}
+.matrix-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--card);
+}
+.matrix-scroll .sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--card);
+}
+.matrix-scroll thead th.sticky-col {
+  z-index: 3;
+}
+
+.prompt-editor {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  tab-size: 2;
+}

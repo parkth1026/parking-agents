@@ -19,6 +19,8 @@
       "third-party/upstream",
       "evals/ceo-copilot-workspace",
       "skills/pub/github-trending-weekly/fixtures",
+      "apps/skill-manager/package.json",
+      "apps/skill-manager/package-lock.json",
       ".version-bump.json",
       "scripts/bump-version.mjs"
     ]

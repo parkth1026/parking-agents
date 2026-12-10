@@ -52,7 +52,18 @@ node scripts/install-skills.mjs --set default   # 目标缺省 = agents + claude
 - `--target agents|claude|workbuddy|gemini|both|all` —— both=agents+claude（旧语义不变）；all=含 workbuddy、gemini 的全部目标；**缺省**为 agents + claude，另当 `~/.workbuddy/skills` 存在时自动附加 workbuddy，当 `~/.gemini/config` 存在时自动附加 gemini（安装到 `~/.gemini/config/skills/<技能名>/SKILL.md`）
 - `--set default|progress|all` —— 三档套装：**default** 排除 deprecated + in-progress；**progress** 排除 deprecated；**all** 全装
 - `--only <分类>` / `--skills a,b,c` —— 显式选择，**绕过套档排除**（如 `--only deprecated`、`--skills cpu-monitor` 能选中 in-progress 里的技能）
-- `--dry-run` 只报告；`--list` 按分类列出技能与各套档是否包含
+- `--dry-run` 只报告；`--list` 按分类列出技能与各套档是否包含；`--ui` 直接启动图形管理界面
+
+**图形管理界面（Web UI）**：默认双击 `install-skills.cmd` / `install-skills.command` 仍先进 CLI 交互菜单，菜单里可直接选「打开图形管理界面」，或在 CLI 安装完成后顺手进入界面；也可以直接运行：
+
+```bash
+npm run skill-manager            # 等价于 node scripts/skill-manager.mjs 或 install-skills.mjs --ui
+```
+
+首次启动会自动在 `apps/skill-manager/` 下安装前端依赖并构建，随后启动只监听 `127.0.0.1` 的本地服务（带会话令牌与 Host 校验）并打开浏览器。界面支持：
+- **技能矩阵**：覆盖本机已装的 14 个主流 Agent + 共享 `~/.agents`（显示本仓链接 / 外来技能 / 经共享生效 / 多目录重复 / 坏链接），支持单格安装/移除（含外来技能，真实目录移到 `skills-backup-<ts>/` 可恢复）以及按套档预览并批量同步；
+- **System Prompt 编辑**：统一查看和编辑各 Agent 用户级指令文件（`CLAUDE.md`、`AGENTS.md`、`AGENTS.override.md`、`GEMINI.md`、`copilot-instructions.md`、`SYSTEM.md` 等），保存前自动备份到 `~/.parking-agents/backups/prompts/`，保留原文件 BOM/CRLF，外部修改时 409 拦截不覆盖；
+- **Agent 与目录体检**：展示每个 Agent 的路径核实状态（已核实 / 仅本机观察 / 未核实）与一键清理坏链接。
 
 每个技能一条 junction 指向 `skills/<分类>/<名字>/`，agent 直读工作区、永不漂移；**整档安装**（菜单或 `--set`）会把套装外的本仓旧链接一并收走（从 all 档切回 default 档时 deprecated/in-progress 链接自动清除），`--only` / `--skills` 则是外科手术式选择、只动选中项。已存在的真实目录先挪进 `skills-backup-<ts>/`；每次安装附带体检：清死链、报告异常项，lark-* 等外来链接不动，WorkBuddy 的 `_bm_*.json`、Claude 的 `.trash` 等宿主自管文件不报不碰。POSIX 下退化为普通 symlink。
 
