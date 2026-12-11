@@ -39,3 +39,4 @@
 | 日期 | 改了什么 | 轮次结果 | 拆分建议 |
 | --- | --- | --- | --- |
 | 2026-12-11 | 孵化首版：总入口、worker.md、feature / bug-fix / skill-authoring 三个 playbook（#249） | 首版，无对照 | — |
+| 2026-12-12 | #250 历史票回放（#143 bug-fix、#244 feature），记录与盲评见 `evals/replay/`；AC-7（即 #250 的 AC-2）未满足，劣化 2 项转 #253、#254 | 有 vs 无 parking-mode：0 胜 2 负 4 平 | — |

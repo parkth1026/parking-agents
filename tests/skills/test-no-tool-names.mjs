@@ -84,6 +84,9 @@ const ALLOWLIST = [
 	// tool name would fork it and fail `check`. Host behavior is labelled NOT_RUN
 	// in each sync report. check:repo mirrors this with --allow on each Matt group it scans.
 	"skills/third-party/",
+	// Replay records are verbatim session timelines (tool calls of the replayed
+	// session), not instructions to an agent; tool names there are data.
+	".agents/skills/parking-mode/evals/replay/",
 	// Subject matter IS the tool-name vocabulary: this deprecated skill
 	// converts between harness tool tables. Exempt by location (dev side)
 	// before the reorg moved it into the tree; check:repo does not scan
