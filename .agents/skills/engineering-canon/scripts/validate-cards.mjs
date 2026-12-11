@@ -3,7 +3,7 @@
 // 退出码：0 PASS，1 FAIL / WIKI_UNREACHABLE / CONFIG_INVALID / USAGE。
 import fs from "node:fs";
 import path from "node:path";
-import { DOMAIN_TAGS, emit, findPage, loadCards, parseCli, resolveWiki, toRegex } from "./lib/core.mjs";
+import { DOMAIN_TAGS, citation, emit, findPage, loadCards, parseCli, resolveWiki, toRegex } from "./lib/core.mjs";
 
 const USAGE = "用法: node scripts/validate-cards.mjs [--cards-dir <dir>] [--wiki-dir <dir>]";
 // 卡片任一文本字段与对应 wiki 页正文的最长公共子串不得超过此长度。
@@ -89,7 +89,7 @@ function wikiErrors(card, readPage) {
   for (const e of card.evidence) {
     const page = readPage(e.wikiPage);
     if (!page) { errs.push(`evidence.wikiPage 在参考层不存在：${e.wikiPage}`); continue; }
-    const anchor = e.source.startsWith("B") ? `${e.source} p.${e.pages}` : `${e.source} ${e.pages}`;
+    const anchor = citation(e);
     if (!page.text.includes(anchor)) errs.push(`锚点「${anchor}」不在页 ${e.wikiPage} 中`);
     for (const [field, text] of prose) {
       const run = firstSharedRun(text, page.runs);

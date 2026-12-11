@@ -18,10 +18,14 @@ export const DOMAIN_TAGS = [
 
 const WIKI_SUBDIRS = ["terms", "concepts", "entities", "sources"];
 
+// 同步写 fd 1：stdout 是 POSIX 管道时异步写会被紧随的 process.exit 截断。
 export function emit(result, code) {
-  process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+  fs.writeSync(1, JSON.stringify(result, null, 2) + "\n");
   process.exit(code);
 }
+
+// 书籍来源按页码引用（B28 p.500），非书籍来源按章节引用（E001 §结论）。
+export const citation = (e) => (e.source.startsWith("B") ? `${e.source} p.${e.pages}` : `${e.source} ${e.pages}`);
 
 export function parseCli(argv, options, usage) {
   try {

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// 黑盒回归：只经 CLI 观察输出与退出码。知识来自同级 engineering-canon 的真实卡片。
+// HOME 指向临时目录，避免读到本机真实配置与状态。
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,115 +21,51 @@ function check(name, condition, detail = "") {
   }
 }
 
+const sandbox = mkdtempSync(join(tmpdir(), "lexicon-unit-"));
+const home = join(sandbox, "home");
+mkdirSync(home);
+
 function runScript(scriptRel, args = [], extraEnv = {}) {
   const res = spawnSync(process.execPath, [join(SKILL_DIR, scriptRel), ...args], {
     cwd: SKILL_DIR,
-    env: { ...process.env, ...extraEnv },
+    env: { ...process.env, HOME: home, USERPROFILE: home, SKILL_ENV: "", ...extraEnv },
     encoding: "utf8",
     windowsHide: true,
   });
-  return {
-    code: res.status ?? 1,
-    stdout: res.stdout ?? "",
-    stderr: res.stderr ?? "",
-  };
+  return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
 
-const sandbox = mkdtempSync(join(tmpdir(), "lexicon-unit-"));
+const mine = (args, env) => runScript("scripts/mine-transcripts.mjs", args, env);
+const json = (run) => JSON.parse(run.stdout);
+
+function session(file, cwd, ...messages) {
+  writeFileSync(file, [
+    JSON.stringify({ type: "session_meta", payload: { cwd } }),
+    ...messages.map((m) => JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: m } })),
+  ].join("\n") + "\n", "utf8");
+  return file;
+}
+
 try {
-  const emptyEnvFile = join(sandbox, "missing-env.json");
-  writeFileSync(emptyEnvFile, "{}\n", "utf8");
+  console.log("AC-1 知识来源改为 engineering-canon：");
+  const badCfg = join(sandbox, "bad-canon.json");
+  writeFileSync(badCfg, JSON.stringify({ canonScript: join(sandbox, "no-such", "canon.mjs") }), "utf8");
+  const noCanon = mine(["--mode", "status"], { SKILL_ENV: badCfg });
+  check("找不到 canon.mjs 时退出码 1 并给出安装指引",
+    noCanon.code === 1 && noCanon.stderr.includes("engineering-canon") && noCanon.stderr.includes("canonScript"));
 
-  console.log("AC-1 词库索引与失败关闭：");
-  const noConfigRun = runScript("scripts/index-wiki.mjs", ["--stats"], { SKILL_ENV: emptyEnvFile });
-  check("缺 wikiTermsDir 时退出码 1 且打印配置引导",
-    noConfigRun.code === 1 && noConfigRun.stderr.includes("配置引导"));
+  const statusRun = mine(["--mode", "status", "--state-file", join(sandbox, "empty-state.json")]);
+  check("默认从同级 engineering-canon 载入全部卡片",
+    statusRun.code === 0 && json(statusRun).scoreboard.totalCards >= 12, statusRun.stderr);
 
-  const fakeWiki = join(sandbox, "wiki-terms");
-  mkdirSync(fakeWiki, { recursive: true });
-  writeFileSync(join(fakeWiki, "术语索引.md"), [
-    "| 术语 · 来源 | 术语 · 来源 |",
-    "| --- | --- |",
-    "| [Idempotence](Idempotence.md) (幂等性) · [B28](../sources/B28.md) | [Circuit Breaker](Circuit%20Breaker.md) (到期停止机制) · [B04](../sources/B04.md) |",
-    "| [Bulkheads](Bulkheads.md) (舱壁隔离) · [B30](../sources/B30.md) | [Choreography and Orchestration](Choreography%20and%20Orchestration.md) (编舞与编排) · [B23](../sources/B23.md) |",
-  ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(fakeWiki, "Idempotence.md"), [
-    "---",
-    'title: "Idempotence"',
-    'sources: ["B28 Designing Data-Intensive Applications"]',
-    "---",
-    "# Idempotence",
-    "**Idempotence (幂等性)**",
-    "## 术语定义",
-    "操作执行多次与执行一次的效果相同。 [B28 p.500](../../raw#p-500)",
-    "## 原则",
-    "给输入保留稳定标识，跳过已生效更新。 [B28 p.500](../../raw#p-500)",
-    "## 最佳实践",
-    "将唯一标识与结果原子存放并在重放时核对。",
-    "## 原书例子",
-    "Kafka 消费记录 offset 防重算。",
-    "## 对照术语",
-    "- [[Compensating Update]]",
-  ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(fakeWiki, "Circuit Breaker.md"), [
-    "---",
-    'title: "Circuit Breaker"',
-    'sources: ["B04 Shape Up"]',
-    "---",
-    "**Circuit Breaker (到期停止机制)**",
-    "## 术语定义",
-    "固定周期结束未交付的项目默认停损不顺延。 [B04 p.82](../../raw#p-82)",
-    "## 最佳实践",
-    "设定明确时间盒，超期退回重塑。",
-  ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(fakeWiki, "Bulkheads.md"), [
-    "---",
-    'title: "Bulkheads"',
-    'sources: ["B30 Building Microservices"]',
-    "---",
-    "**Bulkheads (舱壁隔离)**",
-    "## 术语定义",
-    "隔离局部连接池防止单一慢下游耗尽全局资源。 [B30 p.311](../../raw#p-311)",
-    "## 最佳实践",
-    "按每个下游切分独立并发池与超时。",
-  ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(fakeWiki, "Choreography and Orchestration.md"), [
-    "---",
-    'title: "Choreography and Orchestration"',
-    'sources: ["B23 Fundamentals of Software Architecture"]',
-    "---",
-    "**Choreography and Orchestration (编舞与编排)**",
-    "## 术语定义",
-    "Orchestration 由独立协调组件管理工作流。 [B23 p.203](../../raw#p-203)",
-    "## 最佳实践",
-    "多阶段复杂错误恢复提炼局部协调器。",
-  ].join("\n") + "\n", "utf8");
-
-  const statsRun = runScript("scripts/index-wiki.mjs", ["--wiki-dir", fakeWiki, "--stats"]);
-  const statsJson = JSON.parse(statsRun.stdout);
-  check("index-wiki 正确统计词条数与索引链接",
-    statsRun.code === 0 && statsJson.totalTerms === 4 && statsJson.indexedLinks === 4);
-
-  const lookupRun = runScript("scripts/index-wiki.mjs", ["--wiki-dir", fakeWiki, "--lookup", "重复发过来别算两次账"]);
-  const lookupJson = JSON.parse(lookupRun.stdout);
-  check("index-wiki 支持按口语症状反查原书页码与对照词",
-    lookupRun.code === 0
-    && lookupJson.matchedConceptRules[0]?.conceptId === "Idempotence"
-    && lookupJson.matchedConceptRules[0]?.pageCitations.includes("B28 p.500")
-    && lookupJson.matchedConceptRules[0]?.contrasts.includes("Compensating Update"));
-
-  console.log("AC-2 输入边界过滤与幂等重扫：");
+  console.log("AC-2/AC-3 输入边界过滤、acp-temp 噪声与幂等重扫：");
   const allowedProject = join(sandbox, "allowed-project");
   const outsideProject = join(sandbox, "unrelated-chat");
   const sessionsRoot = join(sandbox, "sessions");
   const grillingRoot = join(allowedProject, "grilling-records");
-  const evalSubdir = join(sessionsRoot, "evals");
   mkdirSync(join(grillingRoot, "case-1", "1-interview"), { recursive: true });
-  mkdirSync(evalSubdir, { recursive: true });
+  mkdirSync(join(sessionsRoot, "evals"), { recursive: true });
+  mkdirSync(join(sessionsRoot, "acp-temp", "run-1"), { recursive: true });
 
   writeFileSync(join(grillingRoot, "case-1", "manifest.json"), JSON.stringify({
     created_at: "2026-12-01T10:00:00Z",
@@ -138,102 +76,125 @@ try {
     JSON.stringify({ ts: "2026-12-01T10:06:00Z", user: "未反对" }),
   ].join("\n") + "\n", "utf8");
 
+  const idemQuote = "同一个请求重复发过来别算两次账";
   writeFileSync(join(sessionsRoot, "subagent.jsonl"), [
     JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject, source: { subagent: "review" } } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "同一个请求重复发过来别算两次账" } }),
+    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: idemQuote } }),
   ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(sessionsRoot, "worker-kickoff.jsonl"), [
-    JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Read /abs/poteto-mode/worker.md before anything else.\n同一个请求重复发过来别算两次账" } }),
-  ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(sessionsRoot, "outside.jsonl"), [
-    JSON.stringify({ type: "session_meta", payload: { cwd: outsideProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "同一个请求重复发过来别算两次账" } }),
-  ].join("\n") + "\n", "utf8");
-
-  writeFileSync(join(evalSubdir, "probe.jsonl"), [
-    JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "同一个请求重复发过来别算两次账" } }),
-  ].join("\n") + "\n", "utf8");
+  session(join(sessionsRoot, "worker-kickoff.jsonl"), allowedProject, `Read /abs/poteto-mode/worker.md before anything else.\n${idemQuote}`);
+  session(join(sessionsRoot, "outside.jsonl"), outsideProject, idemQuote);
+  session(join(sessionsRoot, "evals", "probe.jsonl"), allowedProject, idemQuote);
+  session(join(sessionsRoot, "acp-temp", "run-1", "probe.jsonl"), allowedProject, idemQuote);
+  const liveSession = session(join(sessionsRoot, "live.jsonl"), allowedProject, "随便聊聊今天的进度安排还有什么");
 
   const stateFile = join(sandbox, "state.json");
   const envConfigPath = join(sandbox, "harness-lexicon.json");
   writeFileSync(envConfigPath, JSON.stringify({
-    wikiTermsDir: fakeWiki,
     stateFile,
     workspaceAllowlist: [allowedProject],
     grillingDirs: [grillingRoot],
     transcriptDirs: [sessionsRoot],
   }, null, 2), "utf8");
+  const env = { SKILL_ENV: envConfigPath };
 
-  const firstScan = runScript("scripts/mine-transcripts.mjs", ["--mode", "wrapup", "--json"], { SKILL_ENV: envConfigPath });
-  const firstJson = JSON.parse(firstScan.stdout);
-  check("严滤子代理、非白名单、evals 沙箱与单选点击，仅命中真实主会话原话",
+  const firstScan = mine(["--mode", "wrapup", "--json"], env);
+  const firstJson = json(firstScan);
+  check("严滤子代理、非白名单、evals 与 acp-temp 沙箱及单选点击，仅命中真实主会话原话",
     firstScan.code === 0
     && firstJson.status === "CARDS_READY"
-    && firstJson.newlyProcessedUtterances === 1
+    && firstJson.newlyProcessedUtterances === 2
     && firstJson.cards.length === 1
-    && firstJson.cards[0].conceptId === "Choreography and Orchestration"
-    && firstJson.cards[0].pageCitations.includes("B23 p.203"));
+    && firstJson.cards[0].cardId === "choreography-and-orchestration"
+    && firstJson.cards[0].pageCitations.includes("B23 p.203")
+    && firstJson.cards[0].counterExample.length > 0,
+    firstScan.stdout + firstScan.stderr);
+  check("首次全量扫描解析全部非噪声文件（evals 与 acp-temp 目录不进入遍历）",
+    firstJson.files.parsed === 4 && firstJson.files.skippedUnchanged === 0, JSON.stringify(firstJson.files));
 
-  const secondScan = runScript("scripts/mine-transcripts.mjs", ["--mode", "wrapup"], { SKILL_ENV: envConfigPath });
-  check("重复扫描同一语料完全幂等且 wrapup 零新命中时静默无输出",
-    secondScan.code === 0 && secondScan.stdout.trim() === "");
+  const secondScan = mine(["--mode", "wrapup", "--json"], env);
+  const secondJson = json(secondScan);
+  check("未变更的历史 .jsonl 二次运行全部跳过，结果幂等且静默",
+    secondScan.code === 0 && secondJson.files.parsed === 0 && secondJson.files.skippedUnchanged === 4
+    && secondJson.newlyProcessedUtterances === 0 && secondJson.status === "SILENT_NO_HITS",
+    JSON.stringify(secondJson.files));
 
-  console.log("AC-3 跨书同名消歧与 3 次主动使用自动毕业：");
-  const shapeUpSession = join(sessionsRoot, "homonym-shapeup.jsonl");
-  writeFileSync(shapeUpSession, [
-    JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "这次立项排期定死两周预算，时间到了没做完就直接停别无限拖" } }),
-  ].join("\n") + "\n", "utf8");
-  const shapeUpRun = runScript("scripts/mine-transcripts.mjs", ["--mode", "wrapup", "--session-file", shapeUpSession, "--json"], { SKILL_ENV: envConfigPath });
-  const shapeUpIds = JSON.parse(shapeUpRun.stdout).cards.map((c) => c.conceptId);
+  appendFileSync(liveSession, JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "超时重试别多创建一笔订单出来" } }) + "\n");
+  const appendJson = json(mine(["--mode", "wrapup", "--json"], env));
+  check("文件追加内容后只重解析该文件，新发言照常出卡",
+    appendJson.files.parsed === 1 && appendJson.newlyProcessedUtterances === 1
+    && appendJson.cards.map((c) => c.cardId).join() === "idempotence", JSON.stringify(appendJson));
 
-  const bulkheadSession = join(sessionsRoot, "homonym-bulkhead.jsonl");
-  writeFileSync(bulkheadSession, [
-    JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "外部慢接口超时卡死的时候别把整个服务并发池拖死" } }),
-  ].join("\n") + "\n", "utf8");
-  const bulkheadRun = runScript("scripts/mine-transcripts.mjs", ["--mode", "wrapup", "--session-file", bulkheadSession, "--json"], { SKILL_ENV: envConfigPath });
-  const bulkheadIds = JSON.parse(bulkheadRun.stdout).cards.map((c) => c.conceptId);
+  const widened = json(mine(["--mode", "wrapup", "--json", "--workspaces", `${allowedProject},${outsideProject}`], env));
+  check("白名单变化后游标失效、全部重读，先前被拒的会话这次被收进来",
+    widened.files.parsed === 4 && widened.files.skippedUnchanged === 0 && widened.newlyProcessedUtterances === 1,
+    JSON.stringify(widened));
+  const tracked = json(mine(["--mode", "status"], env)).concepts;
+  check("只有命中过的卡片才进状态账本",
+    Object.keys(tracked).sort().join() === "choreography-and-orchestration,idempotence", Object.keys(tracked).join());
 
-  check("排期停损与慢调用并发池按上下文互斥分流至 B04 Circuit Breaker 与 B30 Bulkheads",
-    shapeUpRun.code === 0 && bulkheadRun.code === 0
-    && shapeUpIds.length === 1 && shapeUpIds[0] === "Circuit Breaker (Shape Up)"
-    && bulkheadIds.length === 1 && bulkheadIds[0] === "Bulkheads");
+  console.log("AC-1 跨书同名消歧：");
+  const shapeUpRun = mine(["--mode", "wrapup", "--json", "--session-file",
+    session(join(sandbox, "homonym-shapeup.jsonl"), allowedProject, "这次立项排期定死两周预算，时间到了没做完就直接停别无限拖")], env);
+  const bulkheadRun = mine(["--mode", "wrapup", "--json", "--session-file",
+    session(join(sandbox, "homonym-bulkhead.jsonl"), allowedProject, "外部慢接口超时卡死的时候别把整个服务并发池拖死")], env);
+  const shapeUpIds = json(shapeUpRun).cards.map((c) => c.cardId);
+  const bulkheadIds = json(bulkheadRun).cards.map((c) => c.cardId);
+  check("排期停损与慢调用并发池按上下文分流至 B04 Circuit Breaker 与 B30 Bulkheads",
+    shapeUpIds.join() === "circuit-breaker--shape-up" && bulkheadIds.join() === "bulkheads"
+    && json(shapeUpRun).cards[0].termEn === "Circuit Breaker" && json(shapeUpRun).cards[0].sense === "Shape Up 到期停止");
 
-  const quizRun = runScript("scripts/mine-transcripts.mjs", ["--mode", "quiz", "--concept", "Idempotence", "--pass", "true"], { SKILL_ENV: envConfigPath });
-  const quizJson = JSON.parse(quizRun.stdout);
-  check("quiz 模式原子记录答题通过次数",
-    quizRun.code === 0 && quizJson.mastery.quiz_passes === 1 && quizJson.mastery.quiz_attempts === 1);
+  console.log("AC-3 quiz 对错改变出卡优先级：");
+  const digestIds = () => json(mine(["--mode", "digest", "--json"], env)).cards.map((c) => c.cardId);
+  const before = digestIds();
+  mine(["--mode", "quiz", "--concept", "circuit-breaker--shape-up", "--pass", "false"], env);
+  const afterFail = digestIds();
+  const passRun = mine(["--mode", "quiz", "--concept", "circuit-breaker--shape-up", "--pass", "true"], env);
+  const afterPass = digestIds();
+  check("答错的概念排到 digest 第一位",
+    before[0] !== "circuit-breaker--shape-up" && afterFail[0] === "circuit-breaker--shape-up", `${before} → ${afterFail}`);
+  check("答对后进入冷却，digest 不再出这张卡；quiz 记账含最近一次结果",
+    !afterPass.includes("circuit-breaker--shape-up")
+    && json(passRun).mastery.quiz_attempts === 2 && json(passRun).mastery.last_quiz.pass === true, `${afterPass}`);
+  check("quiz 用未知标识或非 true/false 的 --pass 时失败退出",
+    mine(["--mode", "quiz", "--concept", "Circuit Breaker (Shape Up)", "--pass", "true"], env).code === 1
+    && mine(["--mode", "quiz", "--concept", "idempotence", "--pass", "yes"], env).code === 1);
 
-  const gradSession = join(sessionsRoot, "graduate-idem.jsonl");
-  writeFileSync(gradSession, [
-    JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "第一处：回调写入必须保证幂等，按事件哈希判重" } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "第二处：脚本重跑需满足 Idempotence，不重复追加记录" } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "第三处：扣款接口补齐幂等键冲突校验并返回确定状态" } }),
-  ].join("\n") + "\n", "utf8");
-  runScript("scripts/mine-transcripts.mjs", ["--mode", "wrapup", "--session-file", gradSession, "--json"], { SKILL_ENV: envConfigPath });
+  console.log("毕业不变量：");
+  mine(["--mode", "wrapup", "--json", "--session-file", session(join(sandbox, "graduate-idem.jsonl"), allowedProject,
+    "第一处：回调写入必须保证幂等，按事件哈希判重",
+    "第二处：脚本重跑需满足 Idempotence，不重复追加记录",
+    "第三处：扣款接口补齐幂等键冲突校验并返回确定状态")], env);
+  const postGrad = json(mine(["--mode", "wrapup", "--json", "--session-file",
+    session(join(sandbox, "post-grad.jsonl"), allowedProject, "注意同一个通知重复发过来别算两次账")], env));
+  check("主动准确使用满 3 次后自动毕业，后续同类口语零打扰不出卡",
+    postGrad.scoreboard.graduated === 1 && postGrad.status === "SILENT_NO_HITS");
 
-  const postGradSession = join(sessionsRoot, "post-grad.jsonl");
-  writeFileSync(postGradSession, [
-    JSON.stringify({ type: "session_meta", payload: { cwd: allowedProject } }),
-    JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "注意同一个通知重复发过来别算两次账" } }),
-  ].join("\n") + "\n", "utf8");
-  const postGradRun = runScript("scripts/mine-transcripts.mjs", ["--mode", "wrapup", "--session-file", postGradSession, "--json"], { SKILL_ENV: envConfigPath });
-  const postGradJson = JSON.parse(postGradRun.stdout);
-  check("主动准确使用满 3 次后自动毕业，后续再出现同类口语零打扰不出卡",
-    postGradRun.code === 0
-    && postGradJson.scoreboard.graduated === 1
-    && postGradJson.status === "SILENT_NO_HITS"
-    && postGradJson.cards.length === 0);
+  console.log("v1 状态迁移：");
+  const v1State = join(sandbox, "v1-state.json");
+  writeFileSync(v1State, JSON.stringify({
+    schema_version: 1,
+    processed_utterances: { abc: true },
+    concepts: {
+      "Circuit Breaker (Shape Up)": { status: "learning", active_uses: 1, colloquial_hits: 2, quiz_passes: 0, quiz_attempts: 0, graduated_at: null, recent_quotes: [] },
+      Idempotence: { status: "graduated", active_uses: 3, colloquial_hits: 1, quiz_passes: 1, quiz_attempts: 1, graduated_at: "2026-12-10T00:00:00Z", recent_quotes: [] },
+      "Retired Concept": { status: "learning", active_uses: 0, colloquial_hits: 1, quiz_passes: 0, quiz_attempts: 0, graduated_at: null, recent_quotes: [] },
+    },
+  }), "utf8");
+  const migrated = json(mine(["--mode", "status", "--state-file", v1State]));
+  check("v1 旧键按 cardId 改名、掌握度原样保留，对不上卡片的旧键丢弃",
+    Object.keys(migrated.concepts).sort().join() === "circuit-breaker--shape-up,idempotence"
+    && migrated.concepts["circuit-breaker--shape-up"].colloquial_hits === 2
+    && migrated.concepts.idempotence.status === "graduated", JSON.stringify(Object.keys(migrated.concepts)));
 
-  console.log("AC-4 技能静态契约自检：");
+  const futureState = join(sandbox, "v9-state.json");
+  writeFileSync(futureState, JSON.stringify({ schema_version: 9, concepts: {} }), "utf8");
+  const future = mine(["--mode", "status", "--state-file", futureState]);
+  check("更高版本的状态文件直接报错，不当 v1 迁移", future.code === 1 && future.stderr.includes("版本 9"));
+
+  console.log("静态契约：");
   const skillMd = readFileSync(join(SKILL_DIR, "SKILL.md"), "utf8");
-  check("SKILL.md 无未完成 TODO 占位符", !/\[\s*TODO/i.test(skillMd));
+  check("SKILL.md 无未完成 TODO 占位符，且不再引用已删除的 index-wiki.mjs",
+    !/\[\s*TODO/i.test(skillMd) && !skillMd.includes("index-wiki"));
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

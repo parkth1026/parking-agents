@@ -89,6 +89,12 @@ const tests = {
     const r = run("canon.mjs", ["lookup", "--q", "Timeouts"], { ...ISOLATED_ENV, SKILL_ENV: path.join(TMP, "cfgdir") });
     assert.equal(r.out.layer, "reference");
   },
+  "cards 一次导出全部卡片": () => {
+    const { code, out } = canon("cards");
+    assert.equal(code, 0);
+    assert.equal(out.cards.length, CARD_FILES.length);
+    assert.deepEqual(out.cards.find((c) => c.cardId === "idempotence").citations, ["B28 p.500"]);
+  },
   "match 按口语触发命中，contextGuard 缺上下文时不命中": () => {
     assert.deepEqual(canon("match", "--text", "超时重发别多创建订单").out.cards.map((c) => c.cardId), ["idempotence"]);
     assert.deepEqual(canon("match", "--text", "这个排期到期没做完就直接停").out.cards.map((c) => c.cardId), ["circuit-breaker--shape-up"]);

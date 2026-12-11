@@ -4,10 +4,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  DOMAIN_TAGS, UNAVAILABLE, emit, findPage, frontmatterTags, howItWorks, listMarkdown, loadCards, parseCli, resolveWiki, toRegex,
+  DOMAIN_TAGS, UNAVAILABLE, citation, emit, findPage, frontmatterTags, howItWorks, listMarkdown, loadCards, parseCli, resolveWiki, toRegex,
 } from "./lib/core.mjs";
 
-const USAGE = "用法: node scripts/canon.mjs <match --text <原话> | lookup --q <词或原话> | moc --tag <领域tag>> [--wiki-dir <dir>] [--cards-dir <dir>]";
+const USAGE = "用法: node scripts/canon.mjs <cards | match --text <原话> | lookup --q <词或原话> | moc --tag <领域tag>> [--wiki-dir <dir>] [--cards-dir <dir>]";
 const MAX_REFERENCE_HITS = 6;
 
 // 按 wiki index.md 的 Query protocol 排序：完全同名 > 标题包含 > 描述包含。
@@ -85,7 +85,9 @@ if (wiki.status === "CONFIG_INVALID") emit(wiki, 1);
 const entries = loadCards(opts["cards-dir"]);
 const broken = entries.filter((e) => e.error);
 if (broken.length) emit({ status: "CARDS_INVALID", errors: broken, message: "先运行 validate-cards.mjs 修复卡片" }, 1);
-const cards = entries.map((e) => e.card);
+const cards = entries.map((e) => ({ ...e.card, citations: e.card.evidence.map(citation) }));
+
+if (cmd === "cards") emit({ status: "OK", cards }, 0);
 
 if (cmd === "match" && opts.text?.trim()) {
   emit({ status: "OK", cards: cards.filter((c) => cardMatchesText(c, opts.text)) }, 0);

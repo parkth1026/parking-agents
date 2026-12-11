@@ -1,6 +1,5 @@
 {
   "_README": "拷贝至 ~/.config/parking-agents/harness-lexicon.json（或通过环境变量 SKILL_ENV 指向本配置）。路径支持 ~/ 展开，请勿在仓库内提交个人机器绝对路径。",
-  "wikiTermsDir": "~/git/product-research/local-archives/harness-top50-2026-12-06/wiki/terms",
   "stateFile": "~/.config/parking-agents/harness-lexicon-state.json",
   "workspaceAllowlist": [
     "~/git/parking-agents-manual",
