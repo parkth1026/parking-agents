@@ -1,0 +1,48 @@
+{
+  "cardId": "preconditions-and-postconditions",
+  "conceptId": "Preconditions and Postconditions",
+  "zh": "前置条件与后置条件",
+  "tags": [
+    "design",
+    "reliability"
+  ],
+  "evidence": [
+    {
+      "source": "B07",
+      "pages": "368",
+      "wikiPage": "Preconditions and Postconditions"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "访问不到就直接告诉用户现状",
+      "连不上就先停住别瞎跑",
+      "跑之前先看看.*(?:在不在|通不通).*不通就报错"
+    ],
+    "active": [
+      "前置条件",
+      "后置条件",
+      "\\bpreconditions?\\b",
+      "\\bfail[- ]?fast\\b",
+      "失败关闭"
+    ]
+  },
+  "actionConstraint": "在入口显式校验前置条件（Preconditions），外部依赖不可达时立即失败关闭并输出不可达路径与受影响操作，禁止静默降级或半程写入。",
+  "boundaryQuestion": "前置探测失败时的退出码、必须报告的不可达现状字段，以及是否严格禁止回退到本地临时目录伪装成功？",
+  "counterExample": "前置条件写成内部表示细节（如数组下标、缓存字段）时，换一种实现就失效；它应只描述抽象规格（B07 p.368）。",
+  "quiz": {
+    "prompt": "按 B07《面向对象软件构造》契约式设计，前置条件不满足时被调模块的正确职责是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "立即明确拒绝执行并保持系统状态零副作用，不猜测替代输入勉强往下跑",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "吞掉错误并返回空结果让调用方以为执行成功",
+        "correct": false
+      }
+    ]
+  }
+}

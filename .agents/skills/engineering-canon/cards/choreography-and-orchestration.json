@@ -1,0 +1,46 @@
+{
+  "cardId": "choreography-and-orchestration",
+  "conceptId": "Choreography and Orchestration",
+  "zh": "编舞与编排",
+  "tags": [
+    "architecture"
+  ],
+  "evidence": [
+    {
+      "source": "B23",
+      "pages": "203",
+      "wikiPage": "Choreography and Orchestration"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "一个主脑控制.*(?:其他|所有)",
+      "主\\s*agent\\s*(?:去发送|派发|控制).*(?:子|其他|worktree)",
+      "总控.*(?:派活|发任务|盯着)"
+    ],
+    "active": [
+      "中心编排",
+      "编舞与编排",
+      "\\borchestration\\b",
+      "\\bchoreography\\b"
+    ]
+  },
+  "actionConstraint": "采用中心编排（Orchestration），仅由协调器读写单一状态真源并派发步骤，子节点互不直连通信，明确协调器重启后的幂等对账规则。",
+  "boundaryQuestion": "主协调器挂掉或重启时，以哪份持久化状态文件作为单一恢复真源，子节点的半程任务如何对账？",
+  "counterExample": "步骤少、失败不需要统一补偿、更看重服务间解耦时，用编舞即可，不必引入中心协调器（B23 p.204）。",
+  "quiz": {
+    "prompt": "按 B23《软件架构基础》，选择中心编排（Orchestration）替代节点编舞（Choreography）时引入的主要架构代价是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "工作流错误处理收拢了，但协调器成为跨节点耦合中心与状态恢复瓶颈",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "子节点之间无法并行执行任何独立任务",
+        "correct": false
+      }
+    ]
+  }
+}

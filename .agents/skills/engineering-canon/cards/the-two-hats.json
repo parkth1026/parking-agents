@@ -1,0 +1,45 @@
+{
+  "cardId": "the-two-hats",
+  "conceptId": "The Two Hats",
+  "zh": "两顶帽子",
+  "tags": [
+    "code-craft"
+  ],
+  "evidence": [
+    {
+      "source": "B26",
+      "pages": "64",
+      "wikiPage": "The Two Hats"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "加新功能的时候别顺手大改老结构",
+      "重构和改业务混在一起.*根本看不清哪步改坏的"
+    ],
+    "active": [
+      "两顶帽子",
+      "\\btwo hats\\b",
+      "\\bseparate tidying\\b",
+      "先整理"
+    ]
+  },
+  "actionConstraint": "遵守两顶帽子（The Two Hats）纪律，将纯结构整理与业务行为变更拆成可独立验证的前后两次提交，禁止同提交混改。",
+  "boundaryQuestion": "本次变更是先提交纯结构整理并保持行为测试逐字不变，还是只做功能增量而不触碰周边结构？",
+  "counterExample": "不要求把重构攒到最后：十分钟内可以多次换帽子，要求的是每一刻清楚自己在加功能还是在重构（B26 p.64-65）。",
+  "quiz": {
+    "prompt": "按 B26《重构》两顶帽子原则，在重整代码结构的那一顶帽子下允许做什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "只调整代码组织结构且不改变任何外部可观察行为，既有测试无需改断言即全过",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "一边搬移模块结构一边顺手修掉两个业务逻辑边界缺陷",
+        "correct": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "cardId": "circuit-breaker--shape-up",
+  "conceptId": "Circuit Breaker",
+  "sense": "Shape Up 到期停止",
+  "zh": "到期停止机制",
+  "tags": [
+    "product-flow",
+    "management"
+  ],
+  "evidence": [
+    {
+      "source": "B04",
+      "pages": "56",
+      "wikiPage": "Circuit Breaker"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "(?:到期|超时|时间到了)没做完就(?:直接停|砍掉|别无限拖)",
+      "别无休止延期.*定死时间上限做不完就重新评估"
+    ],
+    "active": [
+      "到期停止机制",
+      "shape\\s*up.*circuit\\s*breaker"
+    ],
+    "contextGuard": "排期|周期|延期|做不完|砍掉|立项|预算|时间盒|appetite"
+  },
+  "actionConstraint": "设定明确投入上限与到期停止机制（B04 Circuit Breaker），超预算未收敛时停止追加沉没成本，退回重新塑形而非自动顺延。",
+  "boundaryQuestion": "本轮投入的时间盒上限（Appetite）定为多大，到期仍未收敛时是默认整单撤回重塑还是砍掉次要分支交付最小闭环？",
+  "counterExample": "剩余工作全是削减过范围的必需项、且没有未解问题时可以例外延期（B04 p.105）；讨论下游接口故障隔离时指 B37 的稳定性熔断，不是这一义。",
+  "quiz": {
+    "prompt": "注意跨书同名消歧：在 B04《Shape Up》中，Circuit Breaker 指的是什么机制？",
+    "options": [
+      {
+        "key": "A",
+        "text": "一个固定周期结束仍未完成交付时默认中止项目以防失控延期，而非微服务网络熔断器",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "下游 HTTP 接口报错率超阈值时自动断开网络连接",
+        "correct": false
+      }
+    ]
+  }
+}

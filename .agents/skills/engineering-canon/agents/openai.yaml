@@ -1,0 +1,7 @@
+interface:
+  display_name: "engineering-canon"
+  short_description: "共享工程知识底座：卡片层查询与 llm-wiki 参考层兜底"
+  default_prompt: "使用 $engineering-canon 查询这个工程概念的操作性边界与出处锚点。"
+
+policy:
+  allow_implicit_invocation: true

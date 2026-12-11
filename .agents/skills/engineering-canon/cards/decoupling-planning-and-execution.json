@@ -1,0 +1,45 @@
+{
+  "cardId": "decoupling-planning-and-execution",
+  "conceptId": "Decoupling Planning and Execution",
+  "zh": "将计划与执行解耦",
+  "tags": [
+    "ai-engineering"
+  ],
+  "evidence": [
+    {
+      "source": "B20",
+      "pages": "293",
+      "wikiPage": "Decoupling Planning and Execution"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "不要超时.*(?:过了一天|隔天).*(?:点确认|继续)",
+      "(?:过了一天|隔天).*(?:点确认|点击).*(?:继续|唤醒)",
+      "先出.*方案.*(?:等我点|确认后).*再真跑"
+    ],
+    "active": [
+      "计划与执行解耦",
+      "检查点唤醒",
+      "\\bdecoupling planning and execution\\b"
+    ]
+  },
+  "actionConstraint": "将计划与执行解耦（Decoupling Planning and Execution），确认前将待执行计划与输入摘要落盘并释放进程，收到确认事件后先校验前置状态未漂移再拉起执行。",
+  "boundaryQuestion": "等待人工确认期间进程是立即退出并落盘计划状态，还是保持进程常驻阻塞连接？恢复执行前需校验哪些工具或环境未漂移？",
+  "counterExample": "动作可逆、执行代价低时，先出计划再校验的成本不划算，直接执行（B20 p.293）。",
+  "quiz": {
+    "prompt": "按 B20《AI 工程》，将计划与执行解耦并在中间插入校验器的核心收益是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "在真正消耗外部工具调用或跨越长等待前拦截不可执行或已过期的计划",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "保持单条长连接永不断开以省去状态序列化",
+        "correct": false
+      }
+    ]
+  }
+}

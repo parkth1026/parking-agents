@@ -1,0 +1,45 @@
+{
+  "cardId": "deep-module",
+  "conceptId": "Deep Module",
+  "zh": "深模块",
+  "tags": [
+    "code-craft",
+    "design"
+  ],
+  "evidence": [
+    {
+      "source": "B22",
+      "pages": "31",
+      "wikiPage": "Deep Module"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "别拆一堆只做转发的小碎文件",
+      "外面调起来越简单越好.*脏活包在里面"
+    ],
+    "active": [
+      "深模块",
+      "浅模块",
+      "\\bdeep modules?\\b"
+    ]
+  },
+  "actionConstraint": "按深模块（Deep Module）设计接口，合并仅做透传的薄包装层，对外只暴露窄契约并将复杂边界处理封装在模块内部。",
+  "boundaryQuestion": "对外暴露的最小入口签名保留哪几个参数即可覆盖核心场景，哪些内部转换与容错应彻底隐藏在模块内部？",
+  "counterExample": "深不等于大：把无关功能塞进同一个模块不会变深，衡量的是功能收益与接口成本之比（B22 p.32）。",
+  "quiz": {
+    "prompt": "按 B22《软件设计哲学》，什么形态属于应当避免的浅模块（Shallow Module）？",
+    "options": [
+      {
+        "key": "A",
+        "text": "接口签名和配置很繁琐，内部却几乎只做一层简单透转发而没有隐藏复杂度",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "入口函数只有两个参数，内部却封装了完整的重试、解析与原子落盘",
+        "correct": false
+      }
+    ]
+  }
+}

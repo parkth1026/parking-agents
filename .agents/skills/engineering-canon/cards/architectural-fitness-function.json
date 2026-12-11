@@ -1,0 +1,45 @@
+{
+  "cardId": "architectural-fitness-function",
+  "conceptId": "Architectural Fitness Function",
+  "zh": "架构适应度函数",
+  "tags": [
+    "architecture",
+    "testing"
+  ],
+  "evidence": [
+    {
+      "source": "B21",
+      "pages": "26",
+      "wikiPage": "Architectural Fitness Function"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "平时开发.*碰到的问题添加到\\s*gate",
+      "怕以后又腐化.*加个自动检查拦住",
+      "光写在文档里没用.*得有个脚本看住架构规则"
+    ],
+    "active": [
+      "适应度函数",
+      "\\bfitness functions?\\b"
+    ]
+  },
+  "actionConstraint": "将该架构约束编码为可执行架构适应度函数（Architectural Fitness Function），接入回归门禁并配齐违规正例与合规反例自测。",
+  "boundaryQuestion": "这项规则应在本地提交前同步阻断还是在持续集成阶段异步告警，如何附带正反夹具自测证明门禁本身没空转？",
+  "counterExample": "法规要求的人工审核这类约束无法全自动，仍要定义客观的通过结果，不要硬写一个脚本假装覆盖（B21 p.29）。",
+  "quiz": {
+    "prompt": "按 B21《演进式架构》，架构适应度函数的核心作用是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "用可自动重复运行的客观检查守护架构关键特征在持续迭代中不发生静默退化",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "在项目结项时一次性手工打分评估代码美观度",
+        "correct": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "cardId": "characterization-tests",
+  "conceptId": "Characterization Tests",
+  "zh": "特征测试",
+  "tags": [
+    "testing"
+  ],
+  "evidence": [
+    {
+      "source": "B25",
+      "pages": "209",
+      "wikiPage": "Characterization Tests"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "改老代码.*别把(?:原来|别的|既有)的搞坏",
+      "搬迁.*保证跟以前跑出来一模一样",
+      "先锁住现在的输出再动手改"
+    ],
+    "active": [
+      "特征测试",
+      "\\bcharacterization tests?\\b"
+    ]
+  },
+  "actionConstraint": "动手修改存量逻辑前先补齐特征测试（Characterization Tests），锁定代表性输入的既有可观察输出，确认全绿后再做结构迁移。",
+  "boundaryQuestion": "动手重构前需要先采集哪些代表性输入下的真实输出快照作为行为安全网，哪些易变字段（如时间戳）需要归一化？",
+  "counterExample": "锁行为这一步不判对错、不顺手修缺陷；看到可疑输出先记下，等安全网建好再单独修（B25 p.208-209）。",
+  "quiz": {
+    "prompt": "按 B25《修改代码的艺术》，编写特征测试的首要目的与常规新功能测试有何不同？",
+    "options": [
+      {
+        "key": "A",
+        "text": "如实记录存量代码当前实际产生的行为作为防回归基准，而非先评判它该不该这样",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "顺手把存量代码里的历史怪癖一起改掉再写断言",
+        "correct": false
+      }
+    ]
+  }
+}

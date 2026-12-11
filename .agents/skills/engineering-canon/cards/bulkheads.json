@@ -1,0 +1,45 @@
+{
+  "cardId": "bulkheads",
+  "conceptId": "Bulkheads",
+  "zh": "舱壁隔离",
+  "tags": [
+    "reliability",
+    "architecture"
+  ],
+  "evidence": [
+    {
+      "source": "B30",
+      "pages": "426",
+      "wikiPage": "Bulkheads"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "(?:下游|一个任务|慢接口|外部调用).*(?:卡死|挂了|超时).*别把(?:整个|其他|全部).*(?:拖死|占满|卡住|拖垮)",
+      "(?:断路|熔断|隔离开).*别让一个坏渠道耗光所有并发"
+    ],
+    "active": [
+      "舱壁隔离",
+      "\\bbulkheads?\\b"
+    ],
+    "contextGuard": "接口|服务|线程|并发|队列|下游|超时|连接|池|worker|subagent"
+  },
+  "actionConstraint": "对外部慢调用实施舱壁隔离（Bulkheads），固定独立并发池上限与硬超时，局部耗尽时快速失败且不挤占核心工作流配额。",
+  "boundaryQuestion": "慢通道或高风险外部调用独立分配多少并发槽位与超时上限，槽位耗尽时如何快速拒绝以保护主链路？",
+  "counterExample": "按调用方、功能还是拓扑分区没有通用答案；每多一个隔离池都要换算业务影响与资源成本，不要默认处处隔离（B37 p.111-112）。",
+  "quiz": {
+    "prompt": "注意跨书同名消歧：当你要防止单个慢下游耗尽全局并发池拖垮整个系统时，应查阅 B30 的舱壁隔离（Bulkheads）而非 B04 的项目停损。舱壁隔离的核心手段是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "按下游或租户切分独立的连接池与并发配额，把故障爆炸半径锁死在单舱内",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "所有下游共享同一个尽可能大的全局工作线程池以提高吞吐",
+        "correct": false
+      }
+    ]
+  }
+}

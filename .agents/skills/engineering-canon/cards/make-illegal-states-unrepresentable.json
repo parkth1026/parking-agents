@@ -1,0 +1,46 @@
+{
+  "cardId": "make-illegal-states-unrepresentable",
+  "conceptId": "Make Illegal States Unrepresentable",
+  "zh": "让非法状态无法表示",
+  "tags": [
+    "domain-modeling",
+    "design"
+  ],
+  "evidence": [
+    {
+      "source": "B08",
+      "pages": "121",
+      "wikiPage": "Make Illegal States Unrepresentable"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "两个状态字段经常对不上",
+      "伪装成.*答案.*被渲染成尚未回答",
+      "别靠每次写\\s*if\\s*去防两个布尔值冲突"
+    ],
+    "active": [
+      "非法状态无法表示",
+      "\\billegal states unrepresentable\\b",
+      "可辨识联合"
+    ]
+  },
+  "actionConstraint": "重构状态数据结构以让非法状态无法表示（Make Illegal States Unrepresentable），用单一互斥联合状态替代多布尔标志同步。",
+  "boundaryQuestion": "当前哪几个松散布尔值或可空字段会组合出业务上矛盾的非法状态，能否合并为单一互斥状态枚举？",
+  "counterExample": "只有单个值的格式约束时，用受控构造（Smart Constructor）把关就够；联合类型用来排除多个字段组合出的矛盾状态（B08 p.128）。",
+  "quiz": {
+    "prompt": "按 B08《函数式领域建模》，消除状态字段互相矛盾的最高杠杆做法是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "把数据结构改为互斥的可辨识联合，使矛盾组合在结构层就无法构造出来",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "保留多个布尔字段但在每个读取处补写防御判断",
+        "correct": false
+      }
+    ]
+  }
+}

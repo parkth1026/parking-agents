@@ -1,0 +1,46 @@
+{
+  "cardId": "idempotence",
+  "conceptId": "Idempotence",
+  "zh": "幂等性",
+  "tags": [
+    "data",
+    "reliability"
+  ],
+  "evidence": [
+    {
+      "source": "B28",
+      "pages": "500",
+      "wikiPage": "Idempotence"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "重复发.*(?:别|不).*(?:两次|重复|翻倍)",
+      "重跑.*(?:别|不).*(?:重复|两遍|多算)",
+      "来两遍.*(?:别|不).*(?:加两次|扣两次)",
+      "超时重[试发].*(?:别|不).*(?:多创建|重复)"
+    ],
+    "active": [
+      "幂等",
+      "\\bidempoten(?:t|ce|cy)\\b"
+    ]
+  },
+  "actionConstraint": "该写入入口须满足幂等性（Idempotence），以请求唯一标识原子记录处理摘要，同键同体返回重复确认，同键异体按冲突拒绝。",
+  "boundaryQuestion": "重放判重依赖哪个稳定操作标识，若同一标识携带被篡改的不同负载到达，应返回冲突拒绝还是覆盖？",
+  "counterExample": "进程内直接调用、不存在网络重试或消息重放的写入，不需要另加去重键（B28 p.142）。",
+  "quiz": {
+    "prompt": "按 B28《数据密集型应用系统设计》，为非天然幂等的累加操作补齐幂等保护时最关键的状态条件是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "将唯一消息标识与状态变更在同一原子边界内持久化并在重放时核对",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "在客户端把网络超时调大并把重试次数限制为最多一次",
+        "correct": false
+      }
+    ]
+  }
+}

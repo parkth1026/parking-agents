@@ -1,0 +1,45 @@
+{
+  "cardId": "cognitive-load",
+  "conceptId": "Cognitive Load",
+  "zh": "认知负荷",
+  "tags": [
+    "code-craft",
+    "design"
+  ],
+  "evidence": [
+    {
+      "source": "B22",
+      "pages": "15",
+      "wikiPage": "Cognitive Load"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "省\\s*token.*变成废\\s*token",
+      "全塞进.*(?:上下文|prompt).*(?:太长|看不完|记不住)",
+      "每次都要读一堆.*(?:说明|文档).*才敢改"
+    ],
+    "active": [
+      "认知负荷",
+      "\\bcognitive load\\b"
+    ]
+  },
+  "actionConstraint": "控制入口文档认知负荷（Cognitive Load），根文件仅保留无条件步骤与分支触发指针，领域明细下沉至按需披露文件，禁止首轮全量预加载。",
+  "boundaryQuestion": "哪些信息是所有分支每轮必读的常驻契约，哪些属于仅特定分支命中指针时才按需加载的参考资料？",
+  "counterExample": "不要拿文件行数或字数当负荷：行数多但调用方要记住的隐含约定少的方案，反而更简单（B22 p.16）。",
+  "quiz": {
+    "prompt": "按 B22《软件设计哲学》，衡量模块或指令文档认知负荷高低的真实尺度是什么？",
+    "options": [
+      {
+        "key": "A",
+        "text": "调用方为安全完成任务必须同时装进工作记忆的隐含契约与依赖数量",
+        "correct": true
+      },
+      {
+        "key": "B",
+        "text": "文件或代码单纯的字符总行数",
+        "correct": false
+      }
+    ]
+  }
+}
