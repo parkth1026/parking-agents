@@ -618,5 +618,519 @@ function run(args) {
   check("missing catalog argument rejected", run(["--wiki", wiki, "--catalog"]).code === 2);
 }
 
+// ============ 场景 22: v7.3 子集零缺陷门禁（--files / --report / --planned-targets）============
+{
+  console.log("\n[22] subset zero-defect mode (--files / --report / --planned-targets)");
+  const wiki = join(ROOT, "subset-wiki");
+  mkdirSync(join(wiki, "sources"), { recursive: true });
+  mkdirSync(join(wiki, "terms"), { recursive: true });
+  mkdirSync(join(wiki, "entities"), { recursive: true });
+  writeFileSync(join(wiki, "SCHEMA.md"), "# Schema\n## Tag Taxonomy\n- book\n- term\n- person\n- testing\n## Page Types\n- term\n## Page Directories\n- terms\n");
+  // 注意：故意不写 index.md，模拟子代理在合入前自检
+  const planned = join(ROOT, "planned-targets.txt");
+  writeFileSync(planned, "# planned universe\nRefactoring\nContinuous Integration\n", "utf8");
+
+  const commaBook = "B15 Unit Testing Principles, Practices, and Patterns";
+  writeFileSync(join(wiki, "sources", `${commaBook}.md`),
+    `---\ntitle: "${commaBook}"\ntype: source\ntags: [book, testing]\n---\n# ${commaBook}\n> **Authors**: [[Vladimir Khorikov]]\nSee [[Regression Test]] and [[Refactoring]].\n`);
+  writeFileSync(join(wiki, "terms", "Regression Test.md"),
+    `---\ntitle: "Regression Test"\ntype: term\ntags: [term, testing]\n---\n# Regression Test\nSee [[${commaBook}]] and [[Continuous Integration]].\n`);
+  writeFileSync(join(wiki, "entities", "Vladimir Khorikov.md"),
+    `---\ntitle: "Vladimir Khorikov"\ntype: entity\ntags: [person, testing]\n---\n# Vladimir Khorikov\nAuthor of [[${commaBook}]], covers [[Regression Test]].\n`);
+
+  const repOk = join(ROOT, "r-ok.json");
+  writeFileSync(repOk, JSON.stringify({
+    round: "R01",
+    pages: [
+      { path: `sources/${commaBook}.md`, title: commaBook, type: "source", tags: ["book", "testing"], desc: "单元测试原则与模式" },
+      { path: "terms/Regression Test.md", title: "Regression Test", type: "term", tags: ["term", "testing"], desc: "回归测试" },
+      { path: "entities/Vladimir Khorikov.md", title: "Vladimir Khorikov", type: "entity", tags: ["person", "testing"], desc: "作者" },
+    ],
+    issues: [],
+  }));
+
+  const rReportOk = run(["--wiki", wiki, "--report", repOk, "--planned-targets", planned]);
+  check("--report valid batch without index.md → PASS", rReportOk.code === 0 && rReportOk.stdout.includes("PASS (subset zero-defect gate)"), `code=${rReportOk.code}\n${rReportOk.stdout}`);
+
+  const rCommaFiles = run(["--wiki", wiki, "--files", join(wiki, "sources", `${commaBook}.md`), "--files", "terms/Regression Test.md", "--planned-targets", planned]);
+  check("repeatable --files preserves commas in filenames → PASS", rCommaFiles.code === 0, `code=${rCommaFiles.code}`);
+
+  check("--planned-targets without --files/--report rejected (exit 2)", run(["--wiki", wiki, "--planned-targets", planned]).code === 2);
+
+  // 1) 26 页里仅 1 页缺 type（复现 CompileR17 的 9.94/10 漏网缺陷）：子集零缺陷门禁必须 FAIL
+  const batchPages = [];
+  for (let i = 1; i <= 25; i++) {
+    const t = `Term ${i}`;
+    writeFileSync(join(wiki, "terms", `${t}.md`), `---\ntitle: "${t}"\ntype: term\ntags: [term, testing]\n---\n# ${t}\nSee [[Regression Test]] and [[Refactoring]].\n`);
+    batchPages.push({ path: `terms/${t}.md`, title: t, type: "term", desc: "d" });
+  }
+  writeFileSync(join(wiki, "sources", "B12 Missing Type.md"), `---\ntitle: "B12 Missing Type"\ntags: [book, testing]\n---\n# B12\nSee [[Regression Test]] and [[Refactoring]].\n`);
+  batchPages.push({ path: "sources/B12 Missing Type.md", title: "B12 Missing Type", type: "source", desc: "d" });
+  const rep26 = join(ROOT, "r-26.json");
+  writeFileSync(rep26, JSON.stringify({ round: "R17", pages: batchPages }));
+  const r26 = run(["--wiki", wiki, "--report", rep26, "--planned-targets", planned]);
+  check("1 missing type in 26-page batch → FAIL (no 9.0 average dilution)", r26.code === 1 && r26.stdout.includes("Missing field: type"));
+
+  // 2) 未闭合 frontmatter `---`（复现 CompileR20/R23 缺陷）→ FAIL
+  writeFileSync(join(wiki, "entities", "Unclosed FM.md"), `---\ntitle: "Unclosed FM"\ntype: entity\ntags: [person]\n# Unclosed FM\nSee [[Regression Test]] and [[Refactoring]].\n`);
+  const rUnclosed = run(["--wiki", wiki, "--files", "entities/Unclosed FM.md", "--planned-targets", planned]);
+  check("unclosed frontmatter --- → FAIL", rUnclosed.code === 1 && rUnclosed.stdout.includes("Malformed frontmatter"));
+
+  // 3) [[Target|alias]] 即使 Target 在 planned-targets 中仍须判 Broken Link（复现 CompileR13 缺陷）
+  writeFileSync(join(wiki, "terms", "Alias Leak.md"), `---\ntitle: "Alias Leak"\ntype: term\ntags: [term]\n---\n# Alias Leak\nSee [[Refactoring|重构]] and [[Regression Test]].\n`);
+  const rAlias = run(["--wiki", wiki, "--files", "terms/Alias Leak.md", "--planned-targets", planned]);
+  check("[[PlannedTarget|alias]] still rejected as Broken Link", rAlias.code === 1 && rAlias.stdout.includes("[[Refactoring|重构]]"));
+
+  // 4) frontmatter title 与文件名不一致（复现 Gang of Four / Erich Gamma et al. 漂移）→ FAIL
+  writeFileSync(join(wiki, "entities", "Gang of Four.md"), `---\ntitle: "Erich Gamma et al."\ntype: entity\ntags: [person]\n---\n# Gang of Four\nSee [[Regression Test]] and [[Refactoring]].\n`);
+  const rTitleDrift = run(["--wiki", wiki, "--files", "entities/Gang of Four.md", "--planned-targets", planned]);
+  check("frontmatter title != filename → FAIL", rTitleDrift.code === 1 && rTitleDrift.stdout.includes("does not match filename"));
+
+  // 5) 新页与磁盘既有不同目录页同名碰撞 → FAIL
+  writeFileSync(join(wiki, "sources", "Regression Test.md"), `---\ntitle: "Regression Test"\ntype: source\ntags: [book]\n---\n# Regression Test\nSee [[Vladimir Khorikov]] and [[Refactoring]].\n`);
+  const rAmbig = run(["--wiki", wiki, "--files", "sources/Regression Test.md", "--planned-targets", planned]);
+  check("cross-dir duplicate basename against existing page → FAIL", rAmbig.code === 1 && rAmbig.stdout.includes("ambiguous names: 1"));
+}
+
+// ============ 场景 23: batch 工具链（plan-fanout.mjs + merge-wave.mjs）============
+{
+  console.log("\n[23] batch fan-out planner & wave merger");
+  const PLAN_SCRIPT = join(HERE, "scripts", "batch", "plan-fanout.mjs");
+  const MERGE_SCRIPT = join(HERE, "scripts", "batch", "merge-wave.mjs");
+  const runNode = (script, args) => {
+    try {
+      const stdout = execFileSync("node", [script, ...args], { encoding: "utf8", env: HERMETIC_ENV });
+      return { code: 0, stdout };
+    } catch (e) {
+      return { code: e.status, stdout: (e.stdout?.toString() ?? "") + (e.stderr?.toString() ?? "") };
+    }
+  };
+
+  const bWiki = join(ROOT, "fanout-wiki");
+  const bOut = join(ROOT, "fanout-build");
+  mkdirSync(join(bWiki, "sources"), { recursive: true });
+  mkdirSync(join(bWiki, "terms"), { recursive: true });
+  mkdirSync(join(bWiki, "entities"), { recursive: true });
+  writeFileSync(join(bWiki, "SCHEMA.md"), "# Schema\n## Tag Taxonomy\n- book\n- term\n- person\n## Page Types\n- term\n## Page Directories\n- terms\n");
+  writeFileSync(join(bWiki, "index.md"), "# Wiki Index\n\n## Entities\n\n## Terms\n\n## Concepts\n\n## Sources\n");
+  writeFileSync(join(bWiki, "log.md"), "# Wiki Log\n\n| Date | Operation | Details |\n|------|-----------|---------|\n");
+
+  // 1) 归属冲突（R06 与 R07 同抢 Pramod Sadalage）+ Windows 非法字符（冒号/问号）→ 报错退出 1
+  const badPlan = join(ROOT, "bad-plan.json");
+  writeFileSync(badPlan, JSON.stringify({
+    rounds: [
+      { id: "R06", pages: [{ dir: "entities", title: "Pramod Sadalage" }, { dir: "sources", title: "Tidy First?" }] },
+      { id: "R07", pages: [{ dir: "entities", title: "pramod sadalage" }] },
+    ],
+  }));
+  const rBadPlan = runNode(PLAN_SCRIPT, ["--plan", badPlan, "--out", bOut, "--wiki", bWiki]);
+  check("plan-fanout rejects cross-round duplicate ownership & illegal '?' char", rBadPlan.code === 1 && rBadPlan.stdout.includes("Disjoint-ownership violation") && rBadPlan.stdout.includes("Tidy First?"));
+
+  // 2) 合法 plan → 生成 planned-targets.txt 与每轮正面清单
+  const goodPlan = join(ROOT, "good-plan.json");
+  writeFileSync(goodPlan, JSON.stringify({
+    rounds: [
+      { id: "R01", pages: [{ dir: "sources", title: "B04 Shape Up", type: "source", meta: { year: 2019 } }, { dir: "terms", title: "Appetite", type: "term" }] },
+      { id: "R02", pages: [{ dir: "entities", title: "Ryan Singer", type: "entity" }] },
+    ],
+  }));
+  const rGoodPlan = runNode(PLAN_SCRIPT, ["--plan", goodPlan, "--out", bOut, "--wiki", bWiki]);
+  const plannedTxt = join(bOut, "planned-targets.txt");
+  check("plan-fanout succeeds and emits planned-targets.txt + round briefs", rGoodPlan.code === 0 && readFileSync(plannedTxt, "utf8").includes("Ryan Singer"));
+
+  // 3) 模拟 R01 与 R02 并发写页后由 merge-wave 合入
+  writeFileSync(join(bWiki, "sources", "B04 Shape Up.md"), `---\ntitle: "B04 Shape Up"\ntype: source\ntags: [book]\n---\n# B04 Shape Up\nBy [[Ryan Singer]], introduces [[Appetite]].\n`);
+  writeFileSync(join(bWiki, "terms", "Appetite.md"), `---\ntitle: "Appetite"\ntype: term\ntags: [term]\n---\n# Appetite\nFrom [[B04 Shape Up]] by [[Ryan Singer]].\n`);
+  writeFileSync(join(bWiki, "entities", "Ryan Singer.md"), `---\ntitle: "Ryan Singer"\ntype: entity\ntags: [person]\n---\n# Ryan Singer\nWrote [[B04 Shape Up]] on [[Appetite]].\n`);
+
+  const rep1 = join(bOut, "rep1.json");
+  const rep2 = join(bOut, "rep2.json");
+  writeFileSync(rep1, JSON.stringify({
+    round: "R01",
+    pages: [
+      { path: "sources/B04 Shape Up.md", title: "B04 Shape Up", type: "source", desc: "Shape Up book" },
+      { path: "terms/Appetite.md", title: "Appetite", type: "term", desc: "Time budget" },
+    ],
+  }));
+  writeFileSync(rep2, JSON.stringify({
+    round: "R02",
+    pages: [
+      { path: "entities/Ryan Singer.md", title: "Ryan Singer", type: "entity", desc: "Author" },
+    ],
+  }));
+
+  // 先测坏报告阻断合入（index.md / log.md 不得被污染）
+  const badRep = join(bOut, "rep-bad.json");
+  writeFileSync(badRep, JSON.stringify({ round: "RBAD", pages: [{ path: "terms/Missing.md", title: "Missing", type: "term", desc: "x" }] }));
+  const rAbort = runNode(MERGE_SCRIPT, ["--wiki", bWiki, "--reports", rep1, badRep, "--planned-targets", plannedTxt]);
+  check("merge-wave aborts cleanly on defective report without touching index.md", rAbort.code === 1 && !readFileSync(join(bWiki, "index.md"), "utf8").includes("[[Appetite]]"));
+
+  // 正常合入 R01 + R02，随后整库 validate-wiki 10/10 PASS
+  const rMerge = runNode(MERGE_SCRIPT, ["--wiki", bWiki, "--reports", rep1, rep2, "--planned-targets", plannedTxt, "--date", "2026-12-11"]);
+  check("merge-wave merges valid reports", rMerge.code === 0);
+  const rFull = run(["--wiki", bWiki]);
+  check("post-merge full validate-wiki PASS 10/10", rFull.code === 0 && rFull.stdout.includes("Status: PASS"), rFull.stdout);
+}
+
+// ============ 场景 24: v7.4 多行 YAML 列表 / 多 --raw 合并 / Unresolved Sources / 退化硬门 ============
+{
+  console.log("\n[24] v7.4: multi-line YAML tags, repeatable --raw, Unresolved Sources, degenerate guard");
+  const wiki = join(ROOT, "v74-core-wiki");
+  const raw1 = join(ROOT, "v74-raw1");
+  const raw2 = join(ROOT, "v74-raw2");
+  mkdirSync(join(wiki, "concepts"), { recursive: true });
+  mkdirSync(join(wiki, "sources"), { recursive: true });
+  mkdirSync(raw1, { recursive: true });
+  mkdirSync(raw2, { recursive: true });
+
+  writeFileSync(join(wiki, "SCHEMA.md"), "# Schema\n## Tag Taxonomy\n- llm\n- attention\n- paper\n");
+  writeFileSync(join(wiki, "index.md"), "# Index\n- [[Attention]] — a\n- [[Transformer]] — t\n- [[OrphanSource]] — s\n");
+  writeFileSync(join(wiki, "log.md"), "# Log\n");
+
+  writeFileSync(
+    join(wiki, "concepts", "Attention.md"),
+    [
+      "---",
+      "title: Attention",
+      "type: concept",
+      "tags:",
+      "  - llm",
+      "  - BAD_MULTILINE_TAG",
+      "updated: 2026-12-01",
+      "sources:",
+      "  - ghost-paper.pdf",
+      "  - https://arxiv.org/abs/1706.03762",
+      "---",
+      "# Attention",
+      "See [[Transformer]] and [[index]].",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(wiki, "concepts", "Transformer.md"),
+    "---\ntitle: Transformer\ntype: concept\ntags: [llm, attention]\nupdated: 2026-12-02\n---\n# Transformer\nSee [[Attention]] and [[index]].\n",
+  );
+  writeFileSync(
+    join(wiki, "sources", "OrphanSource.md"),
+    "---\ntitle: OrphanSource\ntype: source\ntags: [paper]\nupdated: 2026-12-05\n---\n# OrphanSource\nSee [[Attention]] and [[Transformer]].\n",
+  );
+  writeFileSync(join(raw1, "recurrence-Attention.md"), "---\nrecorded_at: 2026-12-10\n---\nNewer raw1.\n");
+  writeFileSync(join(raw2, "Transformer.md"), "---\ningested: 2026-12-11\n---\nNewer raw2.\n");
+
+  const r = run(["--wiki", wiki, "--raw", raw1, "--raw", raw2]);
+  check("multi-line YAML illegal tag detected", r.stdout.includes("BAD_MULTILINE_TAG"));
+  check("repeatable --raw merges both raw1 & raw2 staleness", r.stdout.includes("Stale Pages (2)") && r.stdout.includes("Attention:") && r.stdout.includes("Transformer:"));
+  check("Unresolved Sources reports ghost-paper.pdf but exempts https URL", r.stdout.includes("ghost-paper.pdf") && !r.stdout.includes("arxiv.org"));
+  check("Unresolved Sources reports zero-citation sources/ page", r.stdout.includes("sources/OrphanSource.md"));
+  check("root scaffold link [[index]] resolves without broken link", !r.stdout.includes("Broken Links ("));
+
+  // 退化检测：64 字符块循环与长句复读硬拦截
+  const loopUnit = "Looping sixty-four char degenerate segment block for guard test! ";
+  writeFileSync(
+    join(wiki, "concepts", "Transformer.md"),
+    `---\ntitle: Transformer\ntype: concept\ntags: [llm, attention]\n---\n# Transformer\nSee [[Attention]] and [[OrphanSource]].\n\n${loopUnit.slice(0, 64).repeat(20)}\n`,
+  );
+  const rDeg = run(["--wiki", wiki]);
+  check("64-char block loop rejected with exit 1", rDeg.code === 1 && rDeg.stdout.includes("Degenerate Content"));
+
+  const longSent = "这是一段超过四十个汉字的重复退化长句子用于测试长句复读退化检测机制是否能够在写盘后准确阻断入库。";
+  writeFileSync(
+    join(wiki, "concepts", "Transformer.md"),
+    `---\ntitle: Transformer\ntype: concept\ntags: [llm, attention]\n---\n# Transformer\nSee [[Attention]] and [[OrphanSource]].\n\n${Array(8).fill(longSent).join("")}\n`,
+  );
+  const rSent = run(["--wiki", wiki]);
+  check(">=40-char repeated sentence (>=10%) rejected with exit 1", rSent.code === 1 && rSent.stdout.includes("repeated sentences"));
+}
+
+// ============ 场景 25: preserve-guard.mjs（四类锚点快照、split/update 核验与退化阻断）============
+{
+  console.log("\n[25] preserve-guard.mjs: snapshot & split/update anchor preservation");
+  const GUARD = join(HERE, "scripts", "preserve-guard.mjs");
+  const runGuard = (args) => {
+    try {
+      const stdout = execFileSync("node", [GUARD, ...args], { encoding: "utf8", env: HERMETIC_ENV });
+      return { code: 0, stdout };
+    } catch (e) {
+      return { code: e.status, stdout: (e.stdout?.toString() ?? "") + (e.stderr?.toString() ?? "") };
+    }
+  };
+
+  const dir = join(ROOT, "preserve-box");
+  mkdirSync(join(dir, "concepts"), { recursive: true });
+  const src = join(dir, "concepts", "Transformer.md");
+  const snapPath = join(dir, ".wiki-work", "before.json");
+  writeFileSync(
+    src,
+    [
+      "---",
+      "title: Transformer",
+      "type: concept",
+      "tags: [llm]",
+      "---",
+      "# Transformer",
+      "",
+      "Context window scaled from 512 to 128000 tokens in 2024.",
+      "",
+      "- [[Attention Mechanism]] — the core operator",
+      "- Encoder-decoder vs causal decoder-only families",
+      "",
+      "| Variant | Memory |",
+      "| --- | --- |",
+      "| FlashAttention | O(N) |",
+      "| `FlashAttention-2` | 2x faster |",
+      "",
+    ].join("\n"),
+  );
+
+  const rs = runGuard(["snapshot", "--page", src, "--out", snapPath]);
+  const snapObj = JSON.parse(readFileSync(snapPath, "utf8"));
+  check("snapshot creates preserve-snapshot/1 with 4 anchor buckets", rs.code === 0 && snapObj.schema === "preserve-snapshot/1" && snapObj.anchors.table_rows.includes("flashattention-2"));
+
+  const p1 = join(dir, "Part1.md");
+  const p2 = join(dir, "Part2.md");
+  writeFileSync(p1, "# Part 1\n\nContext window scaled from 512 to 128000 tokens in 2024.\n\n- [[Attention Mechanism]] — the core operator\n");
+  writeFileSync(p2, "# Part 2\n\n- Encoder-decoder vs causal decoder-only families\n\n| Variant | Memory |\n| --- | --- |\n| **FlashAttention** | O(N) |\n| FlashAttention-2 | 2x faster |\n");
+
+  const rSplitOk = runGuard(["check", "--before", snapPath, "--after", `${p1},${p2}`, "--mode", "split"]);
+  check("lossless split across 2 pages passes exit 0", rSplitOk.code === 0);
+
+  // Drop 1 numeric fact + 1 list item -> exit 1 JSON report
+  const p1Drop = join(dir, "Part1Drop.md");
+  writeFileSync(p1Drop, "# Part 1\n\nShort intro without numbers.\n");
+  const rDrop = runGuard(["check", "--before", snapPath, "--after", `${p1Drop},${p2}`, "--mode", "split", "--json"]);
+  const dropJson = JSON.parse(rDrop.stdout);
+  check("dropped list_item/outlink/numeric_fact fails exit 1 and names missing anchors",
+    rDrop.code === 1 && dropJson.status === "FAIL" && dropJson.missing.list_items.length === 1 && dropJson.missing.outlinks.includes("Attention Mechanism") && dropJson.missing.numeric_facts.length === 1);
+
+  check("split mode rejects --allow-drop-reason (exit 2)",
+    runGuard(["check", "--before", snapPath, "--after", `${p1Drop},${p2}`, "--mode", "split", "--allow-drop-reason", "nope"]).code === 2);
+
+  const rUpdWaive = runGuard(["check", "--before", snapPath, "--after", p2, "--mode", "update", "--allow-drop-reason", "obsolete intro archived"]);
+  check("update mode with --allow-drop-reason waives anchor drop (exit 0)", rUpdWaive.code === 0);
+
+  const badSnap = join(dir, "bad-snap.json");
+  writeFileSync(badSnap, JSON.stringify({ schema: "wrong/0" }));
+  check("invalid snapshot schema exits 2", runGuard(["check", "--before", badSnap, "--after", p1, "--mode", "update"]).code === 2);
+}
+
+// ============ 场景 26: linkify.mjs（7 规则保护、长名二次出现防切碎、幂等与水位隔离）============
+{
+  console.log("\n[26] linkify.mjs: 7 safety rules, dry-run, --write idempotency");
+  const LINKIFY = join(HERE, "scripts", "linkify.mjs");
+  const runLinkify = (args) => {
+    try {
+      const stdout = execFileSync("node", [LINKIFY, ...args], { encoding: "utf8", env: HERMETIC_ENV });
+      return { code: 0, stdout };
+    } catch (e) {
+      return { code: e.status, stdout: (e.stdout?.toString() ?? "") + (e.stderr?.toString() ?? "") };
+    }
+  };
+
+  const wiki = join(ROOT, "linkify-wiki");
+  mkdirSync(join(wiki, "concepts"), { recursive: true });
+  mkdirSync(join(wiki, "entities"), { recursive: true });
+  mkdirSync(join(wiki, "sources"), { recursive: true });
+  writeFileSync(join(wiki, "SCHEMA.md"), "# S\n## Tag Taxonomy\n- llm\n");
+  writeFileSync(join(wiki, "log.md"), "# Wiki Log\n\n| Date | Operation | Details |\n|------|-----------|---------|\n");
+  writeFileSync(join(wiki, "concepts", "FlashAttention-2.md"), "---\ntitle: FlashAttention-2\ntype: concept\ntags: [llm]\n---\n# FlashAttention-2\n");
+  writeFileSync(join(wiki, "concepts", "FlashAttention.md"), "---\ntitle: FlashAttention\ntype: concept\ntags: [llm]\n---\n# FlashAttention\n");
+  writeFileSync(join(wiki, "concepts", "RAG.md"), "---\ntitle: RAG\ntype: concept\ntags: [llm]\n---\n# RAG\n");
+  writeFileSync(join(wiki, "entities", "王超凡.md"), "---\ntitle: 王超凡\ntype: entity\ntags: [llm]\n---\n# 王超凡\n");
+  writeFileSync(join(wiki, "entities", "王超.md"), "---\ntitle: 王超\ntype: entity\ntags: [llm]\n---\n# 王超\n");
+  writeFileSync(join(wiki, "concepts", "风.md"), "---\ntitle: 风\ntype: concept\ntags: [llm]\n---\n# 风\n");
+
+  const docPath = join(wiki, "entities", "NoteA.md");
+  writeFileSync(
+    docPath,
+    [
+      "---",
+      "title: NoteA",
+      "type: entity",
+      "tags: [llm]",
+      "updated: 2026-12-01",
+      "---",
+      "# Heading mentions RAG and FlashAttention",
+      "",
+      "In STORAGE systems, 风沙 stays plain. 王超凡 首次加链，王超凡 第二次不切碎成王超。FlashAttention-2 首次加链，FlashAttention-2 第二次也不切碎。",
+      "See [RAG doc](https://example.com/FlashAttention) and `RAG inline` and standalone RAG then second RAG.",
+      "```ts",
+      "const x = 'FlashAttention';",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  const noLink = join(wiki, "entities", "Verbatim.md");
+  writeFileSync(noLink, "---\ntitle: Verbatim\ntype: entity\ntags: [llm]\n---\n<!-- no-linkify -->\n# Verbatim\nMentions RAG and 王超凡.\n");
+  const wmPage = join(wiki, "sources", "IncSession.md");
+  writeFileSync(wmPage, "---\ntitle: IncSession\ntype: source\ntags: [llm]\n---\n# IncSession\nMentions RAG.\n<!-- archive-watermark:IncSession messages=5 -->\n");
+
+  const beforeDoc = readFileSync(docPath, "utf8");
+  const rDry = runLinkify(["--wiki", wiki]);
+  check("dry-run leaves disk untouched", rDry.code === 0 && readFileSync(docPath, "utf8") === beforeDoc);
+
+  const rWrite = runLinkify(["--wiki", wiki, "--write"]);
+  const afterDoc = readFileSync(docPath, "utf8");
+  check("--write succeeds and preserves updated field", rWrite.code === 0 && afterDoc.includes("updated: 2026-12-01"));
+  check("heading line not linkified", afterDoc.includes("# Heading mentions RAG and FlashAttention"));
+  check("second occurrence of longer name 王超凡 / FlashAttention-2 not sliced by shorter name",
+    afterDoc.includes("[[王超凡]] 首次加链，王超凡 第二次") && afterDoc.includes("[[FlashAttention-2]] 首次加链，FlashAttention-2 第二次"));
+  check("URL, markdown link, inline code, fence, STORAGE, and single-Han 风沙 protected",
+    !afterDoc.includes("STO[[RAG]]E") &&
+    afterDoc.includes("In STORAGE systems") &&
+    afterDoc.includes("风沙 stays plain") &&
+    afterDoc.includes("[RAG doc](https://example.com/FlashAttention)") &&
+    afterDoc.includes("`RAG inline`") &&
+    afterDoc.includes("standalone [[RAG]] then second RAG."));
+  check("no-linkify and archive-watermark pages skipped",
+    !readFileSync(noLink, "utf8").includes("[[RAG]]") && !readFileSync(wmPage, "utf8").includes("[[RAG]]"));
+
+  const logAfterFirst = readFileSync(join(wiki, "log.md"), "utf8");
+  const rIdem = runLinkify(["--wiki", wiki, "--write"]);
+  check("second --write is 100% idempotent (0 page edits, 0 extra log lines)",
+    rIdem.code === 0 && readFileSync(docPath, "utf8") === afterDoc && readFileSync(join(wiki, "log.md"), "utf8") === logAfterFirst);
+}
+
+// ============ 场景 27: aliases 解析 / 冲突别名阻断 / 断链 Top-3 候选 / rename-page.mjs ============
+{
+  console.log("\n[27] aliases, Top-3 broken link candidates, and rename-page.mjs");
+  const RENAME = join(HERE, "scripts", "rename-page.mjs");
+  const runRename = (args) => {
+    try {
+      const stdout = execFileSync("node", [RENAME, ...args], { encoding: "utf8", env: HERMETIC_ENV });
+      return { code: 0, stdout };
+    } catch (e) {
+      return { code: e.status, stdout: (e.stdout?.toString() ?? "") + (e.stderr?.toString() ?? "") };
+    }
+  };
+
+  const wiki = join(ROOT, "rename-wiki");
+  mkdirSync(join(wiki, "concepts"), { recursive: true });
+  writeFileSync(join(wiki, "SCHEMA.md"), "# S\n## Tag Taxonomy\n- llm\n");
+  writeFileSync(join(wiki, "index.md"), "# Index\n- [[Old Kernel]] — k\n- [[Transformer]] — t\n- [[Attention]] — a\n");
+  writeFileSync(join(wiki, "log.md"), "# Wiki Log\n\n| Date | Operation | Details |\n|------|-----------|---------|\n| 2026-12-01 | Ingest | Created [[Old Kernel]] |\n");
+  writeFileSync(join(wiki, "concepts", "Old Kernel.md"), "---\ntitle: Old Kernel\ntype: concept\ntags: [llm]\n---\n# Old Kernel\n\n## Speedup\n\nSee [[Transformer]] and [[Attention]].\n");
+  writeFileSync(join(wiki, "concepts", "Transformer.md"), "---\ntitle: Transformer\ntype: concept\ntags: [llm]\n---\n# Transformer\nUses [[Old Kernel#Speedup]] and `[[Old Kernel]]` in code and [[Attention]].\n");
+  writeFileSync(join(wiki, "concepts", "Attention.md"), "---\ntitle: Attention\ntype: concept\ntags: [llm]\n---\n# Attention\nPairs with [[Old Kernel]] and [[Transformer]].\n");
+
+  const rRen = runRename(["--wiki", wiki, "--from", "Old Kernel", "--to", "FlashAttention-2"]);
+  check("rename-page exits 0", rRen.code === 0);
+  check("inbound anchor link rewritten, inline code link untouched, historical log.md preserved",
+    readFileSync(join(wiki, "concepts", "Transformer.md"), "utf8").includes("[[FlashAttention-2#Speedup]]") &&
+    readFileSync(join(wiki, "concepts", "Transformer.md"), "utf8").includes("`[[Old Kernel]]`") &&
+    readFileSync(join(wiki, "log.md"), "utf8").includes("Created [[Old Kernel]]"));
+  check("rename-page refuses collision with existing title (exit 1)",
+    runRename(["--wiki", wiki, "--from", "FlashAttention-2", "--to", "Transformer"]).code === 1);
+
+  // 正文使用唯一别名 -> Alias Links advisory 且 PASS
+  writeFileSync(join(wiki, "concepts", "Attention.md"), "---\ntitle: Attention\ntype: concept\ntags: [llm]\n---\n# Attention\nLegacy alias [[Old Kernel]] and [[Transformer]].\n");
+  const rAliasOk = run(["--wiki", wiki]);
+  check("unique alias in prose passes and reports Alias Links (1) while log.md stays silent",
+    rAliasOk.code === 0 && rAliasOk.stdout.includes("Alias Links (1)") && rAliasOk.stdout.includes("Attention.md -> [[Old Kernel]]"));
+
+  // 近似拼写断链 -> did you mean Top-3 候选
+  writeFileSync(join(wiki, "concepts", "Attention.md"), "---\ntitle: Attention\ntype: concept\ntags: [llm]\n---\n# Attention\nTypo [[Transfromer]] and [[FlashAttention-2]].\n");
+  const rTypo = run(["--wiki", wiki]);
+  check("broken link suggests Top-3 fuzzy candidate >= 0.45",
+    rTypo.code === 1 && rTypo.stdout.includes("did you mean: [[Transformer]]"));
+
+  // 别名撞另一页主标题 -> 列入 Ambiguous Page Names（开启 ambiguousNamesEnforce 时 exit 1）；两页撞无主标题别名 -> Ambiguous + Broken Links FAIL
+  writeFileSync(join(wiki, "concepts", "Attention.md"), "---\ntitle: Attention\ntype: concept\ntags: [llm]\naliases: [Transformer, SharedAlias]\n---\n# Attention\nSee [[Transformer]] and [[FlashAttention-2]].\n");
+  writeFileSync(join(wiki, "concepts", "Transformer.md"), "---\ntitle: Transformer\ntype: concept\ntags: [llm]\naliases: [SharedAlias]\n---\n# Transformer\nSee [[SharedAlias]] and [[FlashAttention-2]].\n");
+  const rCollide = run(["--wiki", wiki]);
+  check("colliding aliases trigger Ambiguous Page Names (2) + Broken Links FAIL on [[SharedAlias]]",
+    rCollide.code === 1 && rCollide.stdout.includes("Ambiguous Page Names (2)") && rCollide.stdout.includes("Broken Links (1)"));
+}
+
+// ============ 场景 28: find-similar.mjs 与 plan-fanout.mjs 防孪生查重 ============
+{
+  console.log("\n[28] find-similar.mjs & plan-fanout.mjs twin/similarity guards");
+  const SIM_SCRIPT = join(HERE, "scripts", "find-similar.mjs");
+  const PLAN_SCRIPT = join(HERE, "scripts", "batch", "plan-fanout.mjs");
+  const runCmd = (script, args) => {
+    try {
+      const stdout = execFileSync("node", [script, ...args], { encoding: "utf8", env: HERMETIC_ENV });
+      return { code: 0, stdout };
+    } catch (e) {
+      return { code: e.status, stdout: (e.stdout?.toString() ?? "") + (e.stderr?.toString() ?? "") };
+    }
+  };
+
+  const wiki = join(ROOT, "sim-wiki");
+  mkdirSync(join(wiki, "entities"), { recursive: true });
+  mkdirSync(join(wiki, "concepts"), { recursive: true });
+  writeFileSync(join(wiki, "entities", "FlashAttention.md"), "---\ntitle: FlashAttention\ntype: entity\ntags: [llm]\n---\n# FlashAttention\n");
+  writeFileSync(join(wiki, "concepts", "寓言.md"), "---\ntitle: 寓言\ntype: concept\ntags: [llm]\n---\n# 寓言\n");
+
+  const rExact = runCmd(SIM_SCRIPT, ["--wiki", wiki, "--title", "Flash Attention", "--json", "--fail-on-exact"]);
+  const exactObj = JSON.parse(rExact.stdout);
+  check("find-similar --fail-on-exact exits 1 on cross-dir normalized title conflict",
+    rExact.code === 1 && exactObj.exact_identity_conflicts.length === 1);
+
+  const rBook = runCmd(SIM_SCRIPT, ["--wiki", wiki, "--title", "《寓言》", "--json", "--fail-on-exact"]);
+  const bookObj = JSON.parse(rBook.stdout);
+  check("find-similar preserves book-title punctuation 《寓言》 != 寓言",
+    rBook.code === 0 && bookObj.exact_identity_conflicts.length === 0);
+
+  // plan-fanout: 跨目录同标题即使传 allowSimilar: true 也必须无条件阻断
+  const pTwin = join(ROOT, "p-twin.json");
+  writeFileSync(pTwin, JSON.stringify({ rounds: [{ id: "R1", pages: [{ dir: "concepts", title: "Flash Attention", allowSimilar: true }] }] }));
+  check("plan-fanout blocks cross-dir exact identity twin even when allowSimilar=true",
+    runCmd(PLAN_SCRIPT, ["--plan", pTwin, "--out", join(ROOT, "out-twin"), "--wiki", wiki]).code === 1);
+
+  // plan-fanout: 近似页 >= 0.50 未设 allowSimilar 阻断，设 allowSimilar: true 放行
+  const pSim = join(ROOT, "p-sim.json");
+  writeFileSync(pSim, JSON.stringify({ rounds: [{ id: "R1", pages: [{ dir: "concepts", title: "FlashAttention-3" }] }] }));
+  check("plan-fanout blocks >= 0.50 near-duplicate without allowSimilar",
+    runCmd(PLAN_SCRIPT, ["--plan", pSim, "--out", join(ROOT, "out-sim1"), "--wiki", wiki]).code === 1);
+
+  const pSimOk = join(ROOT, "p-sim-ok.json");
+  writeFileSync(pSimOk, JSON.stringify({ rounds: [{ id: "R1", pages: [{ dir: "concepts", title: "FlashAttention-3", allowSimilar: true }] }] }));
+  check("plan-fanout allows >= 0.50 near-duplicate with explicit allowSimilar: true",
+    runCmd(PLAN_SCRIPT, ["--plan", pSimOk, "--out", join(ROOT, "out-sim2"), "--wiki", wiki]).code === 0);
+}
+
+// ============ 场景 29: SCHEMA.md Quality Gates 与 wiki-accepted-issues/1 过期豁免 ============
+{
+  console.log("\n[29] SCHEMA.md Quality Gates & wiki-accepted-issues/1");
+  const box = join(ROOT, "gates-box");
+  const wiki = join(box, "wiki");
+  const raw = join(box, "raw");
+  const accPath = join(box, ".wiki-work", "accepted-issues.json");
+  mkdirSync(join(wiki, "concepts"), { recursive: true });
+  mkdirSync(raw, { recursive: true });
+
+  writeFileSync(join(wiki, "SCHEMA.md"), "# S\n## Tag Taxonomy\n- llm\n");
+  writeFileSync(join(wiki, "index.md"), "# I\n- [[LegacyStale]] — l\n- [[Peer1]] — p1\n- [[Peer2]] — p2\n");
+  writeFileSync(join(wiki, "log.md"), "# Log\n");
+  writeFileSync(join(wiki, "concepts", "LegacyStale.md"), "---\ntitle: LegacyStale\ntype: concept\ntags: [llm]\nupdated: 2026-01-01\n---\n# LegacyStale\nSee [[Peer1]] and [[Peer2]].\n");
+  writeFileSync(join(wiki, "concepts", "Peer1.md"), "---\ntitle: Peer1\ntype: concept\ntags: [llm]\nupdated: 2026-12-10\n---\n# Peer1\nSee [[LegacyStale]] and [[Peer2]].\n");
+  writeFileSync(join(wiki, "concepts", "Peer2.md"), "---\ntitle: Peer2\ntype: concept\ntags: [llm]\nupdated: 2026-12-10\n---\n# Peer2\nSee [[LegacyStale]] and [[Peer1]].\n");
+  writeFileSync(join(raw, "recurrence-LegacyStale.md"), "---\nrecorded_at: 2026-12-05\n---\nNewer.\n");
+
+  const rExp = run(["--wiki", wiki, "--raw", raw, "--export-accepted", accPath, "--until", "2099-12-31", "--reason", "freeze old debt"]);
+  check("--export-accepted writes wiki-accepted-issues/1 and exits 0",
+    rExp.code === 0 && JSON.parse(readFileSync(accPath, "utf8")).schema === "wiki-accepted-issues/1");
+
+  writeFileSync(
+    join(wiki, "SCHEMA.md"),
+    "# S\n## Tag Taxonomy\n- llm\n\n## Quality Gates\n- staleness_enforce: true\n- accepted_issues: ../.wiki-work/accepted-issues.json\n",
+  );
+  const rOk = run(["--wiki", wiki, "--raw", raw]);
+  check("unexpired accepted legacy issue passes under SCHEMA Quality Gates",
+    rOk.code === 0 && rOk.stdout.includes("Accepted Legacy Issues (1)"));
+
+  // 已过期豁免 -> 立即恢复拦截 exit 1
+  const expiredDoc = JSON.parse(readFileSync(accPath, "utf8"));
+  expiredDoc.items[0].until = "2020-01-01";
+  writeFileSync(accPath, JSON.stringify(expiredDoc, null, 2));
+  const rExpired = run(["--wiki", wiki, "--raw", raw]);
+  check("expired accepted issue triggers FAIL exit 1", rExpired.code === 1 && rExpired.stdout.includes("Expired Exemptions (1)"));
+
+  // 非法 type (如试图豁免 broken_link) 或非法日期 -> exit 2
+  writeFileSync(accPath, JSON.stringify({ schema: "wiki-accepted-issues/1", items: [{ type: "broken_link", page: "x", reason: "no", until: "2099-01-01" }] }));
+  check("attempting to exempt broken_link exits 2", run(["--wiki", wiki]).code === 2);
+}
+
+rmSync(ROOT, { recursive: true, force: true });
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);
 process.exit(fail === 0 ? 0 : 1);

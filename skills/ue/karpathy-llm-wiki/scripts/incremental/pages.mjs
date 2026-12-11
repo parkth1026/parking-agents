@@ -64,3 +64,41 @@ export function firstDiff(beforeText, afterText) {
   }
   return 0;
 }
+
+// ---- 引句核对（盖章与验收共用。2026-12-11 复盘：前移到盖章，在提交点之前就拒） ----
+export const MIN_QUOTE = 4;      // 归一化后短于这个长度的「」不核（「好」「是」一类）
+// 归一化：去空白与 markdown 强调符，全角 ASCII 转半角，弯引号转直引号。两端同一口径后再比子串。
+export const normQuote = (s) => s.replace(/[\s*`\\]/g, "").replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+  .replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+
+// 本轮新增行（改后减改前，按行）里的「」，须逐字出现在本单元的渲染文件里；改前页面里已有的引句（压缩时带过来的）也算过。
+// renderText 传本单元渲染文件的全文，没有就传空串。返回 { fresh, quotes, miss }：新增行、其中的引句、不在归档里的引句。
+export function quoteCheck(beforeText, afterText, renderText) {
+  const before = new Set(beforeText.replace(/\r\n/g, "\n").split("\n"));
+  const fresh = afterText.replace(/\r\n/g, "\n").split("\n").filter((l) => !before.has(l));
+  const src = normQuote(renderText); const srcBefore = normQuote(beforeText);
+  const quotes = fresh.flatMap((l) => [...l.matchAll(/「([^「」]+)」/g)].map((x) => x[1])).filter((q) => [...normQuote(q)].length >= MIN_QUOTE);
+  const miss = quotes.filter((q) => !src.includes(normQuote(q)) && !srcBefore.includes(normQuote(q)));
+  return { fresh, quotes, miss };
+}
+
+// ---- 页面速览（plan.mjs --brief 用）。纯文本函数，不读文件 ----
+// 页头块＝第一个二级标题之前以 > 起头的行，末行是页头锚点（新的增量行加在它后面）。标题认二级与三级。
+// 节末＝到下一个标题之前最后一个非空行；页尾标记行不算内容。行号都从 1 起。
+export function pageOutline(text) {
+  const L = text.replace(/\r\n/g, "\n").split("\n");
+  const firstH2 = L.findIndex((l, k) => k > 0 && /^##\s/.test(l));
+  const headEnd = firstH2 < 0 ? L.length : firstH2;
+  let anchor = -1; let headStart = -1;
+  for (let i = 0; i < headEnd; i++) if (/^>/.test(L[i])) { if (headStart < 0) headStart = i; anchor = i; }
+  const headings = [];
+  for (let i = 0; i < L.length; i++) if (/^#{2,3}\s/.test(L[i])) headings.push({ line: i + 1, text: L[i].replace(/^#{2,3}\s+/, "") });
+  let contentEnd = L.length - 1;
+  while (contentEnd >= 0 && (L[contentEnd].trim() === "" || /^<!--\s*archive-watermark:.*-->$/.test(L[contentEnd].trim()))) contentEnd--;
+  headings.forEach((h, i) => {
+    let e = i + 1 < headings.length ? headings[i + 1].line - 2 : contentEnd;   // 下一个标题的上一行（行号从 1 起，下标从 0 起），或正文末行
+    while (e >= h.line && L[e].trim() === "") e--;
+    h.sectionEnd = Math.max(h.line, e + 1);
+  });
+  return { lines: countLines(text), headStart, anchor, anchorText: anchor >= 0 ? L[anchor] : "", headings };
+}

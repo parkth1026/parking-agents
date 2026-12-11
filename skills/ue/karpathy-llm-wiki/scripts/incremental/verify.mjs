@@ -11,13 +11,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_LINES, contentLines, countLines, currentPage, lostOldLines } from "./pages.mjs";
+import { MAX_LINES, contentLines, countLines, currentPage, lostOldLines, quoteCheck } from "./pages.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VALIDATOR = join(HERE, "..", "validate-wiki.mjs");
 const CONFIG = join(HERE, "..", "..", "config.json");
 const LOG_MARK = "incremental-loopback";
-const MIN_QUOTE = 4;      // 归一化后短于这个长度的「」不核（「好」「是」一类）
 const USAGE = "用法: node verify.mjs --plan <plan.json> [--raw <目录>]... [--skip-validator] [--json <文件>]";
 
 const a = { raw: [] };
@@ -39,9 +38,6 @@ const checks = []; const failures = [];
 const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "FAIL  "}${msg}`); checks.push({ ok, msg }); if (!ok) failures.push(msg); };
 const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 const json = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {});
-// 归一化：去空白与 markdown 强调符，全角 ASCII 转半角，弯引号转直引号。两端同一口径后再比子串。
-const norm = (s) => s.replace(/[\s*`\\]/g, "").replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
-  .replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
 
 console.log(`[verify] 计划 ${plan.date}：本轮 ${plan.units.length} 个单元`);
 const deferred = new Map((plan.round_deferred ?? []).map((d) => [d.slug, d.reason]));
@@ -92,14 +88,10 @@ for (const u of plan.units) {
     if (u.page_lines >= MAX_LINES) check(contentLines(text) <= contentLines(beforeText), `${u.slug}｜出计划时已满 ${MAX_LINES} 行的旧页没有再加内容`);
   }
   // 引句：改后减改前 = 本轮新增行。「」须逐字出现在本单元归档的渲染文件里；改前页面里已有的引句（压缩时带过来的）也算过。
-  const before = new Set(beforeText.split("\n"));
-  const fresh = text.replace(/\r\n/g, "\n").split("\n").filter((l) => !before.has(l));
-  const src = norm(u.render_file ? read(resolve(u.render_file)) : "");
-  const srcBefore = norm(beforeText);
-  const quotes = fresh.flatMap((l) => [...l.matchAll(/「([^「」]+)」/g)].map((x) => x[1])).filter((q) => [...norm(q)].length >= MIN_QUOTE);
-  const miss = quotes.filter((q) => !src.includes(norm(q)) && !srcBefore.includes(norm(q)));
-  check(miss.length === 0, `${u.slug}｜新增 ${fresh.length} 行，引句 ${quotes.length} 条`
-    + (miss.length ? `，${miss.length} 条不在归档里：${miss.slice(0, 4).map((q) => `「${q}」`).join(" ")}${miss.length > 4 ? " …" : ""}` : "，全部逐字命中"));
+  // 盖章（mark.mjs）已先核过一遍；这里再核，拦住盖章之后才写进页面的引句。
+  const qc = quoteCheck(beforeText, text, u.render_file ? read(resolve(u.render_file)) : "");
+  check(qc.miss.length === 0, `${u.slug}｜新增 ${qc.fresh.length} 行，引句 ${qc.quotes.length} 条`
+    + (qc.miss.length ? `，${qc.miss.length} 条不在归档里：${qc.miss.slice(0, 4).map((q) => `「${q}」`).join(" ")}${qc.miss.length > 4 ? " …" : ""}` : "，全部逐字命中"));
 }
 
 const logged = read(join(wiki, "log.md")).split("\n").some((l) => {

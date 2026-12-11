@@ -3,9 +3,11 @@
 // 「已编到第几条」（水位）从 wiki 页读：页尾机器标记优先；没有标记的旧页取页面计数里不超过库存条数的
 // 最大值；读不出的列进 needs_attention，不猜。每次看交接文件里的全部单元，所以上一轮顺延或漏编的不会丢。
 // 归档的消息库格式只归生产者技能：本脚本只调交接文件声明的两条只读命令（统计一段、导出一段）。
-// 用法: node plan.mjs --handoff <交接文件> --wiki <wikiDir> [--out <目录>] [--units a,b] [--include-bots]
+// 用法: node plan.mjs --handoff <交接文件> --wiki <wikiDir> [--out <目录>] [--units a,b] [--include-bots] [--brief]
 //                    [--max-units N] [--max-messages N] [--max-chars N] [--max-unit-chars N] [--no-export] [--lock <锁文件>]
 //        --units 只看指定单元（写明的 bot 单聊也编），仍受预算约束
+//        --brief 屏幕上另印「页面速览」：每个已有页单元的页路径、页头块行号与末行、各标题的行号与节末行号。一次看全，改页前不必逐页 grep
+//                   （2026-12-11 复盘加：一轮 20 个单元，找追加点与页路径花了约 28 步）
 //        --no-export 只出计划表（审计用），不留快照、不出增量文件
 // 退出码: 0 已生成 / 2 参数或前置不满足 / 3 编译锁被占
 // 默认输出到 <wiki 上级目录>/.wiki-work/incremental/<日期-时分>/：
@@ -16,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_LINES, countLines, currentPage } from "./pages.mjs";
+import { MAX_LINES, countLines, currentPage, pageOutline } from "./pages.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NEAR_LINES = 180;                    // 页到这个行数就提示「先删标题后的空行，放不下就开续页」；到了 MAX_LINES（pages.mjs）则本轮必须开续页
@@ -25,8 +27,8 @@ const NOTICE_GROUP_SHARE = 0.8;
 
 const opts = { "max-units": 20, "max-messages": 1500, "max-chars": 60000, "max-unit-chars": 100000 };
 const KEYS = ["handoff", "wiki", "out", "units", "lock", "max-units", "max-messages", "max-chars", "max-unit-chars"];
-const FLAGS = ["--include-bots", "--no-export"];
-const USAGE = "用法: node plan.mjs --handoff <交接文件> --wiki <wikiDir> [--out <目录>] [--units a,b] [--include-bots] "
+const FLAGS = ["--include-bots", "--no-export", "--brief"];
+const USAGE = "用法: node plan.mjs --handoff <交接文件> --wiki <wikiDir> [--out <目录>] [--units a,b] [--include-bots] [--brief] "
   + "[--max-units N] [--max-messages N] [--max-chars N] [--max-unit-chars N] [--no-export] [--lock <锁文件>]";
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
@@ -52,8 +54,9 @@ if (!existsSync(join(wiki, "sources"))) { console.log(`前置不满足：${join(
 //   - lock: ../.wiki-work/compile.lock (90 minutes)
 //   - source: sync-im-archive | ledger: im-archive-no-page.json | moc: mocs/素材总目.md
 //   - verify_raw: agent/research, .wiki-work/staleness-stubs      验收门传给 validate-wiki 的证据目录（逗号分隔，各跑一次校验），相对 wiki 的上级目录
+//   closing: <一句话>      记 log 行与取批号用的收尾工具（给人读的说明，脚本不解析），屏幕末尾随下一条命令印出
 function loopbackSettings(schemaDir, source) {
-  const s = { lock: "../.wiki-work/compile.lock", lockMinutes: 90, ledger: `${source}-no-page.json`, moc: null, verifyRaw: [] };
+  const s = { lock: "../.wiki-work/compile.lock", lockMinutes: 90, ledger: `${source}-no-page.json`, moc: null, verifyRaw: [], closing: null };
   const p = join(schemaDir, "SCHEMA.md"); if (!existsSync(p)) return s;
   const lines = readFileSync(p, "utf8").split(/\r?\n/);
   const start = lines.findIndex((l) => /^##\s+Incremental Loopback\s*$/.test(l));
@@ -64,6 +67,7 @@ function loopbackSettings(schemaDir, source) {
     const kv = Object.fromEntries([...l.matchAll(/(\w+):\s*([^|]+)/g)].map((m) => [m[1], m[2].trim()]));
     if (kv.lock) { s.lock = kv.lock.replace(/\s*\(\d+\s*minutes\)\s*$/, ""); const m = l.match(/\((\d+)\s*minutes\)/); if (m) s.lockMinutes = Number(m[1]); }
     if (kv.verify_raw) s.verifyRaw = kv.verify_raw.split(",").map((x) => x.trim()).filter(Boolean);
+    if (kv.closing) s.closing = kv.closing;
     if (kv.source && kv.source === source) { if (kv.ledger) s.ledger = kv.ledger; if (kv.moc) s.moc = kv.moc; }
   }
   return s;
@@ -250,10 +254,24 @@ console.log(`单元 ${c.sessions} | 有页 ${c.with_page} | 已编到最新 ${c.
 for (const u of selected) {
   const scope = u.notice_group ? `增量 ${u.delta} 条，只导真人 ${u.human_msgs} 条` : u.status === "increment" ? `${u.compiled}→${u.total} 条` : `新页 ${u.delta} 条`;
   console.log(`${String(u.order).padStart(2)}. ${u.slug} | ${scope} | ${u.load_chars} 字 | ${u.from ?? "?"} — ${u.to ?? "?"} | 水位:${u.watermark}`
-    + ` | 页 ${u.page_lines} 行${u.continuation ? `（续页 ${u.continuation}）` : ""}${u.full ? "（已满：开续页，不改旧页）" : u.near_limit ? "（接近上限：放不下就开续页）" : ""}${u.machine_only ? " | 无真人消息" : u.low_info ? " | 低信息量（不到 40 字）" : ""}${u.no_page_before ? ` | 此前不建页：${u.no_page_before}` : ""}`
+    + ` | ${u.page ? `页 ${u.page} ${u.page_lines} 行` : `新页 sources/${u.slug}.md`}${u.continuation ? `（续页 ${u.continuation}）` : ""}${u.full ? "（已满：开续页，不改旧页）" : u.near_limit ? "（接近上限：放不下就开续页）" : ""}${u.machine_only ? " | 无真人消息" : u.low_info ? " | 低信息量（不到 40 字）" : ""}${u.no_page_before ? ` | 此前不建页：${u.no_page_before}` : ""}`
     + (u.delta_file ? `\n     增量文件：${u.delta_file}` : ""));
 }
 if (!selected.length) console.log("本轮没有要编的增量。");
+if (opts.brief) {                                 // 页面速览：改页要用的行号一次印全。读页面内容仍用 Read 的 offset/limit
+  console.log("== 页面速览 ==");
+  const cut = (s, n) => ([...s].length > n ? `${[...s].slice(0, n).join("")}…` : s);
+  for (const u of selected) {
+    const head = `${String(u.order).padStart(2)}. ${u.slug}`;
+    if (!u.page) { console.log(`${head}｜新页：新建 sources/${u.slug}.md，增量都写在这一页`); continue; }
+    if (u.machine_only) { console.log(`${head}｜页 ${u.page}｜无真人消息：不必读增量，直接盖章`); continue; }
+    const o = pageOutline(readFileSync(join(wiki, u.page), "utf8"));
+    console.log(`${head}｜页 ${u.page}｜${o.lines} 行${u.full ? "｜已满：先 --continue 开续页，增量写进续页的 Evidence Notes，旧页不改" : u.near_limit ? "｜接近上限：放不下就开续页" : ""}`);
+    if (o.anchor >= 0) console.log(`   页头块第 ${o.headStart + 1}—${o.anchor + 1} 行；新的增量行加在第 ${o.anchor + 1} 行之后。末行：${cut(o.anchorText, 70)}`);
+    else console.log("   页头没有引用块：新的增量行加在一级标题之后的说明段末尾");
+    for (const h of o.headings) console.log(`   L${h.line} ${cut(h.text, 60)}（节末 L${h.sectionEnd}）`);
+  }
+}
 for (const w of warnings) console.log(`提醒：${w}`);
 for (const d of needsAttention) console.log(`需人工定水位：${d.slug} —— ${d.reason}`);
 for (const x of large) console.log(`大单元（单独一轮编）：${x.slug} —— ${x.delta} 条 ${x.load_chars} 字`);
@@ -263,7 +281,8 @@ const pf = shown(join(out, "plan.json"));
 console.log(`计划：${pf}`);
 if (selected.length) {                       // 下一步的命令直接给出，省得翻规则文件
   console.log(`开续页（页已满 200 行的单元必做，先开续页再写增量）：node ${shown(join(HERE, "mark.mjs"))} --plan ${pf} --slug <单元> --continue`);
-  console.log(`盖章：node ${shown(join(HERE, "mark.mjs"))} --plan ${pf} --slug <单元>[,<单元>…] [--moc "<一句话描述>" | --no-page --reason "<原因>"]`);
+  console.log(`盖章（引句不逐字会被拒，页面不改写）：node ${shown(join(HERE, "mark.mjs"))} --plan ${pf} --slug <单元>[,<单元>…] [--moc "<一句话描述>" | --no-page --reason "<原因>"]`);
+  if (settings.closing) console.log(`记 log 行与取批号：${settings.closing}`);
   console.log(`验收并放锁：node ${shown(join(HERE, "verify.mjs"))} --plan ${pf}${plan.verify_raw.length ? "" : " --raw <证据目录> [--raw <证据目录>…]"}`
     + ` && node ${shown(join(HERE, "lock.mjs"))} release --out ${shown(out)}`);
 }

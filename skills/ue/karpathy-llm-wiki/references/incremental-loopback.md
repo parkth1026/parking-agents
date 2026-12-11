@@ -76,6 +76,7 @@
 | `ledger` | 不建页单元的台账，相对 wiki 根目录 | `<source>-no-page.json` |
 | `moc` | 新页登记的目录页，相对 wiki 根目录 | 不登记目录页，只登记 `index.md` |
 | `verify_raw` | 验收门传给 `validate-wiki.mjs` 的证据目录。逗号分隔。相对 wiki 的上级目录 | 不传。验收命令里留 `--raw` 给人填 |
+| `closing` | 记 log 行与取批号用的收尾工具，一句话说明，给人读。脚本不解析，屏幕末尾随下一条命令印出 | 不印。批号接 `log.md` 末条自增，用 Edit 追加 |
 
 `validate-wiki.mjs` 一次只收一个 `--raw`。`verify_raw` 里有几个目录，验收门就跑几次校验。几次全过才算过。
 
@@ -95,7 +96,7 @@
 ## plan.mjs：出计划
 
 ```bash
-node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir> [--units a,b] [--include-bots] [--max-units N] [--max-messages N] [--max-chars N] [--max-unit-chars N] [--no-export] [--lock <锁文件>]
+node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir> [--units a,b] [--include-bots] [--brief] [--max-units N] [--max-messages N] [--max-chars N] [--max-unit-chars N] [--no-export] [--lock <锁文件>]
 ```
 
 每次看交接文件里的全部单元。上一轮顺延或漏编的单元不会丢。
@@ -105,6 +106,8 @@ node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir> [--u
 | `plan.json` | `units` 是本轮要编的单元，按顺序。另有 `deferred`（预算顺延）、`large`（单单元超过 10 万字，须单独一轮）、`bots`（默认不编的 bot 单聊）、`needs_attention`、`warnings`、`continuations`（本轮开的续页，`mark.mjs --continue` 追加） |
 | `delta/NN-<slug>.md` | 增量文件。该单元第 `[已编, 库存)` 条消息 |
 | `before/<slug>.md` | 当前页的改前快照。验收门用「改后减改前」取本轮新增行 |
+| 屏幕上的单元清单 | 每个单元的当前页路径（新页印要新建的路径）与增量文件。不必读 `plan.json` |
+| `--brief` 的屏幕输出 | 页面速览：每个已有页单元的页头块行号与末行、各标题的行号与节末行号。新页只印要新建的路径 |
 
 默认输出到 `<wikiDir>` 上级目录的 `.wiki-work/incremental/<日期-时分>/`。
 
@@ -137,23 +140,23 @@ node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir> [--u
 
 1. 出计划。`units` 为空就结束，零写入。
 2. 取锁：`node scripts/incremental/lock.mjs acquire --out <计划目录>`。退出码 3 就停止并汇报。
-3. 按 `units` 的顺序逐个单元编译。`plan.mjs` 已在屏幕上列出每个单元和它的增量文件，不必读 `plan.json`。读 `delta_file`，按下文「页面约定」改页或建页。几个单元的页面编辑互不依赖，可以一起发。
+3. 按 `units` 的顺序逐个单元编译。`plan.mjs` 已在屏幕上列出每个单元、它的页路径、页面速览和增量文件，不必读 `plan.json`。读 `delta_file`，按下文「页面约定」改页或建页。几个单元的页面编辑互不依赖，可以一起发。
 4. 盖章：`node scripts/incremental/mark.mjs --plan <plan.json> --slug <slug>`。
-   - 几个单元编完了可以一起盖：`--slug <a>,<b>`。其中一页超行数时，其余页照常盖，命令退出 1。
+   - 几个单元编完了可以一起盖：`--slug <a>,<b>`。其中一页被拒时，其余页照常盖，命令退出 1。
    - 新页加 `--moc "<一句话描述>"`。盖章的同时登记到 `moc` 声明的目录页和 `index.md`。描述照目录页既有条目的后半句写。
    - 裁定不建页加 `--no-page --reason "<原因>"`。
    - 当前页已满 200 行（`full`）：先 `--continue` 开续页，增量全部写进续页，哪怕只有一行页头增量注。旧页不删空行、不加内容。
    - 当前页接近上限（`near_limit`），删空行后仍放不下：也这样开续页。见「续页」。
-   - 盖章前脚本会拿当前页与改前快照（`before/<slug>.md`）核对：改写或删除旧行、往已满的页里加内容，都拒绝盖章。按提示用改前快照恢复旧页，把增量重新写成追加的行。
+   - 盖章前脚本核三样，不过就拒盖。①拿当前页与改前快照（`before/<slug>.md`）核对：改写或删除旧行、往已满的页里加内容，都拒盖。按提示用改前快照恢复旧页，把增量重新写成追加的行。②页不超过 200 行。③本轮新增行里的「」逐字出自本单元的渲染文件：跨单元的引句改成转述加 `[[页名]]`，并起来的两条消息拆成两引，然后直接重新盖章。被拒的页面没有被改写，不用重新 Read。
    - 这一轮编不了加 `--defer --reason "<原因>"`。验收门放行这一单元，下一轮计划照常给出。
-5. `log.md` 追加一行。行里要有 `incremental-loopback`、计划目录名、每个单元的去向（追加了哪页、新建、不建页及理由、顺延及理由）。开过续页的单列一句：哪个会话、开到第几页、从第几条起。批号接 `log.md` 末条自增。行里的页面名用 `[[页名]]`，都是已存在的页。log 行和汇报里的汇总数字照抄 `plan.mjs` 的屏幕输出，不要自己数。
+5. `log.md` 追加一行。行里要有 `incremental-loopback`、计划目录名、每个单元的去向（追加了哪页、新建、不建页及理由、顺延及理由）。开过续页的单列一句：哪个会话、开到第几页、从第几条起。批号与追加的办法：屏幕末尾印了「记 log 行与取批号」就照它（目标 wiki 在 SCHEMA 的 Incremental Loopback 节用 `closing` 声明了收尾工具）；没印就批号接 `log.md` 末条自增，用 Edit 追加。行里的页面名用 `[[页名]]`，都是已存在的页。log 行和汇报里的汇总数字照抄 `plan.mjs` 的屏幕输出，不要自己数。
 6. 验收并放锁。`plan.mjs` 屏幕末尾给出了这两条命令，照着执行：
 
    ```bash
    node scripts/incremental/verify.mjs --plan <plan.json> [--raw <证据目录>] && node scripts/incremental/lock.mjs release --out <计划目录>
    ```
 
-   看到 `verify PASS` 才算完成。有 `FAIL` 先修再验收。修不好也要先放锁（单跑放锁那条命令），再报告。
+   看到 `verify PASS` 才算完成。有 `FAIL` 先修再验收。改页前先重新 Read：盖章改写过页面，不重读的 Edit 会被拒。修不好也要先放锁（单跑放锁那条命令），再报告。
 
 ## 页面约定
 
@@ -231,7 +234,7 @@ sources: []
 - 规则只读本文件。生产者技能的规则不用读。交接文件已经写明怎么取数。
 - 会话页的写法已在「页面约定」定式，不必读 `references/page-templates.md`。要另建概念页或实体页时才读它。
 - 标签只查目标 wiki `SCHEMA.md` 的「Tag Taxonomy」。素材类型用 `internal-evidence`，领域主题取 1—3 个。
-- 改已有页不通读全文。读页头引用块和文末各约 30 行，找到追加点。要找对应主题小节，用 grep 列出标题行。
+- 改已有页不通读全文。追加点从页面速览（`--brief`）取行号：页头块用 `Read` 的 offset/limit 读（第 1 行到页头块末行），要追加的那一节只读节末前后几行。`Edit` 只认 `Read` 过的文件：用 sed、head、grep 看过不算，没 Read 就 Edit 会被拒。
 - 写什么只依据增量文件。引句从增量文件里原样抄。
 - `machine_only` 的单元不用读增量文件，直接盖章或记不建页。
 - 验收门通过后不再人工抽查引句、链接和水位。验收门已逐项核过。
@@ -243,7 +246,7 @@ sources: []
 - 计划里的每个单元都有去向。有页面：当前页的页尾标记等于库存条数，不超过 200 行，`updated` 不早于计划日期，frontmatter 有 `type`。新页：已登记到 `moc` 声明的目录页与 `index.md`。无页：台账记录已核到库存条数。顺延：记了原因。
 - 没开续页的已有页只追加：改前快照里的行都还在；出计划时已满 200 行的页没有再加内容。
 - 本轮开过续页的单元：前一页页头有指向续页的指针，前一页不超过 200 行，续页已登记到目录页与 `index.md`，前一页与开续页时记下的指纹一致（之后没再动）。
-- 引句逐字。本轮新增行里的「」必须逐字出自本单元的渲染文件。比较时去空白与 markdown 强调符，全角转半角。短于 4 字的不核。改前页面里已有的引句算过。
+- 引句逐字。本轮新增行里的「」必须逐字出自本单元的渲染文件。比较时去空白与 markdown 强调符，全角转半角。短于 4 字的不核。改前页面里已有的引句算过。盖章时已用同一个函数核过一遍，这里拦的是盖章之后才写进页面的引句。
 - `log.md` 有含 `incremental-loopback` 的本轮记录。
 - `validate-wiki.mjs`：每个证据目录各跑一次，每次 Total 10.00 / 10，Status PASS。
 

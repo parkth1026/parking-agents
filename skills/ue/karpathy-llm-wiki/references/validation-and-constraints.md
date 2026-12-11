@@ -9,11 +9,18 @@
 ### 用法
 
 ```bash
-# {skill-dir} 是包含此 SKILL.md 的目录；{wikiDir} 来自 config.json
-node {skill-dir}/scripts/validate-wiki.mjs --wiki "{wikiDir}" --config "{skill-dir}/config.json" [--raw "{rawDir}"]
+# 整库校验（--raw 可重复传入多个证据目录合并扫描；支持按项过期豁免清单）
+node {skill-dir}/scripts/validate-wiki.mjs --wiki "{wikiDir}" --config "{skill-dir}/config.json" [--raw "{rawDir1}" --raw "{rawDir2}"] [--catalog "{catalogPath}"] [--accepted-issues "{acceptedJson}"]
+
+# 导出当前存量旧债（staleness / ambiguous_name / organic_orphan）为带到期日的豁免清单
+node {skill-dir}/scripts/validate-wiki.mjs --wiki "{wikiDir}" [--raw "{rawDir1}"] --export-accepted "{workDir}/accepted-issues.json" --until YYYY-MM-DD --reason "存量基线冻结"
+
+# 批次子集零缺陷门禁（供扇出编译子代理在合并 index.md 前自检）
+node {skill-dir}/scripts/validate-wiki.mjs --wiki "{wikiDir}" (--report "{roundReportJson}" | --files "{page1.md}" --files "{page2.md}") [--planned-targets "{plannedTargetsTxt}"] [--config "{skill-dir}/config.json"]
 ```
 
-`--raw` 可省略：解析链 `--raw` > `$SKILL_ENV` > `~/.config/parking-agents/skill-env.json` 的 `knowledgeBase.rawDir`。找不到 rawDir 时 staleness 检查跳过（报告中标明），不影响其余维度。
+子集模式（`--report` 或 `--files`，文件名含逗号时重复传 `--files`）仅校验本批次页面：跳过合入前尚不成立的 `index.md` 完整性与全局孤儿检查，但强制要求**本批零缺陷**（断链 = 0、复读退化 = 0、自引用 = 0、frontmatter 闭合且 `title` 与文件名逐字一致、目录合法、标签合规、行数与出链达标、与既有页面无跨目录同名或冲突别名碰撞）；`--planned-targets` 允许链接同波/后续轮次计划创建的页面名（但仍拦截 `[[Page|alias]]` 无锚点别名）。`--planned-targets` 禁止在整库模式下单独传入（退出码 2）。
+`--raw` 可省略且支持重复传入多个目录合并扫描：解析链 `--raw`（数组累加）> `$SKILL_ENV` > `~/.config/parking-agents/skill-env.json` 的 `knowledgeBase.rawDir`。找不到 rawDir 时 staleness 检查跳过（报告中标明），不影响其余维度。
 
 ### 检查维度（8 维度 + staleness + v7 图结构体检）
 
@@ -21,14 +28,39 @@ node {skill-dir}/scripts/validate-wiki.mjs --wiki "{wikiDir}" --config "{skill-d
 
 | 维度 | 权重 | 检查什么 |
 |-----------|--------|----------------|
-| Broken Links | 25% | `[[wikilink]]` 指向不存在的页面（v7 起 **含 log.md / SCHEMA.md 的活链接**；代码围栏与反引号内的语法示例豁免——log/SCHEMA 是审计/规范文档，合法引用语法。index.md 沿用 v6.2 硬口径：反引号内也计入。v7.1 起锚点链接 `[[Page#heading]]` 按 `#` 前的页面名解析——别名 `[[Page\|alias]]` 仍不受支持，整串判断链） |
-| Self References | 10% | 页面链向自己 |
+| Broken Links | 25% | `[[wikilink]]` 指向不存在的页面（含 `index.md` / `log.md` / `SCHEMA.md` 活链接；`log/SCHEMA` 代码区示例豁免，`index.md` 反引号内亦计入。锚点链接 `[[Page#heading]]` 按 `#` 前页面名或唯一 `aliases` 解析；多页撞别名或无锚点 `[[Page\|alias]]` 整串判断链；每条断链附带归一化相等或二元组 Jaccard ≥ 0.45 的 Top-3 修复候选） |
+| Self References | 10% | 页面链向自己（含大小写变体与链向本页自身的 `aliases`） |
 | Orphan Pages | 10% | 入链为零的页面（`indexCountsAsInbound=true` 默认下与 Index Completeness 互为充要——逻辑恒真，不能证明连通性，见 Organic Orphans） |
 | Index Completeness | 15% | 每个页面都列进了 index.md |
 | Frontmatter | 15% | 必填 YAML 字段齐全且有效；`type` 必须是基础类型或 SCHEMA.md `## Page Types` 声明的类型 |
 | Page Size | 10% | 无页面超过 maxLines（index.md 不在此维度，但有独立恒报告的行数检查） |
 | Outbound Links | 10% | 每页 >= minOutboundLinks |
-| Tag Compliance | 5% | 所有标签在 SCHEMA.md 中定义（Page Types / Page Directories 节不是标签） |
+| Tag Compliance | 5% | 所有标签在 SCHEMA.md 中定义（同时解析单行 `[a, b]` 与多行 `- item` YAML 块列表；Page Types / Page Directories / Quality Gates / Incremental Loopback 节不计入标签集） |
+
+**Degenerate Content（v7.4 硬门槛）**：拦截大模型改写时的复读退化——单段 ≥1024 字符内 64 字符块重复 >2 次且重复块字符占比 >50%，或 ≥40 字符长句重复 >2 次且重复字符数 ≥200、占全文 ≥10%。命中即直接判 `Status: FAIL`（退出码 1）。
+
+**Alias Links / Unresolved Sources / Near-duplicate Titles（v7.4 advisory，不计分）**：
+- `Alias Links`：正文或 `index.md` 通过目标页唯一 frontmatter `aliases` 解析成功的链接列入此节提示归一为主标题；`log.md` 历史别名链接静默放行。若两页共享同一 `aliases` 或某页 `aliases` 与他页主标题碰撞，则列入 `Ambiguous Page Names` 且引用该冲突名按断链硬门报错。
+- `Unresolved Sources`：解析每页 frontmatter `sources:`，报告既不在 wiki 页面/别名中也不在 `--raw` 目录中的悬空来源（`http/https` 外链除外），以及零被引用的非增量 `sources/` 页面。
+- `Near-duplicate Titles`：按字符二元组 Jaccard ≥ 0.50 报告库内近似标题页面对（自动跳过 `（续 N）` 增量续页链）。
+
+**SCHEMA.md `## Quality Gates` 与按项过期豁免（`wiki-accepted-issues/1`）**：
+- 全局 `config.json` 中 `stalenessEnforce`、`ambiguousNamesEnforce`、`organicOrphansEnforce` 默认保持 `false`。目标库可在 `SCHEMA.md` 声明 `## Quality Gates` 按库启用：
+  ```markdown
+  ## Quality Gates
+  - staleness_enforce: true
+  - ambiguous_names_enforce: true
+  - organic_orphans_enforce: true
+  - accepted_issues: ../.wiki-work/accepted-issues.json
+  ```
+- 豁免清单路径优先级：`--accepted-issues <file>` > `SCHEMA.md` `accepted_issues` > `{wikiDir}/../.wiki-work/accepted-issues.json`。仅允许 `staleness`、`ambiguous_name`、`organic_orphan` 三类（断链永不可豁免），每项必填 `page`、`reason` 与 `until: YYYY-MM-DD`。未到期项归入 `Accepted Legacy Issues` 放行；已到期或不在清单内的新增违规在对应开关开启时返回退出码 1；显式传参缺失或 JSON/字段格式非法返回退出码 2。
+
+## 确定性护栏脚本
+
+- **拆页与改写知识保全（`scripts/preserve-guard.mjs`）**：`snapshot --page <file> --out <before.json>` 冻结 `preserve-snapshot/1`（表格首非空列、列表项、出链、含数字陈述句四类锚点）；`check --before <before.json> --after <p1>[,<p2>] --mode split|update [--allow-drop-reason "..."] [--json]` 核验锚点零丢失与零复读退化。
+- **机械安全交叉链接（`scripts/linkify.mjs`）**：`--wiki <dir> [--write] [--scope <f1,f2>] [--json]`。默认 `dry-run` 零磁盘改动；`--write` 按长名优先（含长名二次出现防短词切碎）、跳过代码区/frontmatter/标题行/已有链接/URL、ASCII 词边界、跳过单汉字、每页每目标仅首现包裹 `[[Page Name]]`，自动跳过含 `<!-- no-linkify -->` 与 `archive-watermark` 的页面，不改 `updated`，二次执行零改动。
+- **原子页面改名（`scripts/rename-page.mjs`）**：`--wiki <dir> --from "<Old>" --to "<New>" [--dry-run]`。校验无标题/别名碰撞与非法字符后重命名文件、更新 `title`、将旧名并入 `aliases`、改写全库正文与 `index.md` 非代码区入链（含 `#anchor`），保持历史 `log.md` 行不动并追加 1 条 `Rename` 记录。
+- **建页前相似页预筛（`scripts/find-similar.mjs`）**：`--wiki <dir> --title "<Title>" [--aliases "a,b"] [--json] [--fail-on-exact]`。`normalizeIdentityTitle` 去空白转小写但保留书名号等标点（区分 `《寓言》` 与 `寓言`），输出跨目录同标题冲突与 Top-5 二元组相似候选。
 
 **Staleness（v6，不计分、独立报告）**：raw 证据日期新于页面 `updated` 即为 stale。
 证据日期取 raw 文件 frontmatter `recorded_at` / `ingested` / `date`，缺省回退 mtime；

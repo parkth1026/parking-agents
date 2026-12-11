@@ -142,6 +142,21 @@ try {
     check("先到先编：按第一条未编消息的时间排序", slugs === "p2p-张三,测试群,新项目群_A,测试群-1111aaaa", slugs);
     check("屏幕上列出每个单元的增量文件与下一条命令", p.stdout.includes("增量文件：") && p.stdout.includes("delta/01-p2p-张三.md")
       && p.stdout.includes("mark.mjs") && p.stdout.includes("验收并放锁") && !p.stdout.includes("--raw <证据目录>"), tail(p));
+    check("屏幕上每个单元印当前页路径；新页印要新建的路径；SCHEMA 没声明 closing 就不印记 log 那行",
+      p.stdout.includes("| 页 sources/p2p-张三.md ") && p.stdout.includes("| 页 sources/测试群.md ") && p.stdout.includes("| 新页 sources/新项目群_A.md")
+      && !p.stdout.includes("记 log 行与取批号") && !p.stdout.includes("页面速览"), tail(p));
+    const pb = b.plan("plan-brief", ["--no-export", "--brief"]);
+    const S = readFileSync(join(b.wiki, "sources", "测试群.md"), "utf8").replace(/\r\n/g, "\n").split("\n");
+    const h2 = S.findIndex((l) => /^##\s/.test(l));
+    const quotes = S.slice(0, h2).map((l, i) => (/^>/.test(l) ? i + 1 : 0)).filter(Boolean);
+    const rel = S.findIndex((l) => /^##\s*Related/.test(l)) + 1; const en = S.findIndex((l) => /^##\s*Evidence Notes/.test(l)) + 1;
+    let last = S.length; while (last > 0 && !S[last - 1].trim()) last--;
+    check("--brief 印页面速览：页路径、页头块行号与末行、各标题的行号与节末行号；新页只说要新建",
+      pb.status === 0 && pb.stdout.includes("== 页面速览 ==") && pb.stdout.includes("2. 测试群｜页 sources/测试群.md｜")
+      && pb.stdout.includes(`页头块第 ${quotes[0]}—${quotes.at(-1)} 行；新的增量行加在第 ${quotes.at(-1)} 行之后。末行：> 下文日期省略年份`)
+      && pb.stdout.includes(`L${en} Evidence Notes（节末 L${rel - 2}）`) && pb.stdout.includes(`L${rel} Related（节末 L${last}）`)
+      && pb.stdout.includes("3. 新项目群_A｜新页：新建 sources/新项目群_A.md") && pb.stdout.includes("4. 测试群-1111aaaa｜新页：新建 sources/测试群-1111aaaa.md")
+      && !existsSync(join(b.dir, "plan-brief", "delta")), tail(pb));
     const grp = P.units.find((u) => u.slug === "测试群");
     check("旧页按页头计数定水位：3 → 8", grp?.compiled === 3 && grp.total === 8 && grp.watermark === "header", JSON.stringify(grp));
     check("无页单元是新页首编", P.units.filter((u) => u.status === "new-page").map((u) => u.slug).join() === "新项目群_A,测试群-1111aaaa");
@@ -286,7 +301,7 @@ try {
     fails("没盖章 → 验收不通过", { skipMarks: true }, null, "页尾水位");
     fails("水位数字不对 → 验收不通过", {}, (c) => editLines(join(c.wiki, "sources", "测试群.md"), (L) => L.map((l) => l.replace("messages=8", "messages=5"))), "实际：测试群:5");
     fails("拷页模板带来的他人标记 → 验收不通过", {}, (c) => appendFileSync(join(c.wiki, "sources", "p2p-张三.md"), "<!-- archive-watermark:测试群 messages=8 -->\n", "utf8"), "测试群:8");
-    fails("编造的引句 → 验收不通过", { badQuote: true }, null, "不在归档里", "这句话归档里没有");
+    fails("盖章之后才写进页面的编造引句 → 验收不通过", {}, (c) => insertBeforeRelated(join(c.wiki, "sources", "测试群.md"), "- 编造的引句：「这句话归档里没有」。"), "不在归档里", "这句话归档里没有");
     fails("新页没登记 → 验收不通过", { skipRegister: true }, null, "已登记到 mocs/素材总目.md", "已在 index.md");
     fails("没写 log → 验收不通过", { skipLog: true }, null, "log.md 有本轮记录");
     fails("log 里没有本轮的 operation 标记 → 验收不通过", { skipLog: true }, (c) => appendFileSync(join(c.wiki, "log.md"), `| ${json(c.planFile()).date} | ingest | 别的链路的记录。 |\n`, "utf8"), "log.md 有本轮记录");
@@ -314,6 +329,28 @@ try {
     insertBeforeRelated(join(forged.wiki, "sources", "测试群.md"), "- 编造的旧话：「归档里没有的旧话」。");
     const vf = forged.verify(forged.planFile());
     check("改前页面里也没有的引句 → 验收不通过", vf.status === 1 && vf.stdout.includes("不在归档里") && vf.stdout.includes("归档里没有的旧话"), tail(vf));
+
+    // ---- 引句门前移到盖章（2026-12-11 复盘：提交点之前就拒，被拒的页面没被改写） ----
+    const gate = clone(tpl); compileWiki(gate, { badQuote: true, skipMarks: true });
+    const g1 = gate.mark(gate.planFile(), "测试群");
+    const gateBefore = pageText(gate, "测试群");
+    check("引句不逐字：盖章被拒，页面不落水印", g1.status === 1 && g1.stdout.includes("不在本单元的渲染文件里") && g1.stdout.includes("「这句话归档里没有」")
+      && !gateBefore.includes("archive-watermark"), tail(g1));
+    editLines(join(gate.wiki, "sources", "测试群.md"), (L) => L.map((l) => l.replace("「这句话归档里没有」", "「**新增　一条**」")));
+    const g2 = gate.mark(gate.planFile(), "测试群");
+    check("改成逐字引句后重新盖章通过", g2.status === 0 && pageText(gate, "测试群").trimEnd().endsWith("archive-watermark:测试群 messages=8 -->"), tail(g2));
+    const cross = clone(tpl); compileWiki(cross, { skipMarks: true });
+    insertBeforeRelated(join(cross.wiki, "sources", "测试群.md"), "- 邻群的甲说「项目启动会」。");       // 这句在 新项目群_A 的渲染文件里，逐字正确，但不是本单元的
+    const x1 = cross.mark(cross.planFile(), "测试群");
+    check("引了别的单元的原话（哪怕逐字正确）：盖章被拒", x1.status === 1 && x1.stdout.includes("「项目启动会」") && !pageText(cross, "测试群").includes("archive-watermark"), tail(x1));
+    const joined = clone(tpl); compileWiki(joined, { skipMarks: true });
+    insertBeforeRelated(join(joined.wiki, "sources", "p2p-张三.md"), "- 张三连说两句：「在吗 收到」。");   // 两条消息并成一引
+    const j1 = joined.mark(joined.planFile(), "p2p-张三");
+    check("两条消息并成一个引句：盖章被拒", j1.status === 1 && j1.stdout.includes("「在吗 收到」") && !pageText(joined, "p2p-张三").includes("archive-watermark"), tail(j1));
+    const mixq = clone(tpl); compileWiki(mixq, { badQuote: true, skipMarks: true });
+    const mq = mixq.mark(mixq.planFile(), "p2p-张三,测试群,新项目群_A");
+    check("批量里引句不过的那页不盖，其余照盖，退出 1", mq.status === 1 && pageText(mixq, "p2p-张三").includes("archive-watermark:p2p-张三")
+      && pageText(mixq, "新项目群_A").includes("archive-watermark:新项目群_A") && !pageText(mixq, "测试群").includes("archive-watermark"), tail(mq));
   }
 
   // ============ 6. 批量盖章与新页登记 ============
@@ -457,6 +494,11 @@ try {
     const v = d.verify(d.planFile());
     check("验收门按计划里的 verify_raw 各跑一次校验", v.status === 0 && v.stdout.includes("证据目录 archive") && v.stdout.split("validate-wiki").length === 2, tail(v));
     check("台账落在 source 对应的默认名", existsSync(join(d.wiki, "stub-archive-no-page.json")) && !existsSync(join(d.wiki, "other.json")));
+    const q = box("schema3", "\n## Incremental Loopback\n\n- source: stub-archive | ledger: im-archive-no-page.json\n"
+      + "- closing: 批号与 log 行用 .wiki-work/batch.py（status / log），见「增量编译规程」\n");
+    q.produce(); const rq = q.plan();
+    check("SCHEMA 声明 closing：屏幕末尾随下一条命令印出收尾工具",
+      rq.status === 0 && rq.stdout.includes("记 log 行与取批号：批号与 log 行用 .wiki-work/batch.py（status / log），见「增量编译规程」"), tail(rq));
   }
 
   // ============ 11. SCHEMA 没有声明：全用默认值 ============
@@ -731,6 +773,35 @@ try {
     // 190 行的页：接近上限但没满
     const near = clone(tpl); fill(near, 190); const r5 = near.plan("plan9", ["--units", "测试群"]); const U5 = r5.status === 0 ? json(near.planFile("plan9")).units[0] : null;
     check("190 行的页：接近上限但没满，提示放不下再开续页", U5?.page_lines === 190 && U5?.near_limit === true && U5?.full === false && r5.stdout.includes("接近上限：放不下就开续页"), JSON.stringify(U5 ? { l: U5.page_lines, n: U5.near_limit, f: U5.full } : tail(r5)));
+  }
+
+  // ============ 15. v7.4 wx 原子排他锁接管与 linkify 增量水位页写隔离 ============
+  {
+    console.log("\n[15] wx 原子排他锁接管与 linkify 增量水位页写隔离");
+    const lockDir = join(ROOT, "wx-lock-box");
+    const pA = join(lockDir, "planA");
+    const pB = join(lockDir, "planB");
+    mkdirSync(pA, { recursive: true });
+    mkdirSync(pB, { recursive: true });
+    const lf = join(lockDir, ".wiki-work", "compile.lock");
+    writeFileSync(join(pA, "plan.json"), JSON.stringify({ lock: lf, lock_minutes: 60, cwd: lockDir }), "utf8");
+    writeFileSync(join(pB, "plan.json"), JSON.stringify({ lock: lf, lock_minutes: 60, cwd: lockDir }), "utf8");
+
+    const runLock = (cmd, out) => spawnSync(process.execPath, [join(INC, "lock.mjs"), cmd, "--out", out], { encoding: "utf8", windowsHide: true, env: ENV });
+    check("wx 排他建锁：首个进程退出 0，并发第二进程退出 3", runLock("acquire", pA).status === 0 && runLock("acquire", pB).status === 3);
+
+    const expiredAt = new Date(Date.now() - 65 * 60 * 1000);
+    utimesSync(lf, expiredAt, expiredAt);
+    check("残留过期锁由新进程安全接管（退出 0），旧持有者释放被拒（退出 3）",
+      runLock("acquire", pB).status === 0 && runLock("release", pA).status === 3 && runLock("release", pB).status === 0);
+
+    // 验证 linkify --write 严格跳过带 archive-watermark 的增量会话页，不破坏 verify.mjs 只追加门禁
+    const iso = clone(tpl);
+    compileWiki(iso);
+    const beforeSession = pageText(iso, "测试群");
+    const rLink = spawnSync(process.execPath, [join(HERE, "scripts", "linkify.mjs"), "--wiki", iso.wiki, "--write"], { encoding: "utf8", windowsHide: true, env: ENV });
+    check("linkify --write 自动跳过带 archive-watermark 的增量会话页，字节级不变且 verify PASS",
+      rLink.status === 0 && pageText(iso, "测试群") === beforeSession && iso.verify(iso.planFile()).status === 0, tail(rLink));
   }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });

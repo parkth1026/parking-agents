@@ -11,12 +11,7 @@ description: 维护持久化互链的 markdown 知识 wiki（Karpathy 式）—�
 
 ## 配置
 
-配置分层（深合并；环境层覆盖技能默认值）：
-
-- **技能默认** `config.json`（与本文 SKILL.md 同目录，随仓库版本化）：存放 `scoring` 与 `page` 规则。
-- **环境层** `~/.config/parking-agents/skill-env.json`（工具中立、永不入库）：存放本机真实的 `knowledgeBase.wikiDir` / `knowledgeBase.rawDir`（NAS 后端）。解析链：`SKILL_ENV` 环境变量 > 该路径。
-
-`knowledgeBase` 命名空间**与本机其他技能共享**（如 jenkins-log-auto-learning）——双方指向同一物理 wiki/raw 目录，值只在一处维护。
+配置分两层深合并（环境层覆盖技能默认值）：技能默认 `config.json`（与本文同目录，随仓库版本化，存 `scoring` 与 `page` 规则），加环境层 `~/.config/parking-agents/skill-env.json`（不入库，存本机真实的 `knowledgeBase.wikiDir` / `rawDir`）。环境层的解析链、路径值怎么规范化、目录不存在时怎么办，在 [references/configuration.md](references/configuration.md)；首次部署本技能、改环境层、或校验脚本报路径类错误时读它。
 
 合并后的关键字段：
 - `knowledgeBase.wikiDir` — **wiki 知识库本体** — 所有 wiki 页面（`entities/`、`concepts/`、`SCHEMA.md`、`index.md`、`log.md`）和全部产出都落在这里。
@@ -30,18 +25,6 @@ description: 维护持久化互链的 markdown 知识 wiki（Karpathy 式）—�
 - `page.minOutboundLinks` — 每页最少 `[[wikilink]]` 数（默认：2）
 
 禁止硬编码路径——一律从合并后的配置读取。
-
-### 路径解析（第 0 步）
-
-读完 config.json 后，**先把所有路径值规范化**再使用。配置路径可能是三种风格：
-
-1. **`~/...`**（波浪号前缀）— 把 `~` 展开为用户主目录。Node 写法：`path.join(os.homedir(), configPath.replace(/^~[\\/]/, ''))`。示例：`~/memory/jenkins-learnings` → `<home>/memory/jenkins-learnings`
-2. **`./...`**（点斜杠相对路径）— 相对**当前工作目录**解析（不是技能目录）。Node 写法：`path.resolve(configPath)`。示例：`./wiki-raw/jenkins-learnings` → `<cwd>/wiki-raw/jenkins-learnings`
-3. **绝对路径** — 原样使用。正斜杠在 Windows 上可用。
-
-**需要套用此解析的路径**：`knowledgeBase.wikiDir`、`knowledgeBase.rawDir`。
-
-解析后用 `fs.existsSync` 逐一确认目录存在。创建缺失目录属于持久写入：先展示解析后的路径、取得用户确认，再调用 `fs.mkdirSync(dir, { recursive: true })`；用户不确认则报告缺失目录并停止。批量/自动化模式下，明确要求 wiki 操作的任务即隐含创建所配置目录的授权——继续执行并把该决定记入 `log.md`。
 
 ---
 
@@ -119,6 +102,8 @@ wiki 可能被共享——NAS 后端的 `wikiDir` 会被其他会话和技能
   （有人并发 ingest 了）
 - 每个操作的写入窗口要短：页面 → log 追加 → index 合并，一口气完成
 
+单次任务内派发多个子代理并发批量建库（扇出编译）时，不走多写者争抢 `index.md`：改用「主代理拆批与单点合入 + 子代理子集零缺陷门禁」，流程与两个批处理脚本见 [references/batch-fanout.md](references/batch-fanout.md)。
+
 ---
 
 ## 核心操作
@@ -152,17 +137,22 @@ wiki 可能被共享——NAS 后端的 `wikiDir` 会被其他会话和技能
    批量/自动化模式（用户不在场）：自行归纳 3-5 个要点后继续，
    并在 `log.md` 记录该讨论环节系自动跳过。
 
-4. **检查既有页面** — 对每个关键概念和实体，检索 index.md 看是否
-   已有页面。已有页面走更新；只有真正的新主题才建新页。
+4. **检查既有页面（相似页预筛）** — 对每个拟建页的概念或实体，除扫视 `index.md` 外，先运行预筛脚本排查跨目录同标题冲突与近似页：
+   ```bash
+   node {skill-dir}/scripts/find-similar.mjs --wiki "{wikiDir}" --title "<候选标题>" [--aliases "别名1,别名2"]
+   ```
+   - 命中 `EXACT IDENTITY CONFLICT`（归一化标题与既有页或既有别名相同，如 `entities/FlashAttention.md` vs `Flash Attention`）：禁止跨目录或换空格另建孪生页，直接更新既有页。
+   - 命中近似候选：严格按 `related ≠ same` 裁决——不同代次版本（如 `FlashAttention` 与 `FlashAttention-2`）、竞品、上下位概念（作品 `《寓言》` 与概念 `寓言`）必须独立建页；仅指代同一事物的缩写、译名或拼写变体才合并至既有页并把变体记入 `aliases`。
 
-5. **创建或更新 wiki 页面**：
-   - 创建一个总结该素材的 source 页面，以页面标题命名
-     （见 Wikilink 规则：文件名 = 标题）
+5. **创建或更新 wiki 页面（遵守编译器纪律）**：
+   - 你是**知识编译器**，不是创意写作者：紧贴原始素材措辞做提取、去重、重排与同主题事实归并，不作修辞改写、不扩写短句、不编造过渡句
+   - **禁无证据修辞填充**：除非原始素材逐字出现，禁止添加「旨在提供」「致力于」「具有重要意义」「aims to provide」「designed to」等空洞套话
+   - **自述材料保留归因**：简历、产品页、官方公告或第一人称叙述必须标明主语归因与适用范围（如「据发布公告称」），不得拔高为行业共识或客观定论
+   - 创建一个总结该素材的 source 页面，以页面标题命名（见 Wikilink 规则：文件名 = 标题）
    - 对每个重要实体或概念：
-     - 已有页面 → 用新信息更新它，把该素材加进 references
-     - 没有页面 → 创建（但必须满足建页门槛：被 2+ 素材提及，
-       或是该素材的核心主题）
-   - 加 `[[wikilink]]` 连接相关页面（每页最少 2 条出链）
+     - 已有页面 → 用新信息更新它（大幅改写前先用 `preserve-guard.mjs` 留快照防丢锚点），把该素材加进 `sources` 与正文引用
+     - 没有页面 → 创建（必须满足建页门槛：被 2+ 素材提及，或是该素材的核心主题）
+   - 加 `[[wikilink]]` 连接相关页面（每页最少 2 条出链）；入库后可用 `linkify.mjs` 预演并补齐纯文本未建链提及
    - 每个新页面必须带合规的 YAML frontmatter（见下文页面格式）
 
 6. **更新 log.md** — 追加一条带时间戳的条目，记录 ingest 了什么、
@@ -231,22 +221,15 @@ wiki 可能被共享——NAS 后端的 `wikiDir` 会被其他会话和技能
 
 #### 步骤
 
-1. **运行 `validate-wiki.mjs`** — 覆盖以下量化检查：
-   - 断链 `[[wikilink]]`（指向不存在页面的链接，**含 `index.md` 目录链接**；v7 起 log.md / SCHEMA.md 的活链接同口径计入，代码围栏与反引号内的语法示例豁免）
-   - **锚点链接**（v7.1，advisory）：`[[Page#heading]]` 的页面名按断链硬门解析；`#` 后的 heading/block-id 在目标页对不上时独立报告，不计断链分
-   - 自引用（页面链向自己）
-   - 孤儿页（入链为零的页面；除非 `scoring.indexCountsAsInbound` 为 `false`，`index.md` 目录链接计入入链）
-   - **有机孤儿**（v7，独立报告）：除 index.md 外零入链的页面——默认配置下孤儿检查与 index 完整性互为充要（逻辑恒真），本节才是图连通性的真实度量；`scoring.organicOrphansEnforce: true` 时 FAIL
-   - index 完整性（每个页面都列进了 index.md）
-   - frontmatter 有效性（必填字段齐全；`type` 必须是基础类型或 SCHEMA.md `## Page Types` 中声明的类型）
-   - 超大页面（超过 `page.maxLines`）；index.md 行数单独恒报告（目录页不计入 pageSize 维度，但超限时提示分层 MOC 拆分）
-   - 最少出链（低于 `page.minOutboundLinks`）
-   - 标签合规（标签存在于 SCHEMA.md 分类中；`ue5.5` 这类版本号风格标签合法——允许点号、必须小写）
-   - **staleness**（raw 证据新于页面 `updated` 日期；传 `--raw` 或依赖配置 `knowledgeBase.rawDir`。默认仅报告，除非 `scoring.stalenessEnforce` 为 `true`）
-   - **同名歧义**（跨目录同名 basename 的页面使 `[[Title]]` 解析产生歧义。默认仅报告，`scoring.ambiguousNamesEnforce` 为 `true` 时 FAIL）
-   - **未建链提及**（v7，advisory）：页面正文以纯文本出现其他页面名但全页从未链过——关系数据（花名册/责任人/汇报线）以纯文本逃逸出图的检测。CJK 名 ≥2 字符、ASCII 名 ≥4 字符参与；链一次即豁免该名其余提及；代码区与 frontmatter 不计；长名优先遮蔽防子串误报
-   - **图结构摘要**（v7，informational）：有机节点/边数、入度分布、顶级枢纽、叶子占比——星型拓扑（hub-and-spoke）在 8 维度下可拿满分，本节让它可见
-   - **嵌套 vault 探测**（v7，report-only）：wikiDir 祖先存在 `.obsidian` 即告警并枚举 basename 碰撞——Obsidian 不支持嵌套 vault，从父库打开时裸 `[[名]]` 解析歧义
+1. **运行 `validate-wiki.mjs`**（支持重复传多个 `--raw <dir>` 合并扫描证据时间戳）— 覆盖以下量化检查：
+   - 断链 `[[wikilink]]`（含 `index.md`、`log.md`、`SCHEMA.md` 活链接；代码围栏与反引号内示例豁免；每条断链自动附带 Top-3 近似候选）
+   - **复读退化硬门**（`Degenerate Content`）：单段 ≥1024 字符内 64 字符块循环占比 >50%，或 ≥40 字符长句重复 >2 次且占全文 ≥10% 时直接判 FAIL
+   - **锚点与别名链接**（advisory）：`[[Page#heading]]` 缺目标标题报 `Broken Anchors`；唯一 `aliases` 命中在正文报 `Alias Links` 提示归一、`log.md` 静默通过
+   - 自引用、孤儿页、**有机孤儿**（除 `index.md` 外零入链，`organicOrphansEnforce` 或 `SCHEMA.md` `## Quality Gates` 开启时为硬门）
+   - `index.md` 完整性、frontmatter 有效性（支持单行数组与多行 `- item` 列表）、超大页面（`index.md` 行数单独报告）、最少出链、标签合规
+   - **staleness**（合并全部 `--raw` 非 `tmp/` 证据取最新日期对比页面 `updated`）与**同名/冲突别名歧义**（多页同名或撞别名均入 `Ambiguous Page Names`，撞别名的引用同步按断链阻断）
+   - **悬空来源与近似重名**（advisory）：`Unresolved Sources` 检查 `sources:` 悬空项与零引用 `sources/` 页；`Near-duplicate Titles` 巡检二元组相似度 ≥0.50 的近似标题对
+   - **未建链提及**、**图结构摘要**、**嵌套 vault 探测**及**按项过期豁免**（`SCHEMA.md` `## Quality Gates` + `../.wiki-work/accepted-issues.json`，未到期旧债归入 `Accepted Legacy Issues`，过期或新债立即拦红灯）
 
 2. **审阅报告** — 脚本输出带评分的报告。分数 < 9.0 时先修问题再宣称
    wiki 健康。保存报告或任何工作文件时放在 `{wikiDir}` **之外**——
@@ -264,9 +247,7 @@ wiki 可能被共享——NAS 后端的 `wikiDir` 会被其他会话和技能
    - **孤儿页 / 有机孤儿**：从相关页面加入链；页面太小无法独立时并入父页面。
      有机孤儿（除 index 外零入链）优先从**引用它的内容页**（花名册、责任人、
      汇报线字段）补链，而不是只往 index 里塞一行
-   - **未建链提及（advisory）**：按 top 页逐个处置——把结构化字段（花名册/
-     责任人/汇报线/对比表）里的既有页面名升级为 `[[wikilink]]`；逐字照录的
-     引文库可按其保真约束保留纯文本，但结构化字段不在此列
+   - **未建链提及（advisory）**：优先运行 `node {skill-dir}/scripts/linkify.mjs --wiki "{wikiDir}"` 预演机械加链，确认无误后加 `--write` 落盘（自动保护代码区、标题行、单汉字与词边界，跳过含 `<!-- no-linkify -->` 的逐字引文页及含 `archive-watermark` 的增量会话页，不改 `updated`）
    - **缺失 frontmatter**：补齐必填 YAML 字段
    - **超大页面**：拆成聚焦的子页面并交叉引用。index.md 超限则拆分层 MOC
      （按分类的子目录页），index 只留分类入口
@@ -324,15 +305,18 @@ recurrence 记录本身一经记录也不再编辑。
 
 **触发**：用户或定时任务给出交接文件，要求把新消息编进 wiki。
 
-1. **出计划**：`node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir>`。
+1. **出计划**：`node scripts/incremental/plan.mjs --handoff <交接文件> --wiki <wikiDir> --brief`。
    计划从页面水位算出每个单元还没编的消息，按预算挑出本轮要编的单元，
-   并导出增量文件。
+   并导出增量文件。屏幕上同时印每个单元的页路径与页面速览（页头块、
+   各标题的行号），改页前不必逐页翻。
 2. **取锁、编译、盖章**：按
    [references/incremental-loopback.md](references/incremental-loopback.md)
-   的流程与页面约定做。编完一个单元就用 `mark.mjs` 盖水位。盖章是提交点，
-   没盖章的单元下一轮会重新给出，不丢消息。当前页已满 200 行的单元先
-   `mark.mjs --continue` 开续页：增量都写进续页，旧页只加一句指针。
-   更新已有页只追加。改写旧行或往满页里加内容会被拒绝盖章。
+   的流程与页面约定做。改页用 `Read` 的 offset/limit 读要改的那几行；
+   `Edit` 只认 `Read` 过的文件。编完一个单元就用 `mark.mjs` 盖水位。
+   盖章是提交点，没盖章的单元下一轮会重新给出，不丢消息。当前页已满
+   200 行的单元先 `mark.mjs --continue` 开续页：增量都写进续页，旧页只加
+   一句指针。更新已有页只追加。改写旧行、往满页里加内容、引句不逐字，
+   都会被拒绝盖章。
 3. **验收并放锁**：`verify.mjs` 输出 `verify PASS` 才算完成。它核水位、
    登记、引句逐字与 `log.md`，再跑 `validate-wiki.mjs`。
 
@@ -352,6 +336,7 @@ recurrence 记录本身一经记录也不再编辑。
 ```yaml
 ---
 title: "Page Title"
+aliases: ["Old Title", "Abbreviation"]
 created: 2026-04-13
 updated: 2026-04-13
 type: entity | concept | source | comparison | query
@@ -360,16 +345,16 @@ sources: ["Source Name 1", "Source Name 2"]
 ---
 ```
 
-所有标签必须先在 SCHEMA.md 中定义。需要新标签时，先加进 SCHEMA.md
+所有标签必须先在 SCHEMA.md 中定义（`tags`、`aliases`、`sources` 均支持单行数组 `[a, b]` 或多行 `- item` 列表）。需要新标签时，先加进 SCHEMA.md
 再使用。同理，`type` 必须是上述五个基础类型之一——部署需要扩展类型
 （如 `jenkins-error`）时，先在 SCHEMA.md 的 `## Page Types` 节声明；
 校验器接受基础类型加上那里声明的一切。
 
 frontmatter 字段分两档：**`title` / `type` / `tags` 是校验器硬门**——缺失或
-type 非法直接计入 Frontmatter 维度扣分；**`created` / `updated` / `sources`
-是模板契约**——建页时照模板写全，校验器不硬拦，其中 `updated` 参与
-staleness 判定（存在对应 raw 证据时，缺失 `updated` 按 stale 处理）。
-两档都不可省；Lint 修复时优先补硬门字段。
+type 非法直接计入 Frontmatter 维度扣分；**`aliases` / `created` / `updated` / `sources`
+是模板与溯源契约**——`aliases` 可选（用于改名兼容与缩写跳链），`updated` 参与
+staleness 判定（存在对应 raw 证据时，缺失 `updated` 按 stale 处理），`sources` 由校验器 `Unresolved Sources` 节核查悬空引用。
+两档都应按规范维护；Lint 修复时优先补硬门字段。
 
 给缺失 frontmatter 的既有页面补头部时（如 Lint 修复中），能确定原始
 创建日期就把 `created` 保持为该日期；否则用今天的日期，并在 `log.md`
@@ -402,8 +387,12 @@ staleness 判定（存在对应 raw 证据时，缺失 `updated` 按 stale 处�
 - 校验器在规范目录加上 SCHEMA.md `## Page Directories` 声明的目录内
   解析链接（部署可以把页面放进额外目录，如 `details/`；先声明，否则
   链入它们的链接按断链算）。放在这些目录之外的页面按断链算
-- `[[Page Name]]` 必须是精确的页面标题：不支持别名语法
-  （`[[Page|alias]]`），括号内不许换行
+- `[[Page Name]]` 优先使用精确主标题；若目标页 frontmatter 声明了唯一 `aliases`，`[[Alias]]` 在全库可合法解析（正文命中提示归一，`log.md` 静默通过；多页撞别名或别名撞他页主标题均判歧义并按断链阻断）。无锚点管道显示别名 `[[Page|alias]]` 仍不受支持（整串判断链），括号内不许换行
+- 页面需要改名消歧或规范化时，运行原子改名工具而非手工替换：
+  ```bash
+  node {skill-dir}/scripts/rename-page.mjs --wiki "{wikiDir}" --from "<旧标题>" --to "<新标题>"
+  ```
+  脚本自动校验碰撞、把旧名写入 `aliases`、改写全库正文与 `index.md` 非代码区入链（含 `#anchor`），同时保持历史 `log.md` 原行不动并追加改名日志
 - 锚点链接 `[[Page Name#heading]]` / `[[Page Name#^block-id]]` 合法：`#` 前的
   页面名按精确标题解析断链；`#` 后的 heading/block-id 应与目标页内真实标题一致，
   validator 校验并在对不上时报 advisory（不计断链分）。细节口径：
@@ -428,104 +417,42 @@ staleness 判定（存在对应 raw 证据时，缺失 `updated` 按 stale 处�
 
 ### 矛盾处理
 
-素材之间有分歧时（如同一模型的参数量不同），不要静默二选一。
-带日期和来源把两者都记录下来：
+素材之间出现新旧事实迭代或分歧时，禁止静默抹除旧记录，按以下两层结构化标注：
 
-```markdown
-## Parameter Count
-- **175B** according to [[GPT-3 Paper]] (2020)
-- **~170B** estimated by [[Scaling Laws Analysis]] (2023)
-Note: The discrepancy may reflect different counting methodologies (with/without
-embedding parameters).
-```
+1. **明确取代**：新证据直接推翻或正式更新旧结论时，把正文主条目更新为最新受支持事实，并在同节下方保留被取代记录、原出处与取代日期：
+   ```markdown
+   ## Context Window
+   - **128K tokens** introduced in [[GPT-4 Turbo Technical Report]] (2023-11)
+   - ~~**32K tokens**~~ (from [[GPT-4 System Card]] (2023-03); 于 2023-11-06 被 [[GPT-4 Turbo Technical Report]] 取代)
+   ```
+2. **未决分歧或口径差异**：不同来源各有依据、测量口径不同或尚无定论时，不覆盖既有事实，带日期和来源并列记录两者：
+   ```markdown
+   ## Parameter Count
+   - **175B** according to [[GPT-3 Paper]] (2020)
+   - **~170B** estimated by [[Scaling Laws Analysis]] (2023)
+   Note: The discrepancy may reflect different counting methodologies (with/without
+   embedding parameters).
+   ```
 
-### 页面大小限制
+### 页面大小限制与保全守卫
 
-页面超过 200 行就拆分。创建聚焦的子页面并从父页面链接。例如
-"Transformer" 可以拆成：
-- `[[Transformer]]` — 概览与意义
-- `[[Transformer Architecture]]` — 架构详解
-- `[[Transformer Training]]` — 训练技术
+页面超过 200 行就拆分为聚焦的子页面并从父页面交叉链接（如 `[[Transformer]]`、`[[Transformer Architecture]]`、`[[Transformer Training]]`）。拆分与大幅改写必须通过 `preserve-guard.mjs` 机械核验，禁止靠肉眼记忆搬运：
 
-拆分是搬运，不是重写——原页知识一条不许丢：
-
-1. **拆分前**：枚举原页要点行（导语句、列表条目、wikilink、数据点）。
-2. **拆分时**：要点行**逐字迁移**到合适的子页/父页。标题与分节结构可以
-   重组，导语不得压缩转述，相关概念条目（`- [[...]] — 说明` 形式的行）
-   不得省略。
-3. **交校验前自查**：整理后 wiki 全页并集中逐条检索要点行，全部命中
-   才进入 lint/校验环节。
+1. **改前冻结快照**（快照文件一律存 `{wikiDir}` 外部工作目录，如 `../.wiki-work/`）：
+   ```bash
+   node {skill-dir}/scripts/preserve-guard.mjs snapshot --page "{wikiDir}/concepts/Transformer.md" --out "{workDir}/split.before.json"
+   ```
+2. **拆页或改写后核验锚点并集**（守住表格首非空列、列表项、出链、含数字陈述句四类锚点及零复读退化）：
+   ```bash
+   node {skill-dir}/scripts/preserve-guard.mjs check --before "{workDir}/split.before.json" --after "{wikiDir}/concepts/Transformer.md,{wikiDir}/concepts/Transformer Architecture.md" --mode split
+   ```
+   `split` 模式要求锚点零丢失；`update` 模式若因事实废止确需删减旧锚点，须显式传 `--allow-drop-reason "<原因>"`。返回退出码 `1` 时按点名缺失项补齐后再进 `validate-wiki.mjs`。
 
 ---
 
 ## wiki 初始化
 
-启动全新 wiki（无既有文件）时，创建以下基础文件（模板保持英文——
-wiki 页面与基础文件是英文产物）：
-
-### SCHEMA.md
-
-```markdown
-# Wiki Schema
-
-## Domain
-LLMs, deep learning, AI research, ML systems, and related topics.
-
-## Tag Taxonomy
-<!-- At initialization, copy the FULL tag groups from
-     references/tagging-taxonomy.md into this section, REPLACING this comment.
-     STRIP the backticks and descriptions: SCHEMA lists bare tokens
-     (e.g. `- person`), because that is what the validator parses. That file is
-     the single source of truth for tags — do not maintain a second, diverging
-     list here. -->
-
-## Page Types
-<!-- Optional. Base types (entity/concept/source/comparison/query) are always
-     valid; list ONLY deployment-specific extensions here, one per line
-     (e.g. `- jenkins-error`). The validator reads this section. -->
-
-## Page Directories
-<!-- Optional. List additional page directories beyond the canonical five
-     (e.g. `- details/`). The validator resolves [[links]] and counts pages
-     there. Leave empty for a standard LLM-domain wiki. -->
-
-## Conventions
-- Page titles use Title Case
-- Tags use lowercase-kebab-case
-- Dates use YYYY-MM-DD format
-- Files use UTF-8 without BOM; LF or CRLF line endings both accepted
-```
-
-### index.md
-
-```markdown
-# Wiki Index
-
-> Auto-maintained catalog. One line per page: `- Page Name — one-line description`
-> This file is the catalog, not the corpus — a miss here is not a miss of the wiki.
-> Query protocol: (1) scan this catalog; (2) on miss, grep frontmatter by the SCHEMA.md tag taxonomy, then grep page bodies with >=2 term forms (CJK / English / abbreviation); (3) still nothing -> state "not covered by this wiki" explicitly. Never fill gaps from model memory.
-
-## Entities
-
-## Concepts
-
-## Sources
-
-## Comparisons
-
-## Queries
-```
-
-### log.md
-
-```markdown
-# Wiki Log
-
-> Append-only record of all wiki operations. Most recent entries at the bottom.
-
-| Date | Operation | Details |
-|------|-----------|---------|
-```
+三份基础文件（`SCHEMA.md`、`index.md`、`log.md`）都还不存在时才是全新 wiki：按 [references/bootstrap-templates.md](references/bootstrap-templates.md) 的模板创建，模板保持英文。在既有 wiki 上做 ingest、lint、增量回流用不到这些模板。
 
 ---
 
@@ -536,5 +463,7 @@ LLMs, deep learning, AI research, ML systems, and related topics.
 持续归档源的增量回流（交接文件、四个脚本、页面约定与验收契约）在
 [references/incremental-loopback.md](references/incremental-loopback.md)；
 改动或审查这条链路时读它，回归跑 `run-tests-incremental.mjs`。
+
+多子代理扇出批量编译（`plan-fanout.mjs` 归属不相交校验、`validate-wiki.mjs --report` 子集零缺陷门禁、`merge-wave.mjs` 波次合入）见 [references/batch-fanout.md](references/batch-fanout.md)；合入后的跨源同名异义与证据边界抽检见 [references/review-checklist.md](references/review-checklist.md)。
 
 改过技能的脚本后跑技能根的 `check.mjs`：一条命令做语法检查、两套回归、技能结构校验（只查语法加 `--fast`）。

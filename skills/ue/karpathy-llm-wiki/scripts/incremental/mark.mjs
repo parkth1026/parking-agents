@@ -3,18 +3,19 @@
 // 水位数字取自计划（plan.json 的 total），不手填。盖章前对照计划里的改前快照（before/）核对旧页：
 //   更新既有页只追加——快照里的行必须都还在，改写或删除旧行的拒绝盖章；出计划时已满 200 行的页不许再加内容，必须开续页；
 //   页超 200 行拒绝盖章：先删标题后的空行；仍放不下就用 --continue 开续页。开续页前旧页须与快照一致（updated 除外）。
+//   本轮新增行里的「」不逐字出自本单元的渲染文件，拒绝盖章（2026-12-11 复盘：引句门从验收前移到提交点，被拒的页面没被改写，不必重新 Read）。
 // 盖章是提交点：没盖章的单元，下一轮计划会按原水位重新给出增量，不会丢。
 // 用法: node mark.mjs --plan <plan.json> --slug <slug>[,<slug>…]                    页面已写好 → 盖标记（落在当前页，已有续页时落在续页）
 //       node mark.mjs --plan <plan.json> --slug <slug> --moc "<一句话描述>"          新页：盖标记并登记到 MOC 与 index
 //       node mark.mjs --plan <plan.json> --slug <slug> --continue [--moc "<描述>"]   页满：开续页「<slug>（续 N）」，旧页页头加指针；增量写进续页后再盖章
 //       node mark.mjs --plan <plan.json> --slug <slug>[,…] --no-page --reason "<原因>"   裁定不建页
 //       node mark.mjs --plan <plan.json> --slug <slug>[,…] --defer --reason "<原因>"    本轮顺延：不盖章，下一轮计划会再给出
-// 退出码: 0 全部已处理 / 1 有页面超行数（其余单元照常处理）/ 2 参数或前置不满足
+// 退出码: 0 全部已处理 / 1 有页面未盖章（超行数，或引句不逐字；其余单元照常处理）/ 2 参数或前置不满足
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONT_RE, MAX_LINES, continuationName, contentLines, countLines, currentPage, firstDiff, lostOldLines } from "./pages.mjs";
+import { CONT_RE, MAX_LINES, continuationName, contentLines, countLines, currentPage, firstDiff, lostOldLines, quoteCheck } from "./pages.mjs";
 
 const MARK = /<!--\s*archive-watermark:.*?-->/g;
 
@@ -210,6 +211,15 @@ for (const slug of slugs) {
     if (unit.page_lines >= MAX_LINES && contentLines(raw) > contentLines(beforeText)) {
       console.log(`[mark] ${slug}｜当前页出计划时已满 ${MAX_LINES} 行，不能往旧页里加内容，未盖章。按改前快照 ${snap} 恢复旧页，`
         + `再用 --continue 开续页，把增量写进续页`);
+      worst = 1; continue;
+    }
+  }
+  {                                                 // 引句门：本轮新增行里的「」须逐字出自本单元的渲染文件（核对办法与验收门同一个函数）
+    const qc = quoteCheck(existsSync(snap) ? readFileSync(snap, "utf8") : "", raw, unit.render_file ? readFileSync(resolve(unit.render_file), "utf8") : "");
+    if (qc.miss.length) {
+      console.log(`[mark] ${slug}｜本轮新增行里有 ${qc.miss.length} 条「」不在本单元的渲染文件里，未盖章：`
+        + `${qc.miss.slice(0, 4).map((q) => `「${q}」`).join(" ")}${qc.miss.length > 4 ? " …" : ""}\n     `
+        + `「」只用于本单元渲染文件里逐字存在的原文：提到别的单元写转述加 [[页名]]，两条消息分成两引。页面没被盖章改写，改完直接重新盖章`);
       worst = 1; continue;
     }
   }
