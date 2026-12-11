@@ -1,0 +1,1270 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  DownloadIcon,
+  InfoIcon,
+  RotateCcwIcon,
+  StarIcon,
+  TerminalIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { api } from "~/api";
+import { LocalPath, joinNativePath } from "~/components/LocalPath";
+import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
+import { Button } from "~/components/ui/button";
+import { Checkbox } from "~/components/ui/checkbox";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
+import { Separator } from "~/components/ui/separator";
+import {
+  Sheet,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetPopup,
+  SheetTitle,
+} from "~/components/ui/sheet";
+import { Spinner } from "~/components/ui/spinner";
+import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
+import { cn } from "~/lib/utils";
+import {
+  formatAgentNames,
+  formatAgentWriteDest,
+  isFormalSkill,
+  isSkillRemovable,
+  resolveSkillScope,
+  toggleAgentId,
+  type DerivedTarget,
+  type DirectoryIssue,
+  type PerTargetSkillState,
+  type WorkspaceModel,
+} from "~/model";
+import type { AgentInfo, PlanRequestState, PlanResponse, PlanVerb, SkillDocResponse, Snapshot } from "~/types";
+import { SkillIcon, SkillStatusBadges, ToneBadge } from "./SkillIcons";
+
+function useCopyFeedback() {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const copy = useCallback((text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopied(true);
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+  }, []);
+
+  return { copied, copy };
+}
+
+export function AgentTargetPicker({
+  snapshot,
+  model,
+  selectedAgents,
+  setSelectedAgents,
+}: {
+  snapshot: Snapshot;
+  model: WorkspaceModel;
+  selectedAgents: string[];
+  setSelectedAgents: React.Dispatch<React.SetStateAction<string[]>>;
+}) {
+  const selectedAgentSet = useMemo(() => new Set(selectedAgents), [selectedAgents]);
+  const { detectedShared, detectedOwn, undetectedVerified, optInAgents } = useMemo(
+    () => {
+      const detected = snapshot.agents.filter((a) => a.detected && !a.optIn);
+      return {
+        detectedShared: detected.filter((a) => a.writeMode === "shared"),
+        detectedOwn: detected.filter((a) => a.writeMode === "own"),
+        undetectedVerified: snapshot.agents.filter((a) => !a.detected && !a.optIn),
+        optInAgents: snapshot.agents.filter((a) => a.optIn),
+      };
+    },
+    [snapshot.agents],
+  );
+  const [showSharedDetails, setShowSharedDetails] = useState(false);
+  const [showOther, setShowOther] = useState(false);
+
+  const sharedLoc = model.locById.get("shared");
+  const sharedLocDisplay = sharedLoc?.display ?? "~/.agents/skills";
+  const sharedLocPath = sharedLoc?.path ?? joinNativePath(snapshot.home, ".agents/skills");
+  const selectedDetectedSharedCount = detectedShared.filter((a) => selectedAgentSet.has(a.id)).length;
+  const allDetectedSharedSelected =
+    detectedShared.length > 0 && selectedDetectedSharedCount === detectedShared.length;
+  const someDetectedSharedSelected =
+    selectedDetectedSharedCount > 0 && selectedDetectedSharedCount < detectedShared.length;
+
+  const toggleDetectedSharedGroup = () => {
+    const sharedIds = new Set(detectedShared.map((a) => a.id));
+    setSelectedAgents((prev) => {
+      if (allDetectedSharedSelected) {
+        return prev.filter((id) => !sharedIds.has(id));
+      }
+      const next = new Set(prev);
+      for (const id of sharedIds) next.add(id);
+      return [...next];
+    });
+  };
+
+  const renderGroup = (list: AgentInfo[]) =>
+    list.map((agent) => {
+      const writeLocId = agent.writeMode === "shared" ? "shared" : agent.ownLocationId;
+      const writeLoc = model.locById.get(writeLocId);
+      return (
+        <label
+          key={agent.id}
+          className="flex items-start gap-2.5 p-2 rounded-lg hover:bg-[#f5f4f0] cursor-pointer text-xs"
+        >
+          <Checkbox
+            checked={selectedAgentSet.has(agent.id)}
+            onCheckedChange={() => setSelectedAgents((prev) => toggleAgentId(prev, agent.id))}
+            className="mt-0.5"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-medium text-[#1a1918]">{agent.name}</span>
+              {agent.market === "cn" && <ToneBadge tone="muted">国内</ToneBadge>}
+              {agent.detected && <ToneBadge tone="ok">已检测</ToneBadge>}
+              {agent.optIn && <ToneBadge tone="dashed">未实机</ToneBadge>}
+            </div>
+            <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 flex-wrap">
+              <span>写入</span>
+              <LocalPath
+                display={writeLoc?.display ?? writeLocId}
+                copyPath={writeLoc?.path ?? writeLocId}
+                suffix={agent.writeMode === "shared" ? "（共享）" : undefined}
+                reveal={writeLoc ? { kind: "location", locationId: writeLocId } : undefined}
+              />
+            </div>
+            {agent.decisionNote && (
+              <div className="text-[11px] text-[#78746c] mt-0.5">{agent.decisionNote}</div>
+            )}
+          </div>
+        </label>
+      );
+    });
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 rounded-lg border-[#e2dfd7] bg-white hover:bg-[#efede7] text-[#1a1918] gap-1.5 text-xs font-medium"
+          />
+        }
+      >
+        <span className="dot dot-ok" />
+        <span>
+          装给 <b>{selectedAgents.length}</b> 个 Agent · {model.targets.length} 处
+        </span>
+        <ChevronDownIcon className="size-3.5 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[430px] p-3.5 flex flex-col gap-3 max-h-[82vh] overflow-auto">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[13px] font-semibold text-[#1a1918]">安装给哪些编程 Agent</div>
+            <div className="text-[11px] text-muted-foreground">共享目录宿主已合并展示，按实际物理目录去重</div>
+          </div>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => setSelectedAgents(snapshot.defaultAgents)}
+          >
+            恢复默认检测
+          </Button>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="sec-title">已检测到 ({detectedShared.length + detectedOwn.length})</div>
+          {detectedShared.length === 0 && detectedOwn.length === 0 ? (
+            <div className="text-xs text-muted-foreground py-1">本机未探测到已安装特征目录，已保守回退至共享 + Claude。</div>
+          ) : (
+            <>
+              {detectedShared.length > 0 && (
+                <div className="rounded-lg border border-[#e5e3dc] bg-[#faf9f6] p-2.5 flex flex-col gap-2">
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs">
+                    <Checkbox
+                      checked={allDetectedSharedSelected}
+                      indeterminate={someDetectedSharedSelected}
+                      onCheckedChange={toggleDetectedSharedGroup}
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-[#1a1918]">共享目录</span>
+                        <LocalPath
+                          display={sharedLocDisplay}
+                          copyPath={sharedLocPath}
+                          reveal={{ kind: "location", locationId: "shared" }}
+                          codeClassName="text-[#1a1918]"
+                        />
+                        <ToneBadge tone="ok">已检测 {detectedShared.length} 个</ToneBadge>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        以下宿主共用同一共享目录，勾选一次即可全部生效（不重复写入私有目录）：
+                      </div>
+                      <div className="flex items-center gap-1 flex-wrap mt-1.5">
+                        {detectedShared.map((a) => (
+                          <span
+                            key={a.id}
+                            className={cn(
+                              "inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] border",
+                              selectedAgentSet.has(a.id)
+                                ? "bg-white border-[#d6d3cb] text-[#1a1918]"
+                                : "bg-transparent border-dashed border-[#d6d3cb] text-[#8a867e] line-through",
+                            )}
+                          >
+                            {a.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </label>
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      className="text-[11px] text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
+                      onClick={() => setShowSharedDetails((v) => !v)}
+                    >
+                      {showSharedDetails
+                        ? "收起单个共享宿主"
+                        : `按单个宿主细调 (${selectedDetectedSharedCount}/${detectedShared.length})`}
+                    </button>
+                    {showSharedDetails && (
+                      <div className="mt-1.5 flex flex-col gap-0.5 border-t border-[#eae8e2] pt-1.5">
+                        {renderGroup(detectedShared)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {detectedOwn.length > 0 && renderGroup(detectedOwn)}
+            </>
+          )}
+        </div>
+        {(undetectedVerified.length > 0 || optInAgents.length > 0) && (
+          <div>
+            <button
+              type="button"
+              className="text-xs text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
+              onClick={() => setShowOther((v) => !v)}
+            >
+              {showOther
+                ? "收起未检测与仅上游登记宿主"
+                : `展开未检测 / 仅上游登记宿主 (${undetectedVerified.length + optInAgents.length})`}
+            </button>
+            {showOther && (
+              <div className="mt-2 flex flex-col gap-2">
+                {undetectedVerified.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <div className="sec-title">已核实但本机未检测到 ({undetectedVerified.length})</div>
+                    {renderGroup(undetectedVerified)}
+                  </div>
+                )}
+                {optInAgents.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <div className="sec-title">仅上游登记 · 未实机验证（默认不勾）</div>
+                    {renderGroup(optInAgents)}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        <Separator />
+
+        <div className="flex flex-col gap-1.5">
+          <div className="sec-title">推导出的物理写入目录（去重后 {model.targets.length} 处）</div>
+          {model.targets.length === 0 ? (
+            <div className="text-xs text-[#c83e37]">未勾选任何 Agent，无法执行安装。</div>
+          ) : (
+            model.targets.map((t) => (
+              <div
+                key={t.key}
+                className="rounded-lg bg-[#faf9f6] border border-[#eae8e2] px-2.5 py-1.5 text-xs flex flex-col gap-0.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <LocalPath
+                    display={t.display}
+                    copyPath={t.path}
+                    reveal={{ kind: "location", locationId: t.primaryLocationId }}
+                    codeClassName="font-medium"
+                  />
+                  {t.viaEnv && <ToneBadge tone="info">env:{t.viaEnv}</ToneBadge>}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  覆盖：{formatAgentNames(t.demandedBy, model.agentById)}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+type TargetExecOutcome = { ok: true } | { ok: false; error: string };
+
+export function PlanSheet({
+  planReq,
+  selectedAgents,
+  model,
+  onClose,
+  onApplied,
+}: {
+  planReq: PlanRequestState;
+  selectedAgents: string[];
+  model: WorkspaceModel;
+  onClose: (succeeded: boolean) => void;
+  onApplied: () => Promise<void>;
+}) {
+  const [syncSet, setSyncSet] = useState<string>(() => planReq.set ?? "default");
+  const [preview, setPreview] = useState<PlanResponse | null>(null);
+  const [uninstallScope, setUninstallScope] = useState<"selected" | "all">("selected");
+  const [checkedTargetKeys, setCheckedTargetKeys] = useState<Set<string> | null>(null);
+  const [frozenTargets, setFrozenTargets] = useState<PlanResponse["targets"] | null>(null);
+  const [frozenApplyParams, setFrozenApplyParams] = useState<{
+    verb: PlanVerb;
+    agents: string[];
+    skills?: string[];
+    set?: string;
+    onlyKeys?: string[];
+  } | null>(null);
+  const [execByKey, setExecByKey] = useState<Record<string, TargetExecOutcome> | null>(null);
+  const [loadingPlan, setLoadingPlan] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showList, setShowList] = useState(false);
+  const { copied, copy } = useCopyFeedback();
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const selectedAgentSet = useMemo(() => new Set(selectedAgents), [selectedAgents]);
+
+  useEffect(() => {
+    if (frozenApplyParams) return;
+    let active = true;
+    setLoadingPlan(true);
+    setErrorMsg(null);
+    setPreview(null);
+    api
+      .planSkills({
+        verb: planReq.verb,
+        agents: selectedAgents,
+        skills: planReq.verb === "sync-set" ? undefined : planReq.names,
+        set: planReq.verb === "sync-set" ? syncSet : undefined,
+      })
+      .then((res) => {
+        if (active) {
+          setPreview(res);
+          if (planReq.verb === "uninstall") {
+            const inScopeKeys = res.targets.filter((t) => !t.outsideSelected).map((t) => t.key);
+            if (inScopeKeys.length > 0) {
+              setUninstallScope("selected");
+              setCheckedTargetKeys(new Set(inScopeKeys));
+            } else {
+              setUninstallScope("all");
+              setCheckedTargetKeys(new Set(res.targets.map((t) => t.key)));
+            }
+          } else {
+            setCheckedTargetKeys(null);
+          }
+        }
+      })
+      .catch((err: Error) => {
+        if (active) {
+          setPreview(null);
+          setErrorMsg(err.message);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingPlan(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [planReq, selectedAgents, syncSet, frozenApplyParams]);
+
+  const isInstall = planReq.verb === "install";
+  const isSyncSet = planReq.verb === "sync-set";
+  const shownTargets = frozenTargets ?? preview?.targets ?? [];
+  const skillNames = preview?.skills ?? planReq.names;
+  const deprecatedSelected = skillNames.filter((n) => model.skillByName.get(n)?.category === "deprecated");
+
+  const dupRisks = (preview?.duplicateRisks ?? []).map((risk) => ({
+    agentName: model.agentById.get(risk.agentId)?.name ?? risk.agentId,
+    displays: risk.locationIds.map((id) => model.locById.get(id)?.display ?? id),
+  }));
+
+  const isUninstall = planReq.verb === "uninstall";
+  const outsideTargets = shownTargets.filter((t) => t.outsideSelected);
+  const activeTargetsForCount = isUninstall && checkedTargetKeys
+    ? shownTargets.filter((t) => checkedTargetKeys.has(t.key))
+    : shownTargets;
+  const totalMutations = activeTargetsForCount.reduce(
+    (acc, t) => acc + t.created.length + t.repaired.length + t.removed.length,
+    0,
+  );
+  const hasExecuted = execByKey !== null;
+  const failedKeys = execByKey
+    ? Object.entries(execByKey)
+        .filter(([, outcome]) => !outcome.ok)
+        .map(([k]) => k)
+    : [];
+
+  const applyUninstallScopePreset = (mode: "selected" | "all") => {
+    setUninstallScope(mode);
+    const list = preview?.targets ?? [];
+    if (mode === "all") {
+      setCheckedTargetKeys(new Set(list.map((t) => t.key)));
+    } else {
+      setCheckedTargetKeys(new Set(list.filter((t) => !t.outsideSelected).map((t) => t.key)));
+    }
+  };
+
+  const toggleUninstallTargetKey = (key: string) => {
+    setCheckedTargetKeys((prev) => {
+      const next = new Set(prev ?? shownTargets.map((t) => t.key));
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const runApply = async (onlyKeys?: string[]) => {
+    if (!preview && !frozenApplyParams) return;
+    const selectedUninstallKeys =
+      isUninstall && checkedTargetKeys ? [...checkedTargetKeys] : undefined;
+    const applyParams = frozenApplyParams ?? {
+      verb: planReq.verb,
+      agents: [...selectedAgents],
+      skills: planReq.verb === "sync-set" ? undefined : [...planReq.names],
+      set: planReq.verb === "sync-set" ? syncSet : undefined,
+      onlyKeys:
+        isUninstall && selectedUninstallKeys && preview && selectedUninstallKeys.length < preview.targets.length
+          ? selectedUninstallKeys
+          : undefined,
+    };
+    setRunning(true);
+    setErrorMsg(null);
+    if (!frozenTargets && preview) {
+      setFrozenTargets(
+        isUninstall && checkedTargetKeys
+          ? preview.targets.filter((t) => checkedTargetKeys.has(t.key))
+          : preview.targets,
+      );
+    }
+    if (!frozenApplyParams) setFrozenApplyParams(applyParams);
+    try {
+      const res = await api.applySkills({
+        ...applyParams,
+        onlyKeys: onlyKeys ?? applyParams.onlyKeys,
+      });
+      setExecByKey((prev) => {
+        const next: Record<string, TargetExecOutcome> = { ...(prev ?? {}) };
+        for (const t of res.targets) {
+          next[t.key] = t.ok ? { ok: true } : { ok: false, error: t.error ?? "写入失败" };
+        }
+        return next;
+      });
+      await onApplied();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const titleText = isSyncSet
+    ? `按套档整档同步 · ${frozenApplyParams?.set ?? syncSet} 档`
+    : `${isInstall ? "安装" : "卸载"} ${skillNames.length} 个技能${planReq.label ? ` · ${planReq.label}` : ""}`;
+
+  return (
+    <Sheet
+      open={true}
+      onOpenChange={(open) => {
+        if (!open && !running) onClose(false);
+      }}
+    >
+      <SheetPopup
+        side="right"
+        className="sm:max-w-[620px] w-[620px] gap-0 bg-white"
+        initialFocus={titleRef}
+      >
+        <SheetHeader className="border-b border-[#eae8e2]">
+          <SheetTitle ref={titleRef} tabIndex={-1} className="outline-none">
+            {titleText}
+          </SheetTitle>
+          <SheetDescription>
+            {isUninstall
+              ? "默认仅卸载当前作用范围对应目录（与安装对称），也可切换全部目录或逐个勾选；绝不删除外来真实目录或仓库源文件。"
+              : `由所选 ${selectedAgents.length} 个 Agent 自动推导并按物理路径去重，同名外来目录自动跳过不覆盖。`}
+          </SheetDescription>
+
+          {isUninstall && !hasExecuted && shownTargets.length > 0 && (
+            <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+              <Button
+                size="xs"
+                variant={uninstallScope === "selected" ? "default" : "outline"}
+                disabled={running}
+                onClick={() => applyUninstallScopePreset("selected")}
+              >
+                仅当前作用范围目录
+              </Button>
+              <Button
+                size="xs"
+                variant={uninstallScope === "all" ? "default" : "outline"}
+                disabled={running}
+                onClick={() => applyUninstallScopePreset("all")}
+              >
+                全部已装目录 ({shownTargets.length})
+              </Button>
+            </div>
+          )}
+          {isSyncSet && !hasExecuted && (
+            <div className="pt-1">
+              <Tabs
+                value={syncSet}
+                onValueChange={(next) => {
+                  if (!running && !hasExecuted) setSyncSet(next);
+                }}
+              >
+                <TabsList className="bg-[#efede7]">
+                  <TabsTrigger value="default" disabled={running}>
+                    default（正式全集）
+                  </TabsTrigger>
+                  <TabsTrigger value="progress" disabled={running}>
+                    progress（含开发中）
+                  </TabsTrigger>
+                  <TabsTrigger value="all" disabled={running}>
+                    all（含已废弃）
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+          )}
+
+          {skillNames.length > 0 && (
+            <div>
+              <button
+                type="button"
+                className="text-xs text-[#1a1918] underline underline-offset-2 text-left w-fit"
+                onClick={() => setShowList((v) => !v)}
+              >
+                {showList ? "收起技能清单" : `查看技能清单 (${skillNames.length})`}
+              </button>
+              {showList && (
+                <div className="mt-1.5 text-xs text-muted-foreground max-h-24 overflow-auto font-mono bg-[#f5f4f0] p-2 rounded-md">
+                  {skillNames.join("  ")}
+                </div>
+              )}
+            </div>
+          )}
+        </SheetHeader>
+
+        <div className="flex-1 overflow-auto p-4 flex flex-col gap-3">
+          {loadingPlan && !frozenTargets && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
+              <Spinner className="size-4" /> 正在推导物理写入目录与变更计划…
+            </div>
+          )}
+
+          {errorMsg && (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>计划或执行异常</AlertTitle>
+              <AlertDescription>{errorMsg}</AlertDescription>
+            </Alert>
+          )}
+
+          {deprecatedSelected.length > 0 && planReq.verb !== "uninstall" && (
+            <Alert variant="warning">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>包含 {deprecatedSelected.length} 个已废弃技能</AlertTitle>
+              <AlertDescription>
+                <code className="path">{deprecatedSelected.join(", ")}</code> 已标记为废弃，仅供历史兼容。
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {dupRisks.length > 0 && planReq.verb !== "uninstall" && (
+            <Alert variant="info">
+              <InfoIcon className="size-4" />
+              <AlertTitle>跨目录同时可见说明</AlertTitle>
+              <AlertDescription>
+                {dupRisks.map((r) => (
+                  <div key={r.agentName}>
+                    <b>{r.agentName}</b> 同时读取 {r.displays.join(" 与 ")}；为确保 Claude Code 独立可用，两处均需保留链接。
+                  </div>
+                ))}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {outsideTargets.length > 0 && planReq.verb === "uninstall" && (
+            <Alert variant="info">
+              <InfoIcon className="size-4" />
+              <AlertTitle>同步清理未勾选目标上的历史本仓链接</AlertTitle>
+              <AlertDescription>
+                在当前未选的 {outsideTargets.map((t) => t.display).join("、")} 中也检测到指向本仓的同名链接，将一并移除以防残留。
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {shownTargets.length === 0 && !loadingPlan && (
+            <div className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-4 text-xs text-muted-foreground">
+              {planReq.verb === "uninstall"
+                ? "所有已登记目录中均未发现指向本仓的待卸载链接。"
+                : "未推导出任何写入目标，请先勾选至少 1 个目标 Agent。"}
+            </div>
+          )}
+
+          {shownTargets.map((t) => {
+            const outcome = execByKey?.[t.key];
+            const demandedSet = new Set(t.demandedBy);
+            const unconditionalOtherReaders = t.readers
+              .filter((r) => !r.conditional && !demandedSet.has(r.agentId))
+              .map((r) => {
+                const name = model.agentById.get(r.agentId)?.name ?? r.agentId;
+                return selectedAgentSet.has(r.agentId) ? name : `${name}（未选但会读）`;
+              });
+            const conditionalReaders = t.readers
+              .filter((r) => Boolean(r.conditional))
+              .map((r) => {
+                const name = model.agentById.get(r.agentId)?.name ?? r.agentId;
+                return `${name}（${r.conditional}）`;
+              });
+
+            const isCheckedForUninstall = !isUninstall || !checkedTargetKeys || checkedTargetKeys.has(t.key);
+            const sharedReaderNames = t.readers
+              .filter((r) => !r.conditional)
+              .map((r) => model.agentById.get(r.agentId)?.name ?? r.agentId);
+
+            return (
+              <div
+                key={t.key}
+                className={cn(
+                  "rounded-xl border p-3.5 flex flex-col gap-1.5 text-xs bg-white",
+                  outcome && !outcome.ok
+                    ? "border-[#e5a4a0] bg-[#fffafa]"
+                    : outcome?.ok
+                      ? "border-[#b7e1cd]"
+                      : isUninstall && !isCheckedForUninstall
+                        ? "border-dashed border-[#e5e3dc] opacity-60"
+                        : "border-[#e5e3dc]",
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {isUninstall && !hasExecuted && (
+                      <Checkbox
+                        checked={isCheckedForUninstall}
+                        disabled={running}
+                        onCheckedChange={() => toggleUninstallTargetKey(t.key)}
+                        aria-label={`从 ${t.display} 卸载`}
+                      />
+                    )}
+                    <LocalPath
+                      display={t.display}
+                      copyPath={t.path}
+                      reveal={t.locationIds[0] ? { kind: "location", locationId: t.locationIds[0] } : undefined}
+                      codeClassName="font-semibold text-[#1a1918]"
+                    />
+                    {t.shared && <ToneBadge tone={isUninstall ? "warn" : "muted"}>{isUninstall ? "共享目录 · 联动影响" : "共享目录"}</ToneBadge>}
+                    {t.outsideSelected && <ToneBadge tone="info">当前范围外</ToneBadge>}
+                    {t.viaEnv && <ToneBadge tone="info">env:{t.viaEnv}</ToneBadge>}
+                  </div>
+                  {outcome?.ok && (
+                    <ToneBadge tone="ok">
+                      <CheckIcon className="size-3" /> {isUninstall ? "已移除" : "已写入"}
+                    </ToneBadge>
+                  )}
+                  {outcome && !outcome.ok && <ToneBadge tone="bad">失败</ToneBadge>}
+                </div>
+
+                {isUninstall && t.shared && sharedReaderNames.length > 0 && isCheckedForUninstall && (
+                  <div className="text-[11px] text-[#b45309]">
+                    移除此共享目录链接将同时从共用它的宿主消失：{sharedReaderNames.join("、")}
+                  </div>
+                )}
+                {t.demandedBy.length > 0 && (
+                  <div className="text-[11px] text-muted-foreground">
+                    请求宿主：{formatAgentNames(t.demandedBy, model.agentById)}
+                  </div>
+                )}
+                {unconditionalOtherReaders.length > 0 && (
+                  <div className="text-[11px] text-muted-foreground">
+                    同时读取：{unconditionalOtherReaders.join("、")}
+                  </div>
+                )}
+                {conditionalReaders.length > 0 && (
+                  <div className="text-[11px] text-[#8a867e]">
+                    条件读取：{conditionalReaders.join("；")}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                  {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建链接</ToneBadge>}
+                  {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 修复重链</ToneBadge>}
+                  {t.removed.length > 0 && (
+                    <ToneBadge tone="warn">
+                      -{t.removed.length} 移除本仓链接（{t.removed.slice(0, 4).join(", ")}
+                      {t.removed.length > 4 ? "…" : ""}）
+                    </ToneBadge>
+                  )}
+                  {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 保持现状</ToneBadge>}
+                  {t.skippedConflict.length > 0 && (
+                    <ToneBadge tone="bad">
+                      ! {t.skippedConflict.length} 同名外来跳过（{t.skippedConflict.slice(0, 3).join(", ")}
+                      {t.skippedConflict.length > 3 ? "…" : ""}）
+                    </ToneBadge>
+                  )}
+                  {t.created.length === 0 &&
+                    t.repaired.length === 0 &&
+                    t.removed.length === 0 &&
+                    t.kept.length === 0 &&
+                    t.skippedConflict.length === 0 && <ToneBadge tone="muted">无变更</ToneBadge>}
+                </div>
+
+                {outcome && !outcome.ok && (
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[#c83e37]">
+                    <span>错误：{outcome.error}</span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={running}
+                      onClick={() => void runApply([t.key])}
+                    >
+                      <RotateCcwIcon className="size-3" /> 仅重试此目录
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {preview?.cliEquivalent && (
+            <div className="cli-hint">
+              <TerminalIcon className="size-4 shrink-0 mt-0.5 text-[#5c5a55]" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#1a1918]">等价 CLI 命令</span>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-[11px] text-[#1a1918] hover:underline"
+                    onClick={() => copy(preview.cliEquivalent.command)}
+                  >
+                    <CopyIcon className="size-3" />
+                    {copied ? "已复制" : "复制完整命令"}
+                  </button>
+                </div>
+                <code className="path block break-all mt-1">{preview.cliEquivalent.command}</code>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <SheetFooter className="border-t border-[#eae8e2] flex-row items-center justify-end gap-2">
+          {!hasExecuted ? (
+            <>
+              <Button variant="ghost" onClick={() => onClose(false)} disabled={running}>
+                取消
+              </Button>
+              <Button
+                variant={planReq.verb === "uninstall" ? "destructive" : "default"}
+                disabled={loadingPlan || running || totalMutations === 0}
+                onClick={() => void runApply()}
+              >
+                {running ? <Spinner className="size-3.5" /> : null}
+                {isSyncSet ? "确认整档同步" : isInstall ? "确认安装" : "确认卸载"} · {totalMutations} 项变更
+              </Button>
+            </>
+          ) : (
+            <>
+              {failedKeys.length > 0 && (
+                <Button
+                  variant="outline"
+                  disabled={running}
+                  onClick={() => void runApply(failedKeys)}
+                >
+                  <RotateCcwIcon className="size-3.5" /> 重试全部失败目录 ({failedKeys.length})
+                </Button>
+              )}
+              <Button onClick={() => onClose(failedKeys.length === 0)}>完成</Button>
+            </>
+          )}
+        </SheetFooter>
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+const ICON_SOURCE_LABELS: Record<string, string> = {
+  "openai.yaml": "包内 agents/openai.yaml (icon_small)",
+  "catalog-brand": "策展配置 config/catalog.json 品牌/意象图标",
+  "category-fallback": "所属分类语义色块图标",
+};
+
+const SUMMARY_SOURCE_LABELS: Record<string, string> = {
+  "catalog-curated": "策展配置 config/catalog.json 中文简介",
+  "openai.yaml": "agents/openai.yaml (short_description)",
+  "skill.md": "SKILL.md frontmatter description",
+};
+
+function describeTargetRowState(row: PerTargetSkillState): [string, string] {
+  if (row.st === "ok") return ["dot dot-ok", "已链接本仓"];
+  if (row.conflict) {
+    return [
+      "dot dot-bad",
+      row.foreignEntry?.status === "foreign-link" ? "同名外来链接（跳过不覆盖）" : "同名外来真实目录（跳过不覆盖）",
+    ];
+  }
+  if (row.st === "broken") return ["dot dot-warn", "坏链接"];
+  return ["dot dot-off", "未安装"];
+}
+
+export function SkillDetailSheet({
+  skillName,
+  snapshot,
+  model,
+  selectedAgents,
+  onClose,
+  onOpenPlan,
+  onFixIssue,
+  onRefresh,
+}: {
+  skillName: string;
+  snapshot: Snapshot;
+  model: WorkspaceModel;
+  selectedAgents: string[];
+  onClose: () => void;
+  onOpenPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  onFixIssue: (issue: DirectoryIssue) => Promise<void>;
+  onRefresh: () => Promise<void>;
+}) {
+  const [showTrigger, setShowTrigger] = useState(false);
+  const [showRawDoc, setShowRawDoc] = useState(false);
+  const [rawDoc, setRawDoc] = useState<SkillDocResponse | null>(null);
+  const [loadingRawDoc, setLoadingRawDoc] = useState(false);
+  const [rawDocError, setRawDocError] = useState<string | null>(null);
+  const [fixingId, setFixingId] = useState<string | null>(null);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const [fixError, setFixError] = useState<string | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  const skill = model.skillByName.get(skillName);
+  const status = model.statusByName[skillName];
+  if (!skill || !status) return null;
+
+  const groupId = skill.suiteId ?? skill.bizCategoryId ?? "maturity";
+  const scopeLabel = resolveSkillScope(snapshot.catalog, skill);
+  const actionableIssues = status.issues.filter(
+    (i) => i.kind === "conflict-takeover" || i.kind === "duplicate-remove",
+  );
+  const canInstall = status.state !== "installed" || status.broken;
+  const canUninstall = isSkillRemovable(status);
+
+  const handleSingleDirAction = async (verb: "install" | "uninstall", locationKey: string, locationId: string) => {
+    setTogglingKey(locationKey);
+    setFixError(null);
+    try {
+      let agentsForCall = selectedAgents;
+      if (verb === "install") {
+        const owner = snapshot.agents.find((a) =>
+          locationId === "shared" ? a.writeMode === "shared" : a.ownLocationId === locationId,
+        );
+        if (owner) agentsForCall = [owner.id];
+      }
+      await api.applySkills({
+        verb,
+        agents: agentsForCall,
+        skills: [skill.name],
+        onlyKeys: [locationKey],
+      });
+      await onRefresh();
+    } catch (err) {
+      setFixError((err as Error).message);
+    } finally {
+      setTogglingKey(null);
+    }
+  };
+  return (
+    <Sheet open={true} onOpenChange={(open) => !open && onClose()}>
+      <SheetPopup
+        side="right"
+        className="sm:max-w-[520px] w-[520px] gap-0 bg-white"
+        initialFocus={titleRef}
+      >
+        <SheetHeader className="border-b border-[#eae8e2]">
+          <div className="flex items-start gap-3.5">
+            <SkillIcon skill={skill} groupId={groupId} size={46} />
+            <div className="min-w-0 flex-1">
+              <SheetTitle ref={titleRef} tabIndex={-1} className="flex items-center gap-2 flex-wrap outline-none">
+                <span className="truncate">{skill.displayName}</span>
+                {skill.recommended && (
+                  <ToneBadge tone="rec">
+                    <StarIcon className="size-2.5 fill-current" />
+                    默认推荐
+                  </ToneBadge>
+                )}
+                {skill.isOwn && (
+                  <ToneBadge tone="muted" className="rounded-md">
+                    自研
+                  </ToneBadge>
+                )}
+              </SheetTitle>
+              <SheetDescription className="mt-0.5">
+                <code className="path">{skill.name}</code> · {scopeLabel}
+              </SheetDescription>
+              <div className="mt-2">
+                <SkillStatusBadges status={status} />
+              </div>
+            </div>
+          </div>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-auto p-4 flex flex-col gap-4 text-sm">
+          {fixError && (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>修复失败</AlertTitle>
+              <AlertDescription>{fixError}</AlertDescription>
+            </Alert>
+          )}
+
+          <div>
+            <div className="sec-title mb-1.5">功能简介</div>
+            <p className="text-[13px] leading-relaxed text-[#2c2b28]">{skill.summary}</p>
+            <div className="mt-2 flex items-center gap-3 flex-wrap">
+              {skill.description && skill.description !== skill.summary && (
+                <button
+                  type="button"
+                  className="text-xs text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
+                  onClick={() => setShowTrigger((v) => !v)}
+                >
+                  {showTrigger ? "收起模型触发说明" : "展开模型触发说明"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="text-xs text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
+                onClick={() => {
+                  const next = !showRawDoc;
+                  setShowRawDoc(next);
+                  if (next && !rawDoc && !loadingRawDoc) {
+                    setLoadingRawDoc(true);
+                    setRawDocError(null);
+                    api
+                      .readSkillDoc(skill.name)
+                      .then((doc) => setRawDoc(doc))
+                      .catch((err: Error) => setRawDocError(err.message))
+                      .finally(() => setLoadingRawDoc(false));
+                  }
+                }}
+              >
+                {showRawDoc ? "收起 SKILL.md 原文" : "查看 SKILL.md 原文"}
+              </button>
+            </div>
+            {showTrigger && skill.description && (
+              <div className="mt-2 rounded-lg bg-[#faf9f6] border border-[#eae8e2] p-2.5 text-xs text-[#5c5a55] leading-relaxed whitespace-pre-wrap">
+                {skill.description}
+              </div>
+            )}
+            {showRawDoc && (
+              <div className="mt-2 rounded-lg bg-[#faf9f6] border border-[#eae8e2] p-2.5 text-xs text-[#2c2b28]">
+                {loadingRawDoc ? (
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Spinner className="size-3.5" /> 正在读取 SKILL.md…
+                  </div>
+                ) : rawDocError ? (
+                  <div className="text-[#c83e37]">读取失败：{rawDocError}</div>
+                ) : (
+                  <pre className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words max-h-72 overflow-auto">
+                    {rawDoc?.content ?? ""}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-[#faf9f6] border border-[#eae8e2] p-3 text-xs flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground shrink-0">仓库路径</span>
+              <LocalPath
+                display={skill.source}
+                copyPath={skill.dir}
+                reveal={{ kind: "repo-skill", skillName: skill.name }}
+                codeClassName="text-right break-all"
+                className="justify-end"
+              />
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">简介来源</span>
+              <span className="text-right">{SUMMARY_SOURCE_LABELS[skill.summarySource] ?? skill.summarySource}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">图标来源</span>
+              <span className="text-right">{ICON_SOURCE_LABELS[skill.iconSource] ?? skill.iconSource}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="sec-title">安装位置（物理路径去重）</div>
+            {status.per.map((row) => {
+              const [dotClass, stateLabel] = describeTargetRowState(row);
+              const rowLoc = model.locById.get(row.locationId);
+              const hasEntry = row.st !== null || row.conflict;
+              const rowCopyPath = rowLoc
+                ? hasEntry
+                  ? joinNativePath(rowLoc.path, skill.name)
+                  : rowLoc.path
+                : row.display;
+              return (
+                <div
+                  key={row.key}
+                  className="flex items-center gap-2 py-1.5 text-xs border-b border-[#f0efe9] last:border-b-0"
+                >
+                  <span className={dotClass} />
+                  <div className="flex-1 min-w-0">
+                    <LocalPath
+                      display={row.display}
+                      copyPath={rowCopyPath}
+                      reveal={{
+                        kind: "location",
+                        locationId: row.locationId,
+                        skillName: hasEntry ? skill.name : undefined,
+                      }}
+                      codeClassName="truncate"
+                    />
+                  </div>
+                  <span className={cn("shrink-0", row.conflict ? "text-[#c83e37] font-medium" : "text-muted-foreground")}>
+                    {stateLabel}
+                  </span>
+                  {row.st === "ok" && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-[#b42318] hover:bg-[#fef2f2] shrink-0"
+                      disabled={togglingKey !== null}
+                      onClick={() => void handleSingleDirAction("uninstall", row.key, row.locationId)}
+                    >
+                      {togglingKey === row.key ? <Spinner className="size-3" /> : "从此目录移除"}
+                    </Button>
+                  )}
+                  {row.st === null && !row.conflict && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px] shrink-0"
+                      disabled={togglingKey !== null}
+                      onClick={() => void handleSingleDirAction("install", row.key, row.locationId)}
+                    >
+                      {togglingKey === row.key ? <Spinner className="size-3" /> : "装到此目录"}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+            {status.elsewhere.map((row) => {
+              const rowLoc = model.locById.get(row.locationId);
+              const rowCopyPath = rowLoc ? joinNativePath(rowLoc.path, skill.name) : row.display;
+              return (
+                <div
+                  key={row.key}
+                  className="flex items-center gap-2 py-1.5 text-xs text-muted-foreground border-b border-dashed border-[#eae8e2]"
+                >
+                  <span className="dot dot-ok" />
+                  <div className="flex-1 min-w-0">
+                    <LocalPath
+                      display={row.display}
+                      copyPath={rowCopyPath}
+                      reveal={{ kind: "location", locationId: row.locationId, skillName: skill.name }}
+                      codeClassName="truncate"
+                    />
+                  </div>
+                  <span className="shrink-0">范围外已有链接</span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px] text-[#b42318] hover:bg-[#fef2f2] shrink-0"
+                    disabled={togglingKey !== null}
+                    onClick={() => void handleSingleDirAction("uninstall", row.key, row.locationId)}
+                  >
+                    {togglingKey === row.key ? <Spinner className="size-3" /> : "移除"}
+                  </Button>
+                </div>
+              );
+            })}
+            {status.extraForeign.map((row) => {
+              const rowLoc = model.locById.get(row.locationId);
+              const rowCopyPath = rowLoc ? joinNativePath(rowLoc.path, skill.name) : row.display;
+              return (
+                <div
+                  key={row.key}
+                  className="flex items-center gap-2 py-1.5 text-xs border-b border-dashed border-[#eae8e2]"
+                >
+                  <AlertTriangleIcon className="size-3 text-[color:var(--info)] shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <LocalPath
+                      display={row.display}
+                      copyPath={rowCopyPath}
+                      reveal={{ kind: "location", locationId: row.locationId, skillName: skill.name }}
+                      codeClassName="truncate"
+                    />
+                  </div>
+                  <span className="shrink-0">外来副本{row.dupOfShared ? " · 与共享目录重复加载" : ""}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="sec-title">谁能用到</div>
+            <p className="text-xs text-[#1a1918]">
+              <span className="text-muted-foreground">读到本仓版本：</span>
+              {status.repoReaders.length > 0
+                ? formatAgentNames(status.repoReaders, model.agentById)
+                : "暂无"}
+            </p>
+            {status.foreignReaders.length > 0 && (
+              <p className="text-xs text-[#b45309]">
+                <span>读到外来非本仓版本：</span>
+                {formatAgentNames(status.foreignReaders, model.agentById)}（安装本仓前需先备份接管）
+              </p>
+            )}
+            <p className="text-[11px] text-[#9c9890]">按目录读取规则推导，目录存在不等于运行时已加载。</p>
+          </div>
+        </div>
+
+        <SheetFooter className="border-t border-[#eae8e2] flex-row justify-end flex-wrap gap-2">
+          {actionableIssues.map((iss) => (
+            <Button
+              key={iss.id}
+              variant="outline"
+              disabled={fixingId !== null}
+              onClick={async () => {
+                setFixingId(iss.id);
+                setFixError(null);
+                try {
+                  await onFixIssue(iss);
+                } catch (err) {
+                  setFixError((err as Error).message);
+                } finally {
+                  setFixingId(null);
+                }
+              }}
+            >
+              {fixingId === iss.id ? <Spinner className="size-3.5" /> : null}
+              {iss.fixLabel}
+            </Button>
+          ))}
+          {canUninstall && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                onClose();
+                onOpenPlan("uninstall", [skill.name], skill.displayName);
+              }}
+            >
+              <Trash2Icon className="size-3.5" /> 卸载
+            </Button>
+          )}
+          {canInstall && (
+            <Button
+              onClick={() => {
+                onClose();
+                onOpenPlan("install", [skill.name], skill.displayName);
+              }}
+            >
+              <DownloadIcon className="size-3.5" />
+              {status.state === "partial" ? "补齐安装" : "安装"}
+            </Button>
+          )}
+        </SheetFooter>
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+export function CliPreviewDialog({
+  open,
+  setOpen,
+  snapshot,
+  selectedAgents,
+  targets,
+  model,
+}: {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  snapshot: Snapshot;
+  selectedAgents: string[];
+  targets: DerivedTarget[];
+  model: WorkspaceModel;
+}) {
+  const { copied, copy } = useCopyFeedback();
+  const recCount = snapshot.catalog.recommended.skills.length;
+  const formalCount = useMemo(
+    () => snapshot.repo.skills.filter(isFormalSkill).length,
+    [snapshot.repo.skills],
+  );
+  const headlessCmd = `node scripts/install-skills.mjs --agents ${selectedAgents.join(",")} --set default`;
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogPopup className="sm:max-w-[600px] bg-white">
+        <DialogHeader>
+          <DialogTitle>命令行快速安装器 (CLI)</DialogTitle>
+          <DialogDescription>
+            CLI 专注快速安装且与本管理台共享同一套 Agent 路由推导与物理目录去重规则；界面管理台负责可视化浏览、冲突接管与回滚。
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel className="flex flex-col gap-3 text-xs">
+          <div className="rounded-xl bg-[#1a1918] text-[#f5f4f0] p-3.5 font-mono text-[12px] leading-relaxed overflow-x-auto">
+            <div className="text-[#a8a49c]"># 交互式向导（双击 install-skills.cmd 或终端运行）</div>
+            <div className="text-[#fbbf24]">$ node scripts/install-skills.mjs</div>
+            <div className="mt-1 text-[#d6d3cb]">
+              ? 安装范围 › ● 正式全集 ({formalCount}) / ○ 精选推荐组合 ({recCount}) / ○ 按套装选择
+            </div>
+            <div className="text-[#d6d3cb]">
+              ? 目标 Agent › {formatAgentNames(selectedAgents.slice(0, 5), model.agentById)}
+              {selectedAgents.length > 5 ? "…" : ""} → 去重写入 {targets.length} 处
+            </div>
+            <div className="mt-2.5 text-[#a8a49c]"># 非交互一键同步当前所选 Agent 正式全集</div>
+            <div className="text-[#86efac]">$ {headlessCmd}</div>
+            <div className="mt-2.5 text-[#a8a49c]"># 独立启动本图形管理台（与安装目标列表解耦）</div>
+            <div className="text-[#93c5fd]">$ manage-skills.cmd   # macOS/Linux: ./manage-skills.command</div>
+          </div>
+        </DialogPanel>
+        <DialogFooter variant="bare">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => copy(headlessCmd)}
+          >
+            <CopyIcon className="size-3.5" />
+            {copied ? "已复制命令" : "复制非交互同步命令"}
+          </Button>
+          <Button size="sm" onClick={() => setOpen(false)}>
+            关闭
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}

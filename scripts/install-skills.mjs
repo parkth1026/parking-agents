@@ -1,78 +1,91 @@
 #!/usr/bin/env node
 /**
- * Unified installer entry: junction skills from this repo's skills/ tree into
+ * Unified CLI installer entry: junction skills from this repo's skills/ tree into
  * user-level skill directories.
  *
- *   node scripts/install-skills.mjs                              interactive TUI
- *                                                                 (arrow keys +
- *                                                                 Enter; falls
- *                                                                 back to a plain
- *                                                                 menu when not a
- *                                                                 terminal)
- *   node scripts/install-skills.mjs --target all --set default   non-interactive
+ *   node scripts/install-skills.mjs                                          interactive TUI / plain menu
+ *   node scripts/install-skills.mjs --agents codex,zcode,claude --skills a,b routed by Agent (deduped)
+ *   node scripts/install-skills.mjs --uninstall --skills a,b                 cross-location repo-link removal
+ *   node scripts/install-skills.mjs --target all --set default               legacy target mode (compatible)
  *   node scripts/install-skills.mjs --target agents --set progress --dry-run
- *   node scripts/install-skills.mjs --target workbuddy --only deprecated --dry-run
- *   node scripts/install-skills.mjs --target gemini --dry-run
- *   node scripts/install-skills.mjs --skills cpu-monitor --dry-run
+ *   node scripts/install-skills.mjs --skills ceo-copilot --dry-run
  *   node scripts/install-skills.mjs --list
  *
- * Any argument switches to pure non-interactive mode (CI/agent safe) with
- * defaults set=default and target = agents + claude (+ workbuddy when
- * ~/.workbuddy/skills exists, + gemini when ~/.gemini/config exists). Zero
- * arguments opens an interactive menu (readline). Exit codes: 0 ok, 1 failure,
- * 2 usage error.
- *
- * --only <category> / --skills a,b,c are explicit selections that BYPASS the
- * set exclusion (--only deprecated installs deprecated; --skills can reach
- * skills inside in-progress).
+ * GUI workspace has its own standalone launcher: manage-skills.cmd / manage-skills.command
+ * (or `npm run skill-manager`, or `node scripts/install-skills.mjs --ui`).
  */
 
 import { spawnSync } from "node:child_process";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
 import {
   SETS,
   TARGET_DIRS,
   discoverRepoSkills,
-  geminiDetected,
   installSkills,
   repoRoot,
   repoSources,
-  resolveTargetKeys,
-  workbuddyDetected,
 } from "./skill-links.mjs";
+import {
+  AGENTS,
+  deriveDefaultAgentIdsFromDetections,
+  deriveWriteTargets,
+  detectAgent,
+  findAgent,
+  normalizeLocationKey,
+  resolveDefaultAgentIds,
+  resolveLocationInfo,
+  resolveLocationPath,
+  userHome,
+} from "./agent-registry.mjs";
+import { executeRoutedSkillPlan, filterSkillsBySet, loadCatalog } from "./skill-routing.mjs";
 
-const TARGETS = TARGET_DIRS;
+const TARGETS = {
+  agents: () => resolveLocationPath("shared"),
+  claude: () => resolveLocationPath("claude"),
+  workbuddy: () => resolveLocationPath("workbuddy"),
+  gemini: () => resolveLocationPath("antigravity"),
+  antigravity: () => resolveLocationPath("antigravity"),
+};
+
+const TARGET_KEYS = Object.keys(TARGET_DIRS);
+
+function resolveLegacyTargetKeys(target) {
+  if (target === "both") return ["agents", "claude"];
+  if (target !== null && target !== "all" && target in TARGET_DIRS) return [target];
+  const keys = ["agents", "claude"];
+  if (existsSync(resolveLocationPath("workbuddy"))) keys.push("workbuddy");
+  if (target === "all" && existsSync(join(userHome(), ".gemini", "config"))) keys.push("gemini");
+  return keys;
+}
 
 function usage() {
   const detected = [];
-  if (workbuddyDetected()) detected.push("workbuddy (~/.workbuddy/skills)");
-  if (geminiDetected()) detected.push("gemini (~/.gemini/config)");
-  const detectNote = detected.length > 0
-    ? `检测到 ${detected.join("、")} —— 默认（不带 --target）会附带安装`
-    : "未检测到 workbuddy / gemini —— 默认仅装 agents + claude";
+  if (existsSync(resolveLocationPath("workbuddy"))) detected.push("workbuddy (~/.workbuddy/skills)");
+  const detectNote =
+    detected.length > 0
+      ? `检测到 ${detected.join("、")} —— 默认（不带 --target）会附带安装`
+      : "默认仅装 agents + claude（Antigravity / agy 已直读 ~/.agents/skills 统一去重）";
   console.log(`用法: node scripts/install-skills.mjs [选项]
 
-不带参数进入交互安装（真终端为方向键 clack TUI，回车取高亮推荐项；
-管道/CI/哑终端自动退回 plain 菜单，每步直接回车即取默认）。带任意参数则
-纯非交互。目标解析规则：--target 缺省 = agents + claude +（检测到
-~/.workbuddy/skills 时附加 workbuddy、检测到 ~/.gemini/config 时附加 gemini）；
+不带参数进入交互式快速安装（先选安装范围，再按检测到的已核实 Agent 自动推导并物理去重写入目录）。
+带任意参数进入纯非交互模式（无 TTY 安全直接退出，不阻塞）。
+独立图形化管理工作台请双击 manage-skills.cmd / manage-skills.command 或运行 npm run skill-manager。
 当前机器：${detectNote}。
 
-  --target agents|claude|workbuddy|gemini|both|all
-                                安装目标（both=agents+claude 旧语义不变；
-                                 all=含 workbuddy、gemini 在内的全部目标）
+  --agents <id,id,...>          按目标 Agent 路由推导并物理去重写入目录（如 codex,zcode,claude）
+  --uninstall                   与 --skills 搭配：跨所有已登记目录移除指定本仓技能链接（不动外来目录）
+  --target agents|claude|workbuddy|gemini|both|all|<PATH>
+                                按物理目标安装（兼容既有脚本；缺省等价于已检测默认目标）
   --set default|progress|all    套档（默认 default；deprecated/in-progress 默认不装；
                                  整档安装会收走套装外的本仓旧链接）
-  --only <分类>                 只装某个分类（绕过套档排除，如 --only deprecated；
-                                 外科手术式：只动选中项，不做套装外清除，真跑安全）
-  --skills a,b,c                只装指定技能（绕过套档排除，可跨分类；
-                                 同上，只动选中项，不做套装外清除）
-  --dry-run                     只报告，不改任何东西
-  --list                        按分类列出技能与各套档是否包含，然后退出
-  --ui                          直接启动图形管理界面（管理全部 Agent 的技能与 System Prompt）`);
+  --only <分类>                 只装某个顶层分类（绕过套档排除，外科手术式不做套装外清除）
+  --skills a,b,c                只装（或配合 --uninstall 卸载）指定技能
+  --dry-run                     只预览计划，不改动磁盘
+  --list                        按分类列出技能与各套档包含关系后退出
+  --ui, --manager               直接启动图形化技能管理工作台`);
 }
 
 function launchManagerUi() {
@@ -82,18 +95,24 @@ function launchManagerUi() {
   return result.status ?? 0;
 }
 
-const TARGET_KEYS = Object.keys(TARGETS);
-const TARGET_LABELS = {
-  agents: "~/.agents/skills",
-  claude: "~/.claude/skills",
-  workbuddy: "~/.workbuddy/skills",
-  gemini: "~/.gemini/config/skills",
-};
-const keysLabel = (keys) => keys.map((k) => TARGET_LABELS[k]).join(" + ");
+function isCustomPathTarget(val) {
+  return isAbsolute(val) || val.includes("/") || val.includes("\\") || val.startsWith(".");
+}
 
 function parseArgs(argv) {
-  const options = { target: null, set: null, dryRun: false, only: null, skillNames: null, list: false, ui: false };
-  for (let index = 0; index < argv.length; index++) {
+  const options = {
+    target: null,
+    agents: null,
+    uninstall: false,
+    set: null,
+    dryRun: false,
+    only: null,
+    skillNames: null,
+    list: false,
+    ui: false,
+    help: false,
+  };
+  for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
       const v = argv[++index];
@@ -103,8 +122,18 @@ function parseArgs(argv) {
     if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--list") options.list = true;
     else if (arg === "--ui" || arg === "--manager") options.ui = true;
+    else if (arg === "--uninstall") options.uninstall = true;
     else if (arg === "--target") options.target = value();
-    else if (arg === "--set") options.set = value();
+    else if (arg === "--agents") {
+      options.agents = value()
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean);
+      if (options.agents.length === 0) throw new Error("--agents 名单不能为空");
+      for (const id of options.agents) {
+        if (!findAgent(id)) throw new Error(`未知 Agent '${id}'`);
+      }
+    } else if (arg === "--set") options.set = value();
     else if (arg === "--only") options.only = value();
     else if (arg === "--skills") {
       options.skillNames = value()
@@ -118,17 +147,32 @@ function parseArgs(argv) {
       throw new Error(`未知参数: ${arg}`);
     }
   }
-  if (options.target !== null && ![...TARGET_KEYS, "both", "all"].includes(options.target)) {
-    throw new Error(`非法 --target '${options.target}'（可选: ${[...TARGET_KEYS, "both", "all"].join(", ")}）`);
+
+  if (
+    options.target !== null &&
+    ![...Object.keys(TARGETS), "both", "all"].includes(options.target) &&
+    !isCustomPathTarget(options.target)
+  ) {
+    throw new Error(`非法 --target '${options.target}'（可选: ${[...TARGET_KEYS, "both", "all"].join(", ")} 或目录路径）`);
+  }
+  if (options.target !== null && options.agents !== null) {
+    throw new Error("--target 与 --agents 不能同时使用");
   }
   if (options.set !== null && !(options.set in SETS)) {
     throw new Error(`非法 --set '${options.set}'（可选: ${Object.keys(SETS).join(", ")}）`);
   }
-  if (options.only && options.skillNames) throw new Error("--only 与 --skills 不能同时使用");
+  if (options.only && options.skillNames) {
+    throw new Error("--only 与 --skills 不能同时使用");
+  }
+  if (options.uninstall && (!options.skillNames || options.skillNames.length === 0)) {
+    throw new Error("--uninstall 需要搭配 --skills <a,b,...> 指定要卸载的本仓技能名（整目录卸载请用 scripts/uninstall-skills.mjs）");
+  }
+  if (options.uninstall && options.target !== null) {
+    throw new Error("--uninstall 会跨所有已登记目录清理所选 --skills，不支持同时传 --target（整目录卸载请运行 scripts/uninstall-skills.mjs --target <目标>）");
+  }
   return options;
 }
 
-/** Per-category counts plus which named sets include each category. */
 function categoryTable(skills) {
   const categories = new Map();
   for (const skill of skills) {
@@ -136,8 +180,7 @@ function categoryTable(skills) {
     categories.set(key, (categories.get(key) ?? 0) + 1);
   }
   const rows = [...categories.entries()].sort(([a], [b]) => a.localeCompare(b));
-  const inSet = (set, category) =>
-    category !== "(无分类)" && !SETS[set].includes(category);
+  const inSet = (set, category) => category !== "(无分类)" && !SETS[set].includes(category);
   return { rows, inSet };
 }
 
@@ -146,24 +189,39 @@ function listMode(skills) {
   console.log("分类      数量  default  progress  all");
   for (const [category, count] of rows) {
     const mark = (set) => (inSet(set, category) ? "  ✓   " : "  ✗   ");
-    console.log(
-      `${category.padEnd(10)}${String(count).padStart(3)}   ${mark("default")}    ${mark("progress")}  ✓`
-    );
+    console.log(`${category.padEnd(10)}${String(count).padStart(3)}   ${mark("default")}    ${mark("progress")}  ✓`);
   }
-  const count = (set) =>
-    skills.filter((skill) => !skill.category || !SETS[set].includes(skill.category)).length;
+  const count = (set) => filterSkillsBySet(skills, set).length;
   console.log(`\n共 ${skills.length} 个技能: default ${count("default")} / progress ${count("progress")} / all ${count("all")}`);
 }
 
-/** `target` is the raw request (string | null), resolved exactly once here. */
-function runInstall({ target, set, dryRun, only, skillNames }) {
-  const targets = resolveTargetKeys(target);
+function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
+  if (target !== null && isCustomPathTarget(target) && !(target in TARGETS)) {
+    const result = installSkills({
+      sources: repoSources,
+      target: resolve(target),
+      labelBase: repoRoot,
+      dryRun,
+      only,
+      skillNames,
+      excludeCategories: only || skillNames ? [] : SETS[set],
+    });
+    return result.failures.length > 0;
+  }
+
+  const normalizedTarget = target === "antigravity" ? "gemini" : target;
+  const targets = resolveLegacyTargetKeys(normalizedTarget);
+  const seenPhysical = new Set();
   let failed = false;
   for (const key of targets) {
+    const targetPath = TARGETS[key]();
+    const norm = normalizeLocationKey(targetPath);
+    if (seenPhysical.has(norm)) continue;
+    seenPhysical.add(norm);
     if (targets.length > 1) console.log(`\n=== ${key} ===`);
     const result = installSkills({
       sources: repoSources,
-      target: TARGETS[key](),
+      target: targetPath,
       labelBase: repoRoot,
       dryRun,
       only,
@@ -175,75 +233,76 @@ function runInstall({ target, set, dryRun, only, skillNames }) {
   return failed;
 }
 
-/** Interactive entry: clack TUI on a real terminal, plain menu otherwise. */
-async function interactive() {
-  // Piped stdin / CI / dumb terminals (e.g. Git Bash mintty without winpty)
-  // cannot drive the arrow-key UI, so they get the plain readline menu with
-  // the same Enter-accepts-default semantics.
-  return process.stdin.isTTY && process.stdout.isTTY ? interactiveTui() : interactivePlain();
+function resolveSkillsSelectionForRouted({ only, skillNames, set }) {
+  if (skillNames) return { verb: "install", skills: skillNames, set };
+  if (only) {
+    const all = discoverRepoSkills();
+    const matched = all.filter((s) => s.category === only).map((s) => s.name);
+    if (matched.length === 0) {
+      const avail = [...new Set(all.map((s) => s.category).filter(Boolean))].sort().join(", ");
+      throw new Error(`未知分类 '${only}'（可选: ${avail}）`);
+    }
+    return { verb: "install", skills: matched, set };
+  }
+  return { verb: "sync-set", skills: null, set: set ?? "default" };
 }
 
-async function interactiveTui() {
-  const skills = discoverRepoSkills();
-  const setCount = (set) =>
-    skills.filter((skill) => !skill.category || !SETS[set].includes(skill.category)).length;
-
-  clack.intro("parking-agents 技能安装器");
-  const defaultKeys = resolveTargetKeys(null);
-  const target = await clack.select({
-    message: "安装目标",
-    initialValue: "default",
-    options: [
-      { value: "default", label: `默认（推荐）`, hint: keysLabel(defaultKeys) },
-      { value: "agents", label: "只装 ~/.agents/skills" },
-      { value: "claude", label: "只装 ~/.claude/skills" },
-      ...(workbuddyDetected()
-        ? [{ value: "workbuddy", label: "只装 ~/.workbuddy/skills" }]
-        : []),
-      ...(geminiDetected()
-        ? [{ value: "gemini", label: "只装 ~/.gemini/config/skills" }]
-        : []),
-      { value: "both", label: "agents + claude", hint: "不含可选宿主" },
-      { value: "all", label: "全部目标", hint: keysLabel(TARGET_KEYS) },
-      { value: "ui", label: "打开图形管理界面（Web UI）", hint: "可视化管理全部 Agent 的技能与 System Prompt" },
-    ],
-  });
-  if (clack.isCancel(target)) return cancelled();
-  if (target === "ui") {
-    clack.outro("正在启动图形管理界面…");
-    return launchManagerUi();
-  }
-  const targetRequest = target === "default" ? null : target;
-  const targetKeys = resolveTargetKeys(targetRequest);
-
-  const set = await clack.select({
-    message: "套档",
-    initialValue: "default",
-    options: [
-      { value: "default", label: "默认（推荐）", hint: `${setCount("default")} 个，排除 deprecated + in-progress` },
-      { value: "progress", label: "含 in-progress", hint: `${setCount("progress")} 个，排除 deprecated` },
-      { value: "all", label: "全部", hint: `${setCount("all")} 个` },
-    ],
-  });
-  if (clack.isCancel(set)) return cancelled();
-
-  clack.note(`将把 ${setCount(set)} 个技能（${set} 档）junction 到 ${keysLabel(targetKeys)}。`, "安装计划");
-  const confirmed = await clack.confirm({ message: "确认执行?", initialValue: true });
-  if (clack.isCancel(confirmed) || !confirmed) return cancelled("已取消，未做任何改动。");
-
-  const failed = runInstall({ target: targetRequest, set, dryRun: false, only: null, skillNames: null });
-  if (!failed) {
-    const openUi = await clack.confirm({
-      message: "安装完成。要顺便打开图形管理界面管理其他 Agent 或 System Prompt 吗？",
-      initialValue: false,
+function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skillNames, uninstall }) {
+  if (uninstall) {
+    const scopedAgents = agents ?? resolveDefaultAgentIds();
+    const onlyKeys = explicitAgents ? deriveWriteTargets(scopedAgents).map((t) => t.key) : null;
+    const res = executeRoutedSkillPlan({
+      verb: "uninstall",
+      agents: scopedAgents,
+      skills: skillNames,
+      onlyKeys,
+      dryRun,
     });
-    if (!clack.isCancel(openUi) && openUi) {
-      clack.outro("正在启动图形管理界面…");
-      return launchManagerUi();
+    const prefix = dryRun ? "[DRY-RUN] " : "";
+    if (res.targets.length === 0) {
+      console.log(`${prefix}未在任何已登记目录发现所选技能的本仓链接（外来与手工安装目录未改动）。`);
+      return false;
     }
+    let failed = false;
+    for (const t of res.targets) {
+      if (!t.ok) {
+        failed = true;
+        console.error(`✗ ${t.display}: ${t.error}`);
+      } else {
+        console.log(`${prefix}已从 ${t.display} 移除 ${t.removed.length} 条本仓链接：${t.removed.join(", ")}`);
+      }
+    }
+    console.log("（外来与手工安装目录未改动）");
+    return failed;
   }
-  clack.outro(failed ? "安装结束：有失败项，见上方日志" : "安装完成 ✓");
-  return failed ? 1 : 0;
+
+  const sel = resolveSkillsSelectionForRouted({ only, skillNames, set });
+  const res = executeRoutedSkillPlan({
+    verb: sel.verb,
+    agents,
+    skills: sel.skills,
+    set: sel.set,
+    dryRun,
+  });
+
+  const prefix = dryRun ? "[DRY-RUN] " : "";
+  console.log(`${prefix}目标 Agent: ${agents.join(", ")} → 推导物理目录 ${res.targets.length} 处：`);
+  let failed = false;
+  for (const t of res.targets) {
+    if (!t.ok) {
+      failed = true;
+      console.error(`  ✗ ${t.display} 失败: ${t.error}`);
+      continue;
+    }
+    const parts = [];
+    if (t.created.length) parts.push(`+${t.created.length} ${dryRun ? "将建立链接" : "新建链接"}`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 修复链接`);
+    if (t.kept.length) parts.push(`${t.kept.length} 已存在保持`);
+    if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 同名外来内容跳过 (${t.skippedConflict.join(", ")})`);
+    console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+  }
+  return failed;
 }
 
 function cancelled(message = "已取消") {
@@ -251,18 +310,146 @@ function cancelled(message = "已取消") {
   return 0;
 }
 
+async function interactive() {
+  return process.stdin.isTTY && process.stdout.isTTY ? interactiveTui() : interactivePlain();
+}
+
+async function interactiveTui() {
+  const skills = discoverRepoSkills();
+  const catalog = loadCatalog();
+  const formalCount = filterSkillsBySet(skills, "default").length;
+  const devCount = skills.filter((s) => s.category === "in-progress").length;
+  const depCount = skills.filter((s) => s.category === "deprecated").length;
+  const recSkills = catalog.recommended.skills;
+
+  clack.intro(`Parking Skills · 本仓 ${skills.length} 个技能（${formalCount} 正式 / ${devCount} 开发中 / ${depCount} 已废弃）`);
+
+  const scope = await clack.select({
+    message: "安装范围",
+    initialValue: "formal",
+    options: [
+      { value: "formal", label: `正式全集（${formalCount} 个正式技能 · 默认）` },
+      { value: "recommended", label: `精选推荐组合（${recSkills.length} 个核心套装与高频单技能）` },
+      { value: "suites", label: `按套装选择（${catalog.suites.map((s) => s.title).join(" / ")}）` },
+    ],
+  });
+  if (clack.isCancel(scope)) return cancelled();
+
+  let selectedSkills = null;
+  let verb = "sync-set";
+  if (scope === "recommended") {
+    verb = "install";
+    selectedSkills = recSkills;
+  } else if (scope === "suites") {
+    const pickedSuiteIds = await clack.multiselect({
+      message: "选择要安装的核心套装（空格切换，回车确认）",
+      initialValues: catalog.recommended.suiteIds,
+      options: catalog.suites.map((s) => ({
+        value: s.id,
+        label: `${s.title}（${s.skills.length} 个技能）`,
+        hint: s.origin,
+      })),
+    });
+    if (clack.isCancel(pickedSuiteIds)) return cancelled();
+    verb = "install";
+    const pickedSuiteSet = new Set(pickedSuiteIds);
+    selectedSkills = catalog.suites.filter((s) => pickedSuiteSet.has(s.id)).flatMap((s) => s.skills);
+    if (selectedSkills.length === 0) {
+      clack.cancel("未选择任何套装，未执行改动。");
+      return 0;
+    }
+  }
+
+  const detectedAgentSet = new Set(AGENTS.filter((a) => detectAgent(a).detected).map((a) => a.id));
+  const defaultAgents = deriveDefaultAgentIdsFromDetections(detectedAgentSet);
+  const defaultAgentSet = new Set(defaultAgents);
+  const candidateAgents = AGENTS.filter((a) => detectedAgentSet.has(a.id) || defaultAgentSet.has(a.id));
+  const pickedAgents = await clack.multiselect({
+    message: "目标 Agent（按本机探测预选，空格切换，回车确认）",
+    initialValues: defaultAgents,
+    options: candidateAgents.map((a) => {
+      const dest = a.writeMode === "shared" ? "~/.agents/skills（共享）" : resolveLocationInfo(a.ownLocationId).display;
+      const hint = a.optIn ? "上游登记·未实机，默认不勾" : a.decisionNote ? "共享·本机实证去重" : undefined;
+      return {
+        value: a.id,
+        label: `${a.name.padEnd(20)} → ${dest}`,
+        hint,
+      };
+    }),
+  });
+  if (clack.isCancel(pickedAgents)) return cancelled();
+  if (pickedAgents.length === 0) {
+    clack.cancel("未选择任何目标 Agent，未执行改动。");
+    return 0;
+  }
+  const preview = executeRoutedSkillPlan({
+    verb,
+    agents: pickedAgents,
+    skills: selectedSkills,
+    set: "default",
+    dryRun: true,
+  });
+
+  const planLines = preview.targets.map((t) => {
+    const parts = [];
+    if (t.created.length) parts.push(`+${t.created.length} 新建链接`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 修复链接`);
+    if (t.kept.length) parts.push(`${t.kept.length} 已存在跳过`);
+    if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 同名外来内容跳过（${t.skippedConflict.join(", ")}）`);
+    return `  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`;
+  });
+  clack.note(planLines.join("\n"), `写入计划（物理路径去重后共 ${preview.targets.length} 处）`);
+
+  const confirmed = await clack.confirm({ message: "确认执行？", initialValue: true });
+  if (clack.isCancel(confirmed) || !confirmed) return cancelled("已取消，未做任何改动。");
+
+  const t0 = Date.now();
+  const applied = executeRoutedSkillPlan({
+    verb,
+    agents: pickedAgents,
+    skills: selectedSkills,
+    set: "default",
+    dryRun: false,
+  });
+  const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+  const failedTargets = applied.targets.filter((t) => !t.ok);
+  const skippedTotal = applied.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+
+  if (failedTargets.length > 0) {
+    for (const ft of failedTargets) console.error(`✗ ${ft.display}: ${ft.error}`);
+    clack.outro("安装结束：部分位置写入失败，见上方日志");
+    return 1;
+  }
+
+  console.log(
+    `✔ 已完成 ${applied.targets.length} 个物理位置的链接安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项同名外来目录未覆盖` : ""}）`,
+  );
+
+  const openUi = await clack.confirm({
+    message: "是否打开图形化技能管理工作台查看详情或处理冲突？",
+    initialValue: false,
+  });
+  if (!clack.isCancel(openUi) && openUi) {
+    clack.outro("正在启动图形管理界面…");
+    return launchManagerUi();
+  }
+  clack.outro("安装完成 ✓");
+  return 0;
+}
+
 async function interactivePlain() {
   const skills = discoverRepoSkills();
-  const { rows, inSet } = categoryTable(skills);
-  const setCount = (set) =>
-    skills.filter((skill) => !skill.category || !SETS[set].includes(skill.category)).length;
+  const catalog = loadCatalog();
+  const setCount = (set) => filterSkillsBySet(skills, set).length;
+  const defaultAgents = resolveDefaultAgentIds();
+  const defaultTargets = deriveWriteTargets(defaultAgents);
 
-  console.log("parking-agents 技能安装器\n");
+  console.log(`Parking Skills · 本仓 ${skills.length} 个技能\n`);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  // Queue every line, even ones arriving before a prompt is shown (piped
-  // stdin delivers all lines at once; rl.question would drop them).
   const lineQueue = [];
   let lineWaiter = null;
+  let rlClosed = false;
   rl.on("line", (line) => {
     if (lineWaiter) {
       const waiter = lineWaiter;
@@ -272,16 +459,27 @@ async function interactivePlain() {
       lineQueue.push(line);
     }
   });
-  const nextLine = () =>
-    lineQueue.length > 0
-      ? Promise.resolve(lineQueue.shift())
-      : new Promise((res) => {
-          lineWaiter = res;
-        });
+  rl.on("close", () => {
+    rlClosed = true;
+    if (lineWaiter) {
+      const waiter = lineWaiter;
+      lineWaiter = null;
+      waiter(null);
+    }
+  });
+  const nextLine = () => {
+    if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift());
+    if (rlClosed) return Promise.resolve(null);
+    return new Promise((res) => {
+      lineWaiter = res;
+    });
+  };
   const ask = async (prompt, valid, fallback) => {
     for (;;) {
       process.stdout.write(prompt);
-      const answer = (await nextLine()).trim();
+      const raw = await nextLine();
+      if (raw === null) return null;
+      const answer = raw.trim();
       if (answer === "" && fallback !== undefined) return fallback;
       if (valid.includes(answer)) return answer;
       const hint = fallback !== undefined ? `，或直接回车用默认 ${fallback}` : "";
@@ -290,55 +488,67 @@ async function interactivePlain() {
   };
 
   try {
-    const defaultKeys = resolveTargetKeys(null);
-    const wbLine = workbuddyDetected()
-      ? "  [4] 只装 ~/.workbuddy/skills"
-      : "  [4] 只装 ~/.workbuddy/skills（未检测到，不推荐）";
-    const gmLine = geminiDetected()
-      ? "  [5] 只装 ~/.gemini/config/skills"
-      : "  [5] 只装 ~/.gemini/config/skills（未检测到，不推荐）";
-    const missingOptional = [
-      ...(!workbuddyDetected() ? ["workbuddy"] : []),
-      ...(!geminiDetected() ? ["gemini"] : []),
-    ];
-    const allHint = missingOptional.length > 0 ? `（含未检测到的 ${missingOptional.join(" / ")}）` : "";
-    console.log("一路直接回车 = 默认安装（" + keysLabel(defaultKeys) + " + default 档）。\n");
-    console.log("① 安装目标:");
-    console.log("  [1] ~/.agents/skills");
-    console.log("  [2] ~/.claude/skills");
-    console.log("  [3] agents + claude（不含 workbuddy / gemini）");
-    console.log(wbLine);
-    console.log(gmLine);
-    console.log("  [6] 全部目标" + allHint);
-    console.log("  [g] 打开图形管理界面（管理全部 Agent 的技能与 System Prompt）");
-    console.log("  [0] 默认 = " + keysLabel(defaultKeys) + "（回车）");
-    const targetAnswer = await ask("选择 [0-6/g]（回车=0）: ", ["0", "1", "2", "3", "4", "5", "6", "g", "G"], "0");
-    if (targetAnswer.toLowerCase() === "g") {
-      rl.close();
-      return launchManagerUi();
+    console.log("① 安装范围:");
+    console.log(`  [1] 正式全集       (${setCount("default")} 个，排除 deprecated + in-progress)（默认）`);
+    console.log(`  [2] 精选推荐组合   (${catalog.recommended.skills.length} 个核心套装与高频单技能)`);
+    console.log(`  [3] 含 in-progress (${setCount("progress")} 个，排除 deprecated)`);
+    console.log(`  [4] 全部           (${setCount("all")} 个)`);
+    const scopeAnswer = await ask("选择 [1-4]（回车=1）: ", ["1", "2", "3", "4"], "1");
+    if (scopeAnswer === null) {
+      console.log("\n检测到非交互空输入，已安全退出（无任何磁盘改动）。");
+      return 0;
     }
 
-    console.log("\n② 套档:");
-    console.log(`  [1] 默认       (${setCount("default")} 个，排除 deprecated + in-progress)（默认）`);
-    console.log(`  [2] 含 in-progress (${setCount("progress")} 个，排除 deprecated)`);
-    console.log(`  [3] 全部       (${setCount("all")} 个)`);
-    const setAnswer = await ask("选择 [1-3]（回车=1）: ", ["1", "2", "3"], "1");
+    console.log("\n② 目标 Agent 推导范围:");
+    console.log(`  [0] 按本机探测自动推导 = ${defaultTargets.map((t) => t.display).join(" + ")}（默认）`);
+    console.log("  [1] 只装共享 ~/.agents/skills");
+    console.log("  [2] 只装 ~/.claude/skills");
+    console.log("  [3] 共享 + Claude（不含其他专属目录）");
+    const agentAnswer = await ask("选择 [0-3]（回车=0）: ", ["0", "1", "2", "3"], "0");
+    if (agentAnswer === null) {
+      console.log("\n输入流结束，已安全退出（无任何磁盘改动）。");
+      return 0;
+    }
 
-    const target =
-      targetAnswer === "0" ? null
-        : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "gemini", "6": "all" }[targetAnswer];
-    const set = { "1": "default", "2": "progress", "3": "all" }[setAnswer];
-    const targetKeys = resolveTargetKeys(target);
+    const AGENT_CHOICES = {
+      "0": defaultAgents,
+      "1": ["codex"],
+      "2": ["claude"],
+      "3": ["codex", "claude"],
+    };
+    const chosenAgents = AGENT_CHOICES[agentAnswer] ?? defaultAgents;
 
-    console.log(`\n即将把 ${setCount(set)} 个技能（${set} 档）junction 到 ${keysLabel(targetKeys)}。`);
+    const resolvedTargets = deriveWriteTargets(chosenAgents);
+    const isRecommended = scopeAnswer === "2";
+    const chosenSet = scopeAnswer === "3" ? "progress" : scopeAnswer === "4" ? "all" : "default";
+    const countLabel = isRecommended ? catalog.recommended.skills.length : setCount(chosenSet);
+
+    console.log(`\n即将把 ${countLabel} 个技能链接到 ${resolvedTargets.map((t) => t.display).join(" + ")}。`);
     process.stdout.write("确认执行? [Y/n]: ");
-    const confirm = (await nextLine()).trim().toLowerCase();
+    const rawConfirm = await nextLine();
+    if (rawConfirm === null) {
+      console.log("\n输入流结束，未做任何改动。");
+      return 0;
+    }
+    const confirm = rawConfirm.trim().toLowerCase();
     if (confirm === "n" || confirm === "no") {
       console.log("已取消，未做任何改动。");
       return 0;
     }
     console.log();
-    return runInstall({ target, set, dryRun: false, only: null, skillNames: null }) ? 1 : 0;
+    const res = executeRoutedSkillPlan({
+      verb: isRecommended ? "install" : "sync-set",
+      agents: chosenAgents,
+      skills: isRecommended ? catalog.recommended.skills : null,
+      set: chosenSet,
+      dryRun: false,
+    });
+    const failed = res.targets.some((t) => !t.ok);
+    for (const t of res.targets) {
+      if (!t.ok) console.error(`✗ ${t.display}: ${t.error}`);
+      else console.log(`✔ ${t.display}: +${t.created.length} 新建, ${t.kept.length} 保持, ${t.skippedConflict.length} 外来跳过`);
+    }
+    return failed ? 1 : 0;
   } finally {
     rl.close();
   }
@@ -368,12 +578,24 @@ try {
   if (options.ui) {
     process.exit(launchManagerUi());
   }
-  const target = options.target ?? null; // null = default: agents+claude+(workbuddy/gemini if detected)
   const set = options.set ?? "default";
   if (set !== "default" && (options.only || options.skillNames)) {
     console.warn("warning: --only / --skills 为显式选择，忽略 --set 套档排除（只动选中项，不做套装外清除）");
   }
-  const failed = runInstall({
+  if (options.uninstall || options.agents !== null) {
+    const failed = runRoutedCli({
+      agents: options.agents ?? resolveDefaultAgentIds(),
+      explicitAgents: options.agents !== null,
+      set,
+      dryRun: options.dryRun,
+      only: options.only,
+      skillNames: options.skillNames,
+      uninstall: options.uninstall,
+    });
+    process.exit(failed ? 1 : 0);
+  }
+  const target = options.target ?? null;
+  const failed = runLegacyTargetInstall({
     target,
     set,
     dryRun: options.dryRun,

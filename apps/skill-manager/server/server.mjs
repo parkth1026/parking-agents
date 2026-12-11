@@ -1,33 +1,41 @@
 #!/usr/bin/env node
 /**
- * 技能管理器本地服务：node:http 零依赖，只监听回环地址。
+ * 技能管理器本地服务：node:http 零依赖，只监听回环地址 127.0.0.1。
  *
  * 安全边界（可观察）：
- *   - 只绑定 127.0.0.1；Host 头必须是 127.0.0.1:<port> 或 localhost:<port>，
- *     否则 421（挡 DNS rebinding）。
- *   - 每次启动生成随机会话令牌；所有 /api/* 请求必须带 X-Session-Token，
- *     否则 401（挡本机其他网页的跨站请求）。令牌只经启动时打印/打开的 URL 下发。
- *   - Prompt 读写只接受登记表里声明过的 (agentId, 文件) 组合，不接受任意路径。
- *   - 技能写操作只作用于登记表里的技能目录；真实目录只会被移到备份，不会被删除。
- *
- * 用法：node apps/skill-manager/server/server.mjs [--port 0] [--no-open] [--dev]
- *   --dev 只起 API（前端由 vite dev 代理过来），令牌取环境变量 SKILL_MANAGER_TOKEN。
+ *   - 只绑定 127.0.0.1；Host 头必须是 127.0.0.1:<port> 或 localhost:<port>，否则 421。
+ *   - 每次启动生成随机会话令牌；所有 /api/* 请求须携带 X-Session-Token（仅静态图标 GET /api/skill-icon
+ *     额外允许由首页下发的同端口 HttpOnly; SameSite=Strict 会话 Cookie 以便原生 <img> 加载）。
  */
 
 import { createServer } from "node:http";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { buildSnapshot, installToLocations, readPrompt, removeFromLocation, uninstallRepoFromLocations, writePrompt } from "./api.mjs";
+import {
+  applyAgentSkills,
+  buildSnapshot,
+  fixDirectoryIssue,
+  installToLocations,
+  planAgentSkills,
+  readPrompt,
+  readSkillDoc,
+  readSkillIcon,
+  removeFromLocation,
+  restoreHistoryEntry,
+  revealInFileManager,
+  uninstallRepoFromLocations,
+  writePrompt,
+} from "./api.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, "..", "dist");
 
 function parseArgs(argv) {
   const opts = { port: 0, open: true, dev: false };
-  for (let i = 0; i < argv.length; i++) {
+  for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--port") opts.port = Number(argv[++i]);
     else if (a === "--no-open") opts.open = false;
@@ -36,7 +44,9 @@ function parseArgs(argv) {
       opts.open = false;
     } else throw new Error(`未知参数: ${a}`);
   }
-  if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) throw new Error("--port 必须是 0-65535 的整数");
+  if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
+    throw new Error("--port 必须是 0-65535 的整数");
+  }
   return opts;
 }
 
@@ -46,6 +56,9 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
   ".ico": "image/x-icon",
   ".json": "application/json; charset=utf-8",
   ".woff2": "font/woff2",
@@ -53,7 +66,10 @@ const MIME = {
 
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
   res.end(text);
 }
 
@@ -62,77 +78,139 @@ async function readBody(req, limit = 4 * 1024 * 1024) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > limit) throw Object.assign(new Error("请求体过大"), { status: 413 });
+    if (size > limit) throw Object.assign(new Error("请求体过大"), { status: 413, code: "payload_too_large" });
     chunks.push(chunk);
   }
   if (size === 0) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    throw Object.assign(new Error("请求体不是合法 JSON"), { status: 400 });
+    throw Object.assign(new Error("请求体不是合法 JSON"), { status: 400, code: "bad_request" });
   }
+}
+
+const STATIC_SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "content-security-policy":
+    "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+};
+
+function matchesTokenDigest(supplied, expectedLength, expectedDigest) {
+  if (typeof supplied !== "string" || supplied.length !== expectedLength) return false;
+  return timingSafeEqual(createHash("sha256").update(supplied).digest(), expectedDigest);
 }
 
 function serveStatic(req, res, token) {
   if (!existsSync(distDir)) {
-    res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
+    res.writeHead(503, { "content-type": "text/plain; charset=utf-8", ...STATIC_SECURITY_HEADERS });
     res.end("前端尚未构建：请运行 node scripts/skill-manager.mjs（会自动安装依赖并构建）。");
     return;
   }
   const url = new URL(req.url, "http://localhost");
-  let rel = decodeURIComponent(url.pathname);
+  let rel;
+  try {
+    rel = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { "content-type": "text/plain; charset=utf-8", ...STATIC_SECURITY_HEADERS });
+    res.end("bad request: malformed url");
+    return;
+  }
   if (rel === "/" || !extname(rel)) rel = "/index.html";
   const file = normalize(join(distDir, rel));
   if (!file.startsWith(distDir + sep) || !existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8", ...STATIC_SECURITY_HEADERS });
     res.end("not found");
     return;
   }
   let body = readFileSync(file);
-  if (file.endsWith("index.html")) {
-    // 令牌注入页面，前端从 meta 读取；不写入任何磁盘文件。
-    body = Buffer.from(body.toString("utf8").replace("<head>", `<head><meta name="skill-manager-token" content="${token}">`));
-  }
-  res.writeHead(200, {
+  const headers = {
     "content-type": MIME[extname(file)] ?? "application/octet-stream",
     "cache-control": file.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable",
-    "x-content-type-options": "nosniff",
-  });
+    ...STATIC_SECURITY_HEADERS,
+  };
+  if (file.endsWith("index.html")) {
+    body = Buffer.from(
+      body
+        .toString("utf8")
+        .replace("<head>", `<head><meta name="skill-manager-token" content="${token}">`),
+    );
+  }
+  res.writeHead(200, headers);
   res.end(body);
 }
 
 export function createApp({ token, getPort }) {
+  const expectedDigest = createHash("sha256").update(token).digest();
   return async (req, res) => {
-    const port = getPort();
-    const host = (req.headers.host ?? "").toLowerCase();
-    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
-      res.writeHead(421, { "content-type": "text/plain; charset=utf-8" });
-      res.end("misdirected request");
-      return;
-    }
-    const url = new URL(req.url, `http://${host}`);
-    if (!url.pathname.startsWith("/api/")) return serveStatic(req, res, token);
-
-    const supplied = req.headers["x-session-token"];
-    const ok =
-      typeof supplied === "string" &&
-      supplied.length === token.length &&
-      createHash("sha256").update(supplied).digest("hex") === createHash("sha256").update(token).digest("hex");
-    if (!ok) return sendJson(res, 401, { error: "缺少或错误的会话令牌" });
-
     try {
+      const port = getPort();
+      const host = (req.headers.host ?? "").toLowerCase();
+      if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
+        res.writeHead(421, { "content-type": "text/plain; charset=utf-8" });
+        res.end("misdirected request");
+        return;
+      }
+      let url;
+      try {
+        url = new URL(req.url ?? "/", `http://${host}`);
+      } catch {
+        res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+        res.end("bad request: malformed url");
+        return;
+      }
+      if (!url.pathname.startsWith("/api/")) return serveStatic(req, res, token);
+
+      const headerToken = req.headers["x-session-token"];
+      if (!matchesTokenDigest(headerToken, token.length, expectedDigest)) {
+        return sendJson(res, 401, { error: "缺少或错误的会话令牌", code: "unauthorized" });
+      }
+
       const route = `${req.method} ${url.pathname}`;
       if (route === "GET /api/state") return sendJson(res, 200, buildSnapshot());
+      if (route === "GET /api/skill-doc") {
+        return sendJson(res, 200, readSkillDoc(url.searchParams.get("name")));
+      }
+      if (route === "GET /api/skill-icon") {
+        const icon = readSkillIcon(url.searchParams.get("name"));
+        res.writeHead(200, {
+          "content-type": icon.mime,
+          "cache-control": "private, max-age=300",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(icon.bytes);
+        return;
+      }
+      if (route === "POST /api/skills/plan") return sendJson(res, 200, planAgentSkills(await readBody(req)));
+      if (route === "POST /api/skills/apply") return sendJson(res, 200, applyAgentSkills(await readBody(req)));
+      if (route === "POST /api/issues/fix") return sendJson(res, 200, fixDirectoryIssue(await readBody(req)));
+      if (route === "POST /api/history/restore") return sendJson(res, 200, restoreHistoryEntry(await readBody(req)));
+      if (route === "POST /api/fs/reveal") return sendJson(res, 200, revealInFileManager(await readBody(req)));
+
       if (route === "POST /api/skills/install") return sendJson(res, 200, installToLocations(await readBody(req)));
       if (route === "POST /api/skills/remove") return sendJson(res, 200, removeFromLocation(await readBody(req)));
-      if (route === "POST /api/skills/uninstall-repo") return sendJson(res, 200, uninstallRepoFromLocations(await readBody(req)));
+      if (route === "POST /api/skills/uninstall-repo") {
+        return sendJson(res, 200, uninstallRepoFromLocations(await readBody(req)));
+      }
       if (route === "GET /api/prompts") {
-        return sendJson(res, 200, readPrompt({ agentId: url.searchParams.get("agent"), fileId: url.searchParams.get("file") }));
+        return sendJson(
+          res,
+          200,
+          readPrompt({ agentId: url.searchParams.get("agent"), fileId: url.searchParams.get("file") }),
+        );
       }
       if (route === "PUT /api/prompts") return sendJson(res, 200, writePrompt(await readBody(req)));
-      return sendJson(res, 404, { error: `未知接口: ${route}` });
+      return sendJson(res, 404, { error: `未知接口: ${route}`, code: "not_found" });
     } catch (err) {
-      return sendJson(res, err.status ?? 500, { error: err.message, code: err.code });
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      const body = { error: err?.message || "服务内部错误", code: err?.code ?? "internal_error" };
+      if (err?.currentSha256 !== undefined) body.currentSha256 = err.currentSha256;
+      if (err?.backupPath !== undefined) body.backupPath = err.backupPath;
+      if (err?.historyEntry !== undefined) body.historyEntry = err.historyEntry;
+      return sendJson(res, err?.status ?? 500, body);
     }
   };
 }
@@ -147,7 +225,6 @@ function openBrowser(url) {
   try {
     spawn(cmd, args, { stdio: "ignore", detached: true, windowsHide: true }).unref();
   } catch {
-    // 打不开浏览器不致命，URL 已打印。
   }
 }
 

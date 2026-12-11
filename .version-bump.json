@@ -21,6 +21,8 @@
       "skills/pub/github-trending-weekly/fixtures",
       "apps/skill-manager/package.json",
       "apps/skill-manager/package-lock.json",
+      "artifacts",
+      ".aes-workflow",
       ".version-bump.json",
       "scripts/bump-version.mjs"
     ]

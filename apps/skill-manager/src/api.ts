@@ -1,42 +1,104 @@
-import type { InstallResult, PromptContent, RemoveResult, Snapshot } from "./types";
-
-const token = document.querySelector<HTMLMetaElement>('meta[name="skill-manager-token"]')?.content ?? "";
-
+import type {
+  FixIssueResponse,
+  IssueFixKind,
+  PlanResponse,
+  PlanVerb,
+  PromptContent,
+  RestoreHistoryResponse,
+  RevealResponse,
+  RevealTarget,
+  SkillDocResponse,
+  Snapshot,
+} from "./types";
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly code?: string,
+    readonly currentSha256?: string | null,
   ) {
     super(message);
   }
 }
 
+function getSessionToken(): string {
+  return document.querySelector<HTMLMetaElement>('meta[name="skill-manager-token"]')?.content ?? "";
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const token = getSessionToken();
   const res = await fetch(path, {
     method,
-    headers: { "x-session-token": token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: {
+      "x-session-token": token,
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`, res.status, data.code);
-  return data as T;
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new ApiError(err.error ?? `HTTP ${res.status}`, res.status, err.code, err.currentSha256);
+  }
+  return (await res.json()) as T;
+}
+
+const resolvedIconUrls = new Map<string, string>();
+const pendingIconUrls = new Map<string, Promise<string>>();
+
+export function getCachedIconObjectUrl(iconUrl: string | null | undefined): string | null {
+  if (!iconUrl) return null;
+  return resolvedIconUrls.get(iconUrl) ?? null;
+}
+
+export function fetchIconObjectUrl(iconUrl: string): Promise<string> {
+  const cached = resolvedIconUrls.get(iconUrl);
+  if (cached) return Promise.resolve(cached);
+  const pending = pendingIconUrls.get(iconUrl);
+  if (pending) return pending;
+  const req = fetch(iconUrl, {
+    method: "GET",
+    headers: { "x-session-token": getSessionToken() },
+  })
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const mime = res.headers.get("content-type") || "image/png";
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let binary = "";
+      for (const b of bytes) binary += String.fromCharCode(b);
+      const dataUrl = `data:${mime};base64,${btoa(binary)}`;
+      resolvedIconUrls.set(iconUrl, dataUrl);
+      pendingIconUrls.delete(iconUrl);
+      return dataUrl;
+    })
+    .catch((err) => {
+      pendingIconUrls.delete(iconUrl);
+      throw err;
+    });
+  pendingIconUrls.set(iconUrl, req);
+  return req;
 }
 
 export const api = {
   state: () => call<Snapshot>("GET", "/api/state"),
-  install: (body: { locations: string[]; skills?: string[]; set?: string; dryRun?: boolean }) =>
-    call<{ results: InstallResult[] }>("POST", "/api/skills/install", body),
-  remove: (body: { location: string; names: string[]; dryRun?: boolean }) =>
-    call<RemoveResult>("POST", "/api/skills/remove", body),
-  uninstallRepo: (body: { locations: string[]; dryRun?: boolean }) =>
-    call<{ results: (InstallResult & { remaining: string[]; backups: string[] })[] }>(
-      "POST",
-      "/api/skills/uninstall-repo",
-      body,
-    ),
+  planSkills: (body: { verb: PlanVerb; agents: string[]; skills?: string[]; set?: string }) =>
+    call<PlanResponse>("POST", "/api/skills/plan", body),
+  applySkills: (body: {
+    verb: PlanVerb;
+    agents: string[];
+    skills?: string[];
+    set?: string;
+    dryRun?: boolean;
+    onlyKeys?: string[];
+  }) => call<PlanResponse>("POST", "/api/skills/apply", body),
+  fixIssue: (body: { kind: IssueFixKind; locationId: string; skillName: string }) =>
+    call<FixIssueResponse>("POST", "/api/issues/fix", body),
+  restoreHistory: (historyId: string) =>
+    call<RestoreHistoryResponse>("POST", "/api/history/restore", { historyId }),
+  readSkillDoc: (name: string) =>
+    call<SkillDocResponse>("GET", `/api/skill-doc?name=${encodeURIComponent(name)}`),
   readPrompt: (agent: string, file: string) =>
     call<PromptContent>("GET", `/api/prompts?agent=${encodeURIComponent(agent)}&file=${encodeURIComponent(file)}`),
   writePrompt: (body: { agentId: string; fileId: string; content: string; baseSha256: string | null }) =>
     call<PromptContent>("PUT", "/api/prompts", body),
+  revealPath: (body: RevealTarget) => call<RevealResponse>("POST", "/api/fs/reveal", body),
 };

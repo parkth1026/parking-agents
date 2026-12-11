@@ -376,7 +376,9 @@ try {
   );
   expect(!existsSync(geminiFake), "--target gemini --dry-run created ~/.gemini/config/skills on disk");
 
-  // Once ~/.gemini/config exists, default install/uninstall automatically includes gemini.
+  // Once ~/.gemini/config exists, default interactive install deduplicates Antigravity into
+  // ~/.agents/skills (no duplicate write into ~/.gemini/config/skills), while explicit
+  // --target gemini still populates ~/.gemini/config/skills and default uninstall cleans both.
   mkdirSync(join(fakeHome, ".gemini", "config"), { recursive: true });
   const installWithGemini = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
     input: "\n\n\n",
@@ -388,12 +390,25 @@ try {
     `interactive install (with ~/.gemini/config) exited ${installWithGemini.status}: ${(installWithGemini.stderr || installWithGemini.stdout || "").slice(-400)}`
   );
   expect(
-    existsSync(geminiFake) && readdirSync(geminiFake).length > 0,
-    "default install did not populate ~/.gemini/config/skills when ~/.gemini/config exists"
+    existsSync(agentsFake) && readdirSync(agentsFake).length > 0,
+    "default install did not populate ~/.agents/skills when ~/.gemini/config exists"
   );
-  const sampleGeminiSkill = readdirSync(geminiFake)[0];
   expect(
-    existsSync(join(geminiFake, sampleGeminiSkill, "SKILL.md")),
+    !existsSync(geminiFake),
+    "default install should not double-write ~/.gemini/config/skills now that Antigravity reads ~/.agents/skills"
+  );
+  const explicitGeminiInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", "gemini"],
+    { encoding: "utf8", env: childEnv }
+  );
+  expect(
+    explicitGeminiInstall.status === 0 && existsSync(geminiFake) && readdirSync(geminiFake).length > 0,
+    `explicit --target gemini did not populate ~/.gemini/config/skills`
+  );
+  const sampleGeminiSkill = existsSync(geminiFake) ? readdirSync(geminiFake)[0] : null;
+  expect(
+    Boolean(sampleGeminiSkill) && existsSync(join(geminiFake, sampleGeminiSkill, "SKILL.md")),
     `installed gemini skill '${sampleGeminiSkill}' does not resolve to SKILL.md`
   );
   const uninstallWithGemini = spawnSync(process.execPath, [join(scriptsDir, "uninstall-skills.mjs")], {

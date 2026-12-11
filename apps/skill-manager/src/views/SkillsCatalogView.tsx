@@ -1,0 +1,1522 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  CheckIcon,
+  CheckSquareIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  FilterIcon,
+  GitBranchIcon,
+  PlusIcon,
+  SearchIcon,
+  SparklesIcon,
+  StarIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
+import { LocalPath, joinNativePath } from "~/components/LocalPath";
+import { SkillIcon, SkillStatusBadges, SuiteIcon, ToneBadge } from "~/components/SkillIcons";
+import { Button } from "~/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
+import { Checkbox } from "~/components/ui/checkbox";
+import { Input } from "~/components/ui/input";
+import { Kbd } from "~/components/ui/kbd";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "~/components/ui/menu";
+import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
+import { Separator } from "~/components/ui/separator";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
+import { cn } from "~/lib/utils";
+import {
+  getSkillIssueTag,
+  isFormalSkill,
+  isSkillInstallable,
+  isSkillRemovable,
+  resolveSkillScope,
+  summarizeSuiteStatus,
+  type SkillComputedStatus,
+  type WorkspaceModel,
+} from "~/model";
+import type { CatalogSuite, PlanVerb, RepoSkill, Snapshot } from "~/types";
+
+function toggleSetNames(prev: Set<string>, names: string[], remove: boolean): Set<string> {
+  const next = new Set(prev);
+  for (const name of names) {
+    if (remove) next.delete(name);
+    else next.add(name);
+  }
+  return next;
+}
+
+const SkillRow = memo(function SkillRow({
+  skill,
+  groupId,
+  scopeLabel,
+  status,
+  batchMode,
+  selected,
+  showScope = false,
+  inSuiteDetail = false,
+  onToggleName,
+  onStartBatchName,
+  onOpenName,
+  onQuickInstallName,
+}: {
+  skill: RepoSkill;
+  groupId: string;
+  scopeLabel: string;
+  status: SkillComputedStatus | undefined;
+  batchMode: boolean;
+  selected: boolean;
+  showScope?: boolean;
+  inSuiteDetail?: boolean;
+  onToggleName: (name: string) => void;
+  onStartBatchName: (name: string) => void;
+  onOpenName: (name: string) => void;
+  onQuickInstallName: (name: string, label: string) => void;
+}) {
+  const issueTag = getSkillIssueTag(status, true);
+  const showRecHighlight = skill.recommended && !inSuiteDetail;
+  const showIssueBorder = Boolean(inSuiteDetail && status?.issue);
+
+  const handleActivate = () => {
+    if (batchMode) onToggleName(skill.name);
+    else onOpenName(skill.name);
+  };
+
+  return (
+    <article
+      data-skill={skill.name}
+      className={cn(
+        "claude-row group relative",
+        showRecHighlight && "claude-row-rec",
+        showIssueBorder && "claude-row-issue",
+        selected && "claude-row-sel",
+      )}
+    >
+      {batchMode ? (
+        <div className="pt-1 relative z-10">
+          <Checkbox
+            checked={selected}
+            onCheckedChange={() => onToggleName(skill.name)}
+            aria-label={`选择 ${skill.displayName}`}
+          />
+        </div>
+      ) : (
+        <div
+          className={cn(
+            "row-check-hover pt-1 relative z-10",
+            selected ? "opacity-100" : "opacity-0 group-hover:opacity-100 transition-opacity",
+          )}
+          title="勾选进入批量选择"
+        >
+          <Checkbox
+            checked={selected}
+            onCheckedChange={() => onStartBatchName(skill.name)}
+            aria-label={`勾选 ${skill.displayName} 进入批量模式`}
+          />
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="flex items-start gap-3 min-w-0 flex-1 text-left after:absolute after:inset-0 after:content-['']"
+        onClick={handleActivate}
+      >
+        <SkillIcon skill={skill} groupId={groupId} size={36} />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[14px] font-semibold text-[#1a1918] leading-snug">
+              {skill.displayName}
+            </span>
+            {showRecHighlight && (
+              <ToneBadge tone="rec" className="gap-0.5">
+                <StarIcon className="size-2.5 fill-current" />
+                推荐
+              </ToneBadge>
+            )}
+            {skill.isOwn && (
+              <ToneBadge tone="muted" className="text-[10.5px] rounded-md px-1.5">
+                自研
+              </ToneBadge>
+            )}
+            {showScope && (
+              <ToneBadge tone="muted" className="text-[10.5px]">
+                {scopeLabel}
+              </ToneBadge>
+            )}
+            {issueTag && <ToneBadge tone={issueTag[1]}>{issueTag[0]}</ToneBadge>}
+          </div>
+          <p className="text-[12.5px] text-[#6a675f] leading-relaxed line-clamp-2 mt-0.5">
+            {skill.summary}
+          </p>
+        </div>
+      </button>
+
+      <div className="shrink-0 self-center relative z-10">
+        {status?.state === "installed" && !status.broken ? (
+          <ToneBadge tone="ok" className="gap-1">
+            <CheckIcon className="size-3 stroke-[2.5]" />
+            已安装
+          </ToneBadge>
+        ) : status?.state === "partial" ? (
+          <button
+            type="button"
+            className="row-quick-btn"
+            onClick={() => onQuickInstallName(skill.name, skill.displayName)}
+            title={`仅 ${status.ok}/${status.total} 个目标已装，点击补齐`}
+          >
+            部分 {status.ok}/{status.total}
+          </button>
+        ) : status?.conflict ? (
+          <button
+            type="button"
+            className="row-quick-btn border-[#fecaca] text-[#c83e37]"
+            onClick={() => onOpenName(skill.name)}
+            title="目标目录已有同名外来技能，点击查看并安全接管"
+          >
+            同名冲突
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="row-quick-btn"
+            aria-label={`安装 ${skill.displayName}`}
+            title={`安装 ${skill.displayName}`}
+            onClick={() => onQuickInstallName(skill.name, skill.displayName)}
+          >
+            <PlusIcon className="size-3.5" />
+            安装
+          </button>
+        )}
+      </div>
+    </article>
+  );
+});
+
+function SkillRowGrid({
+  names,
+  groupId,
+  snapshot,
+  model,
+  batchMode,
+  selected,
+  setSelected,
+  setBatchMode,
+  showScope,
+  inSuiteDetail = false,
+  fixedScopeLabel,
+  openSkill,
+  openPlan,
+}: {
+  names: string[];
+  groupId: string;
+  snapshot: Snapshot;
+  model: WorkspaceModel;
+  batchMode: boolean;
+  selected: Set<string>;
+  setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
+  setBatchMode: React.Dispatch<React.SetStateAction<boolean>>;
+  showScope: boolean;
+  inSuiteDetail?: boolean;
+  fixedScopeLabel?: string;
+  openSkill: (name: string) => void;
+  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+}) {
+  const handleToggle = useCallback(
+    (name: string) => {
+      setSelected((prev) => toggleSetNames(prev, [name], prev.has(name)));
+    },
+    [setSelected],
+  );
+
+  const handleStartBatch = useCallback(
+    (name: string) => {
+      setBatchMode(true);
+      setSelected((prev) => new Set([...prev, name]));
+    },
+    [setBatchMode, setSelected],
+  );
+
+  const handleQuickInstall = useCallback(
+    (name: string, label: string) => {
+      openPlan("install", [name], label);
+    },
+    [openPlan],
+  );
+
+  return (
+    <div className="claude-grid">
+      {names.map((name) => {
+        const sk = model.skillByName.get(name);
+        if (!sk) return null;
+        return (
+          <SkillRow
+            key={name}
+            skill={sk}
+            groupId={groupId}
+            scopeLabel={fixedScopeLabel ?? resolveSkillScope(snapshot.catalog, sk)}
+            status={model.statusByName[name]}
+            batchMode={batchMode}
+            selected={selected.has(name)}
+            showScope={showScope}
+            inSuiteDetail={inSuiteDetail}
+            onToggleName={handleToggle}
+            onStartBatchName={handleStartBatch}
+            onOpenName={openSkill}
+            onQuickInstallName={handleQuickInstall}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function SuiteCard({
+  suite,
+  isRecSuite,
+  model,
+  batchMode,
+  selected,
+  setSelected,
+  onOpenSuite,
+  openPlan,
+}: {
+  suite: CatalogSuite;
+  isRecSuite: boolean;
+  model: WorkspaceModel;
+  batchMode: boolean;
+  selected: Set<string>;
+  setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
+  onOpenSuite: () => void;
+  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+}) {
+  const { total, installedCount, partialCount, issueCount, uninstalled, pct } = useMemo(
+    () => summarizeSuiteStatus(suite, model.statusByName),
+    [suite, model.statusByName],
+  );
+  const allInstalled = total > 0 && installedCount === total;
+  const allSelected = suite.skills.length > 0 && suite.skills.every((n) => selected.has(n));
+  const someSelected = !allSelected && suite.skills.some((n) => selected.has(n));
+
+  const toggleAll = () => {
+    setSelected((prev) => toggleSetNames(prev, suite.skills, allSelected));
+  };
+
+  return (
+    <article
+      data-suite={suite.id}
+      className={cn(
+        "suite-card group relative",
+        isRecSuite && "suite-card-rec",
+        (allSelected || someSelected) && "suite-card-sel",
+      )}
+    >
+      <div className="flex items-start gap-3.5">
+        {batchMode && (
+          <div className="pt-1 relative z-10">
+            <Checkbox
+              checked={allSelected}
+              indeterminate={someSelected}
+              onCheckedChange={toggleAll}
+              aria-label={`选择套装 ${suite.title}`}
+            />
+          </div>
+        )}
+        <button
+          type="button"
+          className="flex items-start gap-3.5 min-w-0 flex-1 text-left after:absolute after:inset-0 after:content-['']"
+          onClick={() => (batchMode ? toggleAll() : onOpenSuite())}
+        >
+          <SuiteIcon suiteId={suite.id} size={46} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-[16px] font-semibold text-[#1a1918] tracking-tight">{suite.title}</h3>
+              {isRecSuite && (
+                <ToneBadge tone="rec" className="gap-1">
+                  <StarIcon className="size-2.5 fill-current" />
+                  推荐套装
+                </ToneBadge>
+              )}
+              {issueCount > 0 && <ToneBadge tone="warn">{issueCount} 项需留意</ToneBadge>}
+            </div>
+            <div className="text-[11.5px] text-[#8a867e] mt-0.5">
+              {suite.origin} · {total} 个技能
+            </div>
+            <p className="text-[13px] text-[#57544f] leading-relaxed mt-1.5 line-clamp-2">{suite.blurb}</p>
+          </div>
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {suite.skills.slice(0, 6).map((name) => {
+          const sk = model.skillByName.get(name);
+          const ok = model.statusByName[name]?.state === "installed";
+          return (
+            <span key={name} className={cn("preview-chip", ok && "preview-chip-ok")}>
+              {sk?.displayName ?? name}
+            </span>
+          );
+        })}
+        {total > 6 && <span className="preview-chip text-muted-foreground">+{total - 6}</span>}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#f0efe9]">
+        <div className="min-w-0 flex-1">
+          {installedCount === 0 && partialCount === 0 ? (
+            <span className="text-xs text-[#8a867e]">尚未安装 · 共 {total} 个技能</span>
+          ) : (
+            <div className="flex items-center gap-2.5">
+              <div className="prog-bar max-w-[130px]">
+                <div className="prog-fill" style={{ width: `${pct}%` }} />
+              </div>
+              <span className="text-xs text-[#5c5a55] whitespace-nowrap">
+                已装 <b className="text-[#1a1918]">{installedCount}</b>/{total}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0 relative z-10">
+          <Button
+            size="xs"
+            variant="ghost"
+            className="text-xs text-[#5c5a55]"
+            onClick={onOpenSuite}
+          >
+            查看 {total} 个
+            <ChevronRightIcon className="size-3.5" />
+          </Button>
+          {allInstalled ? (
+            <span className="pill-installed">
+              <CheckIcon className="size-3 stroke-[2.5]" />
+              已全装
+            </span>
+          ) : (
+            <Button
+              size="xs"
+              variant={installedCount > 0 ? "outline" : "default"}
+              className="rounded-lg h-7 px-2.5 text-xs"
+              onClick={() => openPlan("install", uninstalled, suite.title)}
+            >
+              {installedCount > 0 ? `补齐 ${uninstalled.length}` : "安装整套"}
+            </Button>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function BatchFloatingBar({
+  batchMode,
+  selected,
+  setSelected,
+  setBatchMode,
+  scopeNames,
+  recSkills,
+  model,
+  openPlan,
+  overlayOpen,
+}: {
+  batchMode: boolean;
+  selected: Set<string>;
+  setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
+  setBatchMode: React.Dispatch<React.SetStateAction<boolean>>;
+  scopeNames: string[];
+  recSkills: string[];
+  model: WorkspaceModel;
+  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  overlayOpen: boolean;
+}) {
+  const scopeRef = useRef(scopeNames);
+  useEffect(() => {
+    scopeRef.current = scopeNames;
+  }, [scopeNames]);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (overlayOpen) return;
+      const tag = document.activeElement?.tagName ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          setSelected(new Set());
+          return;
+        }
+        setBatchMode(true);
+        setSelected(new Set(scopeRef.current));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [overlayOpen, setBatchMode, setSelected]);
+
+  if (!batchMode && selected.size === 0) return null;
+
+  const list = [...selected];
+  const installable = list.filter((n) => isSkillInstallable(model.statusByName[n]));
+  const removable = list.filter((n) => isSkillRemovable(model.statusByName[n]));
+  const allInScope = scopeNames.length > 0 && scopeNames.every((n) => selected.has(n));
+
+  return (
+    <div className="selbar" role="region" aria-label="批量操作">
+      <div className="flex items-center gap-2 text-[13px] mr-auto">
+        <span className="font-semibold text-white">
+          已选 {list.length} / 当前范围 {scopeNames.length}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1 text-xs">
+        <button
+          type="button"
+          className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-[#f5f4f0]"
+          onClick={() => setSelected(new Set(recSkills))}
+        >
+          恢复推荐 ({recSkills.length})
+        </button>
+        <button
+          type="button"
+          className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-[#f5f4f0]"
+          onClick={() => setSelected(allInScope ? new Set() : new Set(scopeNames))}
+        >
+          {allInScope ? "取消全选" : `全选当前 (${scopeNames.length})`}
+        </button>
+        {list.length > 0 && (
+          <button
+            type="button"
+            className="px-2 py-1.5 rounded-lg hover:bg-white/10 text-[#bdb9b0]"
+            onClick={() => setSelected(new Set())}
+          >
+            清空
+          </button>
+        )}
+      </div>
+
+      <div className="h-4 w-px bg-white/15" />
+
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-xs text-[#d6d3cb]"
+          onClick={() => {
+            setSelected(new Set());
+            setBatchMode(false);
+          }}
+        >
+          退出
+        </button>
+        {removable.length > 0 && (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-xs font-medium text-white"
+            onClick={() => openPlan("uninstall", removable, "批量卸载")}
+          >
+            <Trash2Icon className="size-3.5" />
+            卸载 {removable.length}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={installable.length === 0}
+          onClick={() => openPlan("install", installable, "批量安装")}
+          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#f59e0b] hover:bg-[#fbbf24] text-[#1a1918] text-xs font-semibold disabled:opacity-40"
+        >
+          <DownloadIcon className="size-3.5" />
+          安装{installable.length > 0 ? ` ${installable.length}` : ""}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function SuiteDetailView({
+  suite,
+  isRecSuite,
+  initialQuery,
+  snapshot,
+  model,
+  batchMode,
+  setBatchMode,
+  selected,
+  setSelected,
+  onBack,
+  openSkill,
+  openPlan,
+  overlayOpen,
+}: {
+  suite: CatalogSuite;
+  isRecSuite: boolean;
+  initialQuery: string;
+  snapshot: Snapshot;
+  model: WorkspaceModel;
+  batchMode: boolean;
+  setBatchMode: React.Dispatch<React.SetStateAction<boolean>>;
+  selected: Set<string>;
+  setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
+  onBack: () => void;
+  openSkill: (name: string) => void;
+  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  overlayOpen: boolean;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const [tab, setTab] = useState<string>("all");
+
+  const { total, installedCount, uninstalled, removable, pct } = useMemo(
+    () => summarizeSuiteStatus(suite, model.statusByName),
+    [suite, model.statusByName],
+  );
+  const issueMembers = useMemo(
+    () => suite.skills.filter((n) => model.statusByName[n]?.issue),
+    [suite.skills, model.statusByName],
+  );
+
+  const visibleNames = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return suite.skills.filter((name) => {
+      const sk = model.skillByName.get(name);
+      const st = model.statusByName[name];
+      if (!sk || !st) return false;
+      if (q) {
+        const hit =
+          name.toLowerCase().includes(q) ||
+          sk.displayName.toLowerCase().includes(q) ||
+          sk.summary.toLowerCase().includes(q) ||
+          (sk.description ?? "").toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      if (tab === "installed" && st.state !== "installed") return false;
+      if (tab === "uninstalled" && st.state === "installed") return false;
+      if (tab === "issue" && !st.issue) return false;
+      return true;
+    });
+  }, [suite.skills, query, tab, model.skillByName, model.statusByName]);
+
+  const allCurrentSelected = visibleNames.length > 0 && visibleNames.every((n) => selected.has(n));
+
+  return (
+    <>
+      <main className="canvas">
+        <div className="mb-3.5">
+          <button type="button" className="breadcrumb-btn" onClick={onBack}>
+            <ArrowLeftIcon className="size-3.5" />
+            返回技能仓库
+          </button>
+        </div>
+
+        <Card className="shadow-xs border-[#e2dfd7] py-5 px-6 mb-5">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex items-start gap-4 min-w-0 flex-1">
+              <SuiteIcon suiteId={suite.id} size={52} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="text-xl font-semibold text-[#1a1918] tracking-tight">{suite.title}</h1>
+                  {isRecSuite && (
+                    <ToneBadge tone="rec" className="gap-1">
+                      <StarIcon className="size-2.5 fill-current" />
+                      默认推荐套装
+                    </ToneBadge>
+                  )}
+                  <ToneBadge tone="muted">{suite.origin}</ToneBadge>
+                </div>
+                <p className="text-[13.5px] text-[#57544f] mt-1.5 leading-relaxed">{suite.blurb}</p>
+                <div className="flex items-center gap-3 mt-3 max-w-sm">
+                  <div className="prog-bar">
+                    <div className="prog-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                  <span className="text-xs text-[#5c5a55] whitespace-nowrap">
+                    已装 <b className="text-[#1a1918]">{installedCount}</b> / {total}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <Button
+                size="sm"
+                variant="outline"
+                className="rounded-lg bg-white"
+                onClick={() => {
+                  if (batchMode) setSelected(new Set());
+                  setBatchMode((b) => !b);
+                }}
+              >
+                <CheckSquareIcon className="size-3.5" />
+                {batchMode ? "退出批量" : "批量选择"}
+              </Button>
+              {removable.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-lg bg-white"
+                  onClick={() => openPlan("uninstall", removable, `卸载 ${suite.title}`)}
+                >
+                  <Trash2Icon className="size-3.5" />
+                  卸载已装 ({removable.length})
+                </Button>
+              )}
+              {uninstalled.length > 0 ? (
+                <Button
+                  size="sm"
+                  className="rounded-lg"
+                  onClick={() => openPlan("install", uninstalled, suite.title)}
+                >
+                  <DownloadIcon className="size-3.5" />
+                  {installedCount > 0 ? `补齐剩余 (${uninstalled.length})` : `安装整套 (${total})`}
+                </Button>
+              ) : (
+                <span className="pill-installed h-8 px-3">
+                  <CheckIcon className="size-3.5 stroke-[2.5]" />
+                  整套已安装
+                </span>
+              )}
+            </div>
+          </div>
+        </Card>
+
+        <div className="toolbar">
+          <div className="search-wrap">
+            <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-[#8b8881] pointer-events-none z-10" />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setQuery("");
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder={`在 ${suite.title} 内搜索成员或用途...`}
+              className="h-9 bg-white rounded-[10px] [&_input]:pl-9 [&_input]:pr-8"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b8881] hover:text-[#1a1918]"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList className="bg-[#e8e6df] p-1 rounded-[10px]">
+              <TabsTrigger value="all">全部 ({total})</TabsTrigger>
+              <TabsTrigger value="uninstalled">未装 ({uninstalled.length})</TabsTrigger>
+              <TabsTrigger value="installed">已装 ({installedCount})</TabsTrigger>
+              {issueMembers.length > 0 && (
+                <TabsTrigger value="issue">有问题 ({issueMembers.length})</TabsTrigger>
+              )}
+            </TabsList>
+          </Tabs>
+
+          {batchMode && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="rounded-lg h-9 bg-white"
+              onClick={() =>
+                setSelected((prev) => toggleSetNames(prev, visibleNames, allCurrentSelected))
+              }
+            >
+              {allCurrentSelected ? "取消全选" : `全选当前 (${visibleNames.length})`}
+            </Button>
+          )}
+        </div>
+
+        {visibleNames.length === 0 ? (
+          <Card className="shadow-xs border-[#e2dfd7] py-10 text-center text-sm text-muted-foreground">
+            没有符合条件的技能。
+          </Card>
+        ) : (
+          <SkillRowGrid
+            names={visibleNames}
+            groupId={suite.id}
+            snapshot={snapshot}
+            model={model}
+            batchMode={batchMode}
+            selected={selected}
+            setSelected={setSelected}
+            setBatchMode={setBatchMode}
+            showScope={false}
+            inSuiteDetail={true}
+            fixedScopeLabel={suite.title}
+            openSkill={openSkill}
+            openPlan={openPlan}
+          />
+        )}
+      </main>
+
+      <BatchFloatingBar
+        batchMode={batchMode}
+        selected={selected}
+        setSelected={setSelected}
+        setBatchMode={setBatchMode}
+        scopeNames={visibleNames}
+        recSkills={snapshot.catalog.recommended.skills}
+        model={model}
+        openPlan={openPlan}
+        overlayOpen={overlayOpen}
+      />
+    </>
+  );
+}
+
+export function SkillsCatalogView({
+  snapshot,
+  selectedAgents,
+  model,
+  selected,
+  setSelected,
+  batchMode,
+  setBatchMode,
+  openSkill,
+  openSuite,
+  openPlan,
+  searchInputRef,
+  onNavigateStatus,
+  overlayOpen,
+}: {
+  snapshot: Snapshot;
+  selectedAgents: string[];
+  model: WorkspaceModel;
+  selected: Set<string>;
+  setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
+  batchMode: boolean;
+  setBatchMode: React.Dispatch<React.SetStateAction<boolean>>;
+  openSkill: (name: string) => void;
+  openSuite: (suiteId: string, query: string) => void;
+  openPlan: (verb: PlanVerb, names: string[], label?: string, set?: string) => void;
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  onNavigateStatus: () => void;
+  overlayOpen: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [viewTab, setViewTab] = useState<string>("all");
+  const [originFilter, setOriginFilter] = useState<"all" | "own" | "third">("all");
+  const [onlyIssue, setOnlyIssue] = useState(false);
+  const [showNonFormal, setShowNonFormal] = useState(false);
+  const [showOtherSources, setShowOtherSources] = useState(false);
+  const [expandedCatIds, setExpandedCatIds] = useState<Set<string>>(() => new Set());
+
+  const recSkills = snapshot.catalog.recommended.skills;
+  const recSuiteIdSet = useMemo(
+    () => new Set(snapshot.catalog.recommended.suiteIds),
+    [snapshot.catalog.recommended.suiteIds],
+  );
+  const uninstalledRec = useMemo(
+    () => recSkills.filter((name) => isSkillInstallable(model.statusByName[name])),
+    [recSkills, model.statusByName],
+  );
+
+  const formalSkills = useMemo(() => snapshot.repo.skills.filter(isFormalSkill), [snapshot.repo.skills]);
+  const formalInstalledCount = useMemo(
+    () => formalSkills.filter((s) => model.statusByName[s.name]?.state === "installed").length,
+    [formalSkills, model.statusByName],
+  );
+
+  const maturityGroups = useMemo(
+    () => [
+      {
+        id: "in-progress",
+        title: "开发中",
+        blurb: "尚未晋级，默认不安装，需单独勾选确认。",
+        skills: snapshot.repo.skills.filter((s) => s.category === "in-progress").map((s) => s.name),
+      },
+      {
+        id: "deprecated",
+        title: "已废弃",
+        blurb: "保留供历史兼容，默认不安装。",
+        skills: snapshot.repo.skills.filter((s) => s.category === "deprecated").map((s) => s.name),
+      },
+    ],
+    [snapshot.repo.skills],
+  );
+
+  const activeFilterCount =
+    (originFilter === "all" ? 0 : 1) +
+    (onlyIssue ? 1 : 0) +
+    (showNonFormal ? 1 : 0) +
+    (showOtherSources ? 1 : 0);
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const matchedSkillSet = useMemo(() => {
+    const matched = new Set<string>();
+    for (const sk of snapshot.repo.skills) {
+      const st = model.statusByName[sk.name];
+      if (!st) continue;
+      if (normalizedQuery) {
+        const hit =
+          sk.name.toLowerCase().includes(normalizedQuery) ||
+          sk.displayName.toLowerCase().includes(normalizedQuery) ||
+          sk.summary.toLowerCase().includes(normalizedQuery) ||
+          (sk.description ?? "").toLowerCase().includes(normalizedQuery);
+        if (!hit) continue;
+      }
+      if (viewTab === "recommended" && !sk.recommended) continue;
+      if (viewTab === "installed" && st.state === "none") continue;
+      if (originFilter === "own" && !sk.isOwn) continue;
+      if (originFilter === "third" && sk.isOwn) continue;
+      if (onlyIssue && !st.issue) continue;
+      matched.add(sk.name);
+    }
+    return matched;
+  }, [snapshot.repo.skills, model.statusByName, normalizedQuery, viewTab, originFilter, onlyIssue]);
+
+  const sortByQueryRelevance = useCallback(
+    (names: string[]) => {
+      if (!normalizedQuery) return names;
+      return names
+        .map((name) => {
+          const sk = model.skillByName.get(name);
+          const dn = (sk?.displayName ?? name).toLowerCase();
+          const nm = name.toLowerCase();
+          const rank =
+            nm === normalizedQuery || dn === normalizedQuery
+              ? 0
+              : nm.includes(normalizedQuery) || dn.includes(normalizedQuery)
+                ? 1
+                : 2;
+          return { name, rank };
+        })
+        .sort((a, b) => a.rank - b.rank)
+        .map((item) => item.name);
+    },
+    [normalizedQuery, model.skillByName],
+  );
+
+  const visibleSuites = useMemo(
+    () =>
+      snapshot.catalog.suites.filter((suite) => {
+        if (viewTab === "singles") return false;
+        if (viewTab === "recommended" && !recSuiteIdSet.has(suite.id)) return false;
+        if (originFilter === "own" && !suite.origin.startsWith("Parking")) return false;
+        if (originFilter === "third" && suite.origin.startsWith("Parking")) return false;
+        if (viewTab === "installed" && !suite.skills.some((n) => model.statusByName[n]?.state !== "none")) {
+          return false;
+        }
+        if (onlyIssue && !suite.skills.some((n) => model.statusByName[n]?.issue)) return false;
+        if (!normalizedQuery) return true;
+        return (
+          (suite.title + suite.blurb + suite.origin).toLowerCase().includes(normalizedQuery) ||
+          suite.skills.some((n) => matchedSkillSet.has(n))
+        );
+      }),
+    [
+      snapshot.catalog.suites,
+      viewTab,
+      recSuiteIdSet,
+      originFilter,
+      onlyIssue,
+      normalizedQuery,
+      model.statusByName,
+      matchedSkillSet,
+    ],
+  );
+
+  const visibleCategories = useMemo(
+    () =>
+      viewTab === "suites"
+        ? []
+        : snapshot.catalog.categories
+            .map((cat) => ({
+              ...cat,
+              visible: sortByQueryRelevance(cat.skills.filter((n) => matchedSkillSet.has(n))),
+            }))
+            .filter((cat) => cat.visible.length > 0),
+    [viewTab, snapshot.catalog.categories, matchedSkillSet, sortByQueryRelevance],
+  );
+
+  const suiteSearchHits = useMemo(
+    () =>
+      normalizedQuery
+        ? snapshot.catalog.suites
+            .map((suite) => ({
+              suite,
+              names: sortByQueryRelevance(suite.skills.filter((n) => matchedSkillSet.has(n))),
+            }))
+            .filter((x) => x.names.length > 0)
+        : [],
+    [normalizedQuery, snapshot.catalog.suites, matchedSkillSet, sortByQueryRelevance],
+  );
+
+  const fullScopeNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const suite of visibleSuites) {
+      for (const n of suite.skills) {
+        if (matchedSkillSet.has(n)) names.add(n);
+      }
+    }
+    for (const cat of visibleCategories) {
+      for (const n of cat.visible) names.add(n);
+    }
+    if (showNonFormal) {
+      for (const mg of maturityGroups) {
+        for (const n of mg.skills) {
+          if (matchedSkillSet.has(n)) names.add(n);
+        }
+      }
+    }
+    return [...names];
+  }, [visibleSuites, visibleCategories, showNonFormal, maturityGroups, matchedSkillSet]);
+
+  const startRecommendedSelection = () => {
+    setBatchMode(true);
+    setSelected(new Set(recSkills));
+  };
+
+  const singleTotalCount = snapshot.catalog.categories.reduce((acc, c) => acc + c.skills.length, 0);
+
+  return (
+    <>
+      <main className="canvas">
+        <div className="page-head">
+          <div className="flex items-baseline gap-3 flex-wrap">
+            <h1 className="hero-title">技能仓库</h1>
+            <span className="page-sub">
+              {snapshot.catalog.suites.length} 套体系 · {singleTotalCount} 个独立技能 · 已装{" "}
+              {formalInstalledCount}/{formalSkills.length}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-lg bg-white text-[13px] text-[#1a1918] border-[#dad7ce] hover:bg-[#efede7]"
+              onClick={() => {
+                if (batchMode) setSelected(new Set());
+                setBatchMode((b) => !b);
+              }}
+            >
+              <CheckSquareIcon className="size-3.5" />
+              {batchMode ? "退出批量" : "批量选择"}
+            </Button>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 rounded-lg text-[13px] text-[#5c5a55] hover:bg-[#e9e7e0]"
+                  />
+                }
+              >
+                <GitBranchIcon className="size-3.5" />
+                仓库来源
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-64">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>已挂载仓库</DropdownMenuLabel>
+                  <DropdownMenuItem>
+                    <CheckIcon className="size-3.5" />
+                    parking-agents
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      主仓 · {snapshot.repo.skills.length}
+                    </span>
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>挂载其他仓库（规划中）</DropdownMenuLabel>
+                  <DropdownMenuItem disabled>添加本地技能仓库…</DropdownMenuItem>
+                  <DropdownMenuItem disabled>添加 Git 仓库地址…</DropdownMenuItem>
+                </DropdownMenuGroup>
+                <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                  后续版本：他人仓库作为独立命名空间挂入，不自动下载远程文件。
+                </div>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        <div className="toolbar">
+          <div className="search-wrap">
+            <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-[#8b8881] pointer-events-none z-10" />
+            <Input
+              ref={searchInputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setQuery("");
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="搜索套装、单技能或用途..."
+              className="h-9 bg-white rounded-[10px] [&_input]:pl-9 [&_input]:pr-9"
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b8881] hover:text-[#1a1918]"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            ) : (
+              <Kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-[#f5f4f0] border border-[#e2dfd7] text-[#8b8881]">
+                /
+              </Kbd>
+            )}
+          </div>
+
+          <Tabs value={viewTab} onValueChange={setViewTab}>
+            <TabsList className="bg-[#e8e6df] p-1 rounded-[10px]">
+              <TabsTrigger value="all">全部</TabsTrigger>
+              <TabsTrigger value="recommended" className="gap-1">
+                <StarIcon className="size-3 fill-current text-[#c26d18]" />
+                推荐 ({recSkills.length})
+              </TabsTrigger>
+              <TabsTrigger value="suites">套装</TabsTrigger>
+              <TabsTrigger value="singles">单技能</TabsTrigger>
+              <TabsTrigger value="installed">已安装</TabsTrigger>
+            </TabsList>
+          </Tabs>
+
+          <Popover>
+            <PopoverTrigger
+              render={<button type="button" className="filter-icon-btn" aria-label="筛选条件" />}
+            >
+              <FilterIcon className="size-4" />
+              {activeFilterCount > 0 && <span className="filter-dot" />}
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 p-3 flex flex-col gap-3">
+              <div>
+                <div className="text-xs font-medium text-[#1a1918] mb-1.5">来源筛选</div>
+                <div className="flex gap-1">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["own", "仅自研"],
+                      ["third", "仅第三方"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setOriginFilter(val)}
+                      className={cn(
+                        "flex-1 text-xs py-1.5 rounded-md border",
+                        originFilter === val
+                          ? "bg-[#1a1918] text-white border-[#1a1918]"
+                          : "bg-white text-[#5c5a55] border-[#e2dfd7] hover:bg-[#f5f4f0]",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <Separator />
+              <div className="flex flex-col gap-2 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox checked={onlyIssue} onCheckedChange={(v) => setOnlyIssue(Boolean(v))} />
+                  <span>仅显示有问题{model.issues.length > 0 ? ` (${model.issues.length})` : ""}</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox checked={showNonFormal} onCheckedChange={(v) => setShowNonFormal(Boolean(v))} />
+                  <span>
+                    显示开发中 / 已废弃 ({maturityGroups.reduce((acc, g) => acc + g.skills.length, 0)})
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox
+                    checked={showOtherSources}
+                    onCheckedChange={(v) => setShowOtherSources(Boolean(v))}
+                  />
+                  <span>显示本机其他来源 ({model.otherSources.length})</span>
+                </label>
+              </div>
+              {activeFilterCount > 0 && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="w-full"
+                  onClick={() => {
+                    setOriginFilter("all");
+                    setOnlyIssue(false);
+                    setShowNonFormal(false);
+                    setShowOtherSources(false);
+                  }}
+                >
+                  重置筛选
+                </Button>
+              )}
+            </PopoverContent>
+          </Popover>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant={model.isFreshInstall ? "outline" : "default"}
+                  className={cn(
+                    "h-9 rounded-[10px] px-3.5 text-[13px] gap-1.5",
+                    model.isFreshInstall
+                      ? "bg-white border-[#dad7ce] text-[#1a1918] hover:bg-[#efede7]"
+                      : "bg-[#1a1918] hover:bg-[#312f2d] text-white",
+                  )}
+                />
+              }
+            >
+              <span>
+                {!model.isFreshInstall && uninstalledRec.length > 0
+                  ? `安装推荐 (${uninstalledRec.length})`
+                  : "安装操作"}
+              </span>
+              <ChevronDownIcon className="size-3.5 opacity-80" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>快捷安装</DropdownMenuLabel>
+                <DropdownMenuItem
+                  disabled={uninstalledRec.length === 0}
+                  onClick={() => openPlan("install", uninstalledRec, "精选推荐组合")}
+                >
+                  <DownloadIcon className="size-3.5" />
+                  按精选推荐安装{uninstalledRec.length > 0 ? ` (${uninstalledRec.length})` : "（已全装）"}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={startRecommendedSelection}>
+                  <SparklesIcon className="size-3.5" />
+                  预勾推荐组合再微调
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() =>
+                    openPlan(
+                      "install",
+                      formalSkills
+                        .filter((s) => isSkillInstallable(model.statusByName[s.name]))
+                        .map((s) => s.name),
+                      "正式全集",
+                    )
+                  }
+                >
+                  <DownloadIcon className="size-3.5" />
+                  安装全部正式技能（正式全集 {formalSkills.length}）
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        {model.isFreshInstall && !normalizedQuery && viewTab === "all" && (
+          <div className="calm-banner">
+            <StarIcon className="size-4 fill-[#d97706] text-[#d97706] shrink-0" />
+            <div className="min-w-0 flex-1 text-[#57544f]">
+              <span className="font-semibold text-[#1a1918]">首次使用</span> · 下方带{" "}
+              <ToneBadge tone="rec" className="align-middle mx-0.5">
+                <StarIcon className="size-2.5 fill-current" />
+                推荐
+              </ToneBadge>{" "}
+              暖边高亮的共 <b className="text-[#1a1918]">{recSkills.length}</b> 个技能为精选推荐组合，将自动写入{" "}
+              {selectedAgents.length} 个 Agent 对应目录。
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <Button
+                size="xs"
+                variant="outline"
+                className="rounded-lg bg-white h-8"
+                onClick={() => openPlan("sync-set", [], "常用正式全集", "default")}
+              >
+                常用正式全集 ({formalSkills.length})
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                className="rounded-lg bg-white h-8"
+                onClick={startRecommendedSelection}
+              >
+                预勾推荐微调
+              </Button>
+              <Button
+                size="xs"
+                className="rounded-lg h-8 bg-[#1a1918] text-white hover:bg-[#312f2d]"
+                onClick={() => openPlan("install", uninstalledRec, "精选推荐组合")}
+              >
+                <DownloadIcon className="size-3.5" />
+                一键安装推荐 ({uninstalledRec.length})
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!model.isFreshInstall && model.issues.length > 0 && !normalizedQuery && (
+          <div className="calm-banner calm-banner-warn">
+            <AlertTriangleIcon className="size-4 text-[#c83e37] shrink-0" />
+            <div className="min-w-0 flex-1 text-[#57544f]">
+              检测到 <b className="text-[#1a1918]">{model.issues.length}</b>{" "}
+              项本机目录异常（坏链接 / 重复加载 / 同名冲突），可在「本机状态」中逐项安全修复。
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              className="rounded-lg bg-white shrink-0"
+              onClick={onNavigateStatus}
+            >
+              查看并修复
+            </Button>
+          </div>
+        )}
+
+        {visibleSuites.length > 0 && (
+          <section className="sec">
+            <div className="sec-head">
+              <div className="sec-title-wrap">
+                <h2 className="sec-heading">核心套装</h2>
+                <span className="sec-meta">
+                  {visibleSuites.length} 套体系 · 暖边高亮为默认推荐套装 · 点击查看成员
+                </span>
+              </div>
+              {viewTab === "all" && (
+                <button type="button" className="show-all" onClick={() => setViewTab("suites")}>
+                  仅看套装 <ChevronRightIcon className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="suite-grid">
+              {visibleSuites.map((suite) => (
+                <SuiteCard
+                  key={suite.id}
+                  suite={suite}
+                  isRecSuite={recSuiteIdSet.has(suite.id)}
+                  model={model}
+                  batchMode={batchMode}
+                  selected={selected}
+                  setSelected={setSelected}
+                  onOpenSuite={() => openSuite(suite.id, "")}
+                  openPlan={openPlan}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {visibleSuites.length > 0 && visibleCategories.length > 0 && (
+          <div className="zone-divider">独立技能 · 按类型分类</div>
+        )}
+
+        {visibleCategories.map((cat) => {
+          const isExpanded =
+            expandedCatIds.has(cat.id) || Boolean(normalizedQuery) || viewTab !== "all" || onlyIssue;
+          const shownNames = isExpanded || cat.visible.length <= 6 ? cat.visible : cat.visible.slice(0, 6);
+          const uninstalledInCat = cat.visible.filter((n) => isSkillInstallable(model.statusByName[n]));
+
+          return (
+            <section key={cat.id} className="sec">
+              <div className="sec-head">
+                <div className="sec-title-wrap">
+                  <h2 className="sec-heading">{cat.title}</h2>
+                  <span className="sec-meta">
+                    {cat.visible.length} · {cat.blurb}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {uninstalledInCat.length > 0 && (
+                    <button
+                      type="button"
+                      className="show-all text-xs"
+                      onClick={() => openPlan("install", uninstalledInCat, cat.title)}
+                    >
+                      安装本类 ({uninstalledInCat.length})
+                    </button>
+                  )}
+                  {cat.visible.length > 6 && !normalizedQuery && viewTab === "all" && (
+                    <button
+                      type="button"
+                      className="show-all"
+                      onClick={() =>
+                        setExpandedCatIds((prev) => toggleSetNames(prev, [cat.id], prev.has(cat.id)))
+                      }
+                    >
+                      {isExpanded ? "收起" : `显示全部 (${cat.visible.length})`}{" "}
+                      <ChevronRightIcon className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <SkillRowGrid
+                names={shownNames}
+                groupId={cat.id}
+                snapshot={snapshot}
+                model={model}
+                batchMode={batchMode}
+                selected={selected}
+                setSelected={setSelected}
+                setBatchMode={setBatchMode}
+                showScope={viewTab === "recommended" || viewTab === "installed" || Boolean(normalizedQuery)}
+                openSkill={openSkill}
+                openPlan={openPlan}
+              />
+            </section>
+          );
+        })}
+
+        {suiteSearchHits.map(({ suite, names }) => (
+          <section key={`hit-${suite.id}`} className="sec">
+            <div className="sec-head">
+              <div className="sec-title-wrap">
+                <h2 className="sec-heading">{suite.title} 内匹配结果</h2>
+                <span className="sec-meta">{names.length} 项</span>
+              </div>
+              {names.length > 12 && (
+                <button type="button" className="show-all" onClick={() => openSuite(suite.id, query)}>
+                  查看全部 {names.length} 项 <ChevronRightIcon className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <SkillRowGrid
+              names={names.slice(0, 12)}
+              groupId={suite.id}
+              snapshot={snapshot}
+              model={model}
+              batchMode={batchMode}
+              selected={selected}
+              setSelected={setSelected}
+              setBatchMode={setBatchMode}
+              showScope={true}
+              fixedScopeLabel={suite.title}
+              openSkill={openSkill}
+              openPlan={openPlan}
+            />
+          </section>
+        ))}
+
+        {showNonFormal &&
+          maturityGroups.map((mg) => {
+            const visible = mg.skills.filter((n) => matchedSkillSet.has(n));
+            if (visible.length === 0) return null;
+            return (
+              <section key={mg.id} className="sec">
+                <div className="sec-head">
+                  <div className="sec-title-wrap">
+                    <h2 className="sec-heading">{mg.title}</h2>
+                    <span className="sec-meta">
+                      {visible.length} · {mg.blurb}
+                    </span>
+                  </div>
+                </div>
+                <SkillRowGrid
+                  names={visible}
+                  groupId="maturity"
+                  snapshot={snapshot}
+                  model={model}
+                  batchMode={batchMode}
+                  selected={selected}
+                  setSelected={setSelected}
+                  setBatchMode={setBatchMode}
+                  showScope={false}
+                  fixedScopeLabel={mg.title}
+                  openSkill={openSkill}
+                  openPlan={openPlan}
+                />
+              </section>
+            );
+          })}
+
+        {showOtherSources && model.otherSources.length > 0 && (
+          <section className="sec">
+            <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0">
+              <CardHeader className="px-5 py-4 border-b border-[#eae8e2]">
+                <CardTitle className="text-[15px]">本机其他来源</CardTitle>
+                <CardDescription className="text-xs">
+                  不由本仓管理，安装与批量卸载不会触碰它们。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>名称</TableHead>
+                      <TableHead>来源与路径</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {model.otherSources.map((item) => {
+                      const itemLoc = model.locById.get(item.locationId);
+                      const itemCopyPath = itemLoc
+                        ? joinNativePath(itemLoc.path, item.name)
+                        : `${item.locationDisplay}/${item.name}`;
+                      return (
+                      <TableRow key={item.key}>
+                        <TableCell className="font-mono text-xs">{item.name}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          <span className="inline-flex items-center gap-1 flex-wrap">
+                            <span>{item.kindLabel} ·</span>
+                            <LocalPath
+                              display={`${item.locationDisplay}/${item.name}`}
+                              copyPath={itemCopyPath}
+                              reveal={{ kind: "location", locationId: item.locationId, skillName: item.name }}
+                            />
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          {item.isOrphanRepoLink ? (
+                            <SkillStatusBadges status={model.statusByName[item.name]} />
+                          ) : item.isConflict ? (
+                            <ToneBadge tone="bad">与本仓同名冲突</ToneBadge>
+                          ) : item.isDup ? (
+                            <ToneBadge tone="info">与共享目录重复</ToneBadge>
+                          ) : (
+                            <ToneBadge tone="muted">独立运行</ToneBadge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {item.isOrphanRepoLink || item.isConflict || item.isDup ? (
+                            <Button size="xs" variant="outline" onClick={onNavigateStatus}>
+                              去处理
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">保持不动</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </section>
+        )}
+
+        {visibleSuites.length === 0 && visibleCategories.length === 0 && suiteSearchHits.length === 0 && (
+          <Card className="shadow-xs border-[#e2dfd7] py-12 text-center text-sm text-muted-foreground">
+            没有符合当前搜索与筛选条件的技能。
+          </Card>
+        )}
+      </main>
+
+      <BatchFloatingBar
+        batchMode={batchMode}
+        selected={selected}
+        setSelected={setSelected}
+        setBatchMode={setBatchMode}
+        scopeNames={fullScopeNames}
+        recSkills={recSkills}
+        model={model}
+        openPlan={openPlan}
+        overlayOpen={overlayOpen}
+      />
+    </>
+  );
+}

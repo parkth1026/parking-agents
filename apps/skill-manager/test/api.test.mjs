@@ -4,9 +4,30 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
-import { AGENTS, SKILL_LOCATIONS, detectAgent, resolveInstructionPath, resolveLocationPath } from "../../../scripts/agent-registry.mjs";
+import {
+  AGENTS,
+  SKILL_LOCATIONS,
+  detectAgent,
+  normalizeLocationKey,
+  resolveInstructionPath,
+  resolveLocationPath,
+} from "../../../scripts/agent-registry.mjs";
+import { discoverRepoSkills, repoRoot } from "../../../scripts/skill-links.mjs";
+import { isPathUnderRepoSources, normalizePathForCompare } from "../../../scripts/skill-routing.mjs";
 import { removeSkillEntries, scanSkillDir } from "../server/skill-ops.mjs";
-import { buildSnapshot, installToLocations, readPrompt, removeFromLocation, uninstallRepoFromLocations, writePrompt } from "../server/api.mjs";
+import {
+  applyAgentSkills,
+  buildSnapshot,
+  fixDirectoryIssue,
+  installToLocations,
+  planAgentSkills,
+  readPrompt,
+  removeFromLocation,
+  restoreHistoryEntry,
+  revealInFileManager,
+  uninstallRepoFromLocations,
+  writePrompt,
+} from "../server/api.mjs";
 import { startServer } from "../server/server.mjs";
 
 function withEnv(patch, fn) {
@@ -36,6 +57,10 @@ function withEnv(patch, fn) {
 test("agent-registry: 登记表引用完整且环境变量能覆盖根目录", () => {
   const locIds = new Set(SKILL_LOCATIONS.map((l) => l.id));
   for (const agent of AGENTS) {
+    assert.ok(
+      agent.instructionFiles.length <= 1,
+      `${agent.id} 应最多只登记 1 个权威全局指令文件，实际 ${agent.instructionFiles.length}`,
+    );
     for (const id of agent.skillLocations) {
       assert.ok(locIds.has(id), `${agent.id} 引用了不存在的 skillLocation: ${id}`);
     }
@@ -48,8 +73,16 @@ test("agent-registry: 登记表引用完整且环境变量能覆盖根目录", (
       const codex = AGENTS.find((a) => a.id === "codex");
       const codexLoc = SKILL_LOCATIONS.find((l) => l.id === "codex");
       assert.equal(resolveLocationPath(codexLoc), join(customCodex, "skills"));
-      assert.equal(resolveInstructionPath(codex, codex.instructionFiles[1]), join(customCodex, "AGENTS.md"));
+      assert.equal(resolveInstructionPath(codex, codex.instructionFiles[0]), join(customCodex, "AGENTS.md"));
       assert.equal(detectAgent(codex).detected, true);
+
+      const geminiCli = AGENTS.find((a) => a.id === "gemini-cli");
+      const agy = AGENTS.find((a) => a.id === "antigravity");
+      assert.equal(
+        resolveInstructionPath(geminiCli, geminiCli.instructionFiles[0]),
+        resolveInstructionPath(agy, agy.instructionFiles[0]),
+        "Gemini CLI 与 Antigravity 应收敛至同一公约数全局指令文件 ~/.gemini/GEMINI.md",
+      );
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -137,12 +170,20 @@ test("api: 技能安装/移除/卸载 与 System Prompt 读写、备份、冲突
       // Prompt: 新建 -> 覆盖（含 BOM + CRLF 保留与备份）-> 过期 sha 冲突 409
       const empty = readPrompt({ agentId: "codex", fileId: "agents-md" });
       assert.equal(empty.exists, false);
+      assert.equal(empty.hasContent, false);
       assert.equal(empty.sha256, null);
 
-      const created = writePrompt({ agentId: "codex", fileId: "agents-md", content: "第一行\n第二行\n", baseSha256: null });
-      assert.equal(created.exists, true);
-      assert.equal(created.backup, null);
+      const blankSaved = writePrompt({ agentId: "codex", fileId: "agents-md", content: "   \n", baseSha256: null });
+      assert.equal(blankSaved.exists, true);
+      assert.equal(blankSaved.hasContent, false, "0 字节或纯空白文件不应判定为已有指令内容");
+      const snapBlank = buildSnapshot();
+      assert.equal(snapBlank.agents.find((a) => a.id === "codex").instructionFiles[0].hasContent, false);
 
+      const created = writePrompt({ agentId: "codex", fileId: "agents-md", content: "第一行\n第二行\n", baseSha256: blankSaved.sha256 });
+      assert.equal(created.exists, true);
+      assert.equal(created.hasContent, true);
+      const snapFilled = buildSnapshot();
+      assert.equal(snapFilled.agents.find((a) => a.id === "codex").instructionFiles[0].hasContent, true);
       // 模拟文件原本带 BOM 和 CRLF
       const promptPath = join(root, ".codex", "AGENTS.md");
       writeFileSync(promptPath, "\uFEFFline1\r\nline2\r\n", "utf8");
@@ -179,7 +220,7 @@ function rawHttp({ port, method = "GET", path = "/", headers = {}, body }) {
     const req = request({ hostname: "127.0.0.1", port, method, path, headers }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolvePromise({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("end", () => resolvePromise({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
     req.on("error", reject);
     if (body !== undefined) req.write(body);
@@ -214,6 +255,345 @@ test("server: 校验 Host 头防 DNS rebinding、校验会话令牌、正常服�
       assert.equal(home.status, 200);
       assert.ok(home.body.includes(`content="${token}"`), "首页应注入当前会话令牌");
     });
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("routing & api safety: 拦截路径穿越/非法参数、apply dryRun 零写盘、cliEquivalent 精确包含 --agents、shared-agents 兼容", () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-safety-"));
+  const backupDir = join(root, "backups");
+  try {
+    withEnv(
+      { PARKING_AGENTS_HOME: root, PARKING_AGENTS_BACKUP_DIR: backupDir, CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined },
+      () => {
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const repoSkill = discoverRepoSkills().find((s) => s.name === "ceo-copilot");
+        assert.ok(repoSkill);
+
+        // 1. 越界技能名（../outside-link）绝不能穿透父目录或误删仓外上级链接
+        const agentsParent = join(root, ".agents");
+        const sharedSkills = join(agentsParent, "skills");
+        mkdirSync(sharedSkills, { recursive: true });
+        const outsideLink = join(root, "outside-link");
+        symlinkSync(repoSkill.dir, outsideLink, linkType);
+
+        assert.throws(
+          () => planAgentSkills({ verb: "uninstall", agents: ["codex"], skills: ["../outside-link"] }),
+          (err) => err.status === 400 && err.code === "bad_request",
+        );
+        assert.throws(
+          () => applyAgentSkills({ verb: "uninstall", agents: ["codex"], skills: ["../outside-link"] }),
+          (err) => err.status === 400 && err.code === "bad_request",
+        );
+        assert.equal(lstatSync(outsideLink).isSymbolicLink(), true, "父目录外的合法链接绝不能被越界移除");
+
+        // 2. 非法参数类型统一返回 400 bad_request（绝不抛出 500 TypeError）
+        for (const badPayload of [
+          { verb: "install", agents: null, skills: ["ceo-copilot"] },
+          { verb: "install", agents: [], skills: ["ceo-copilot"] },
+          { verb: "install", agents: ["unknown-agent"], skills: ["ceo-copilot"] },
+          { verb: "install", agents: ["codex"], skills: [123] },
+          { verb: "sync-set", agents: ["codex"], set: "nonexistent-set" },
+        ]) {
+          assert.throws(
+            () => planAgentSkills(badPayload),
+            (err) => err.status === 400 && err.code === "bad_request",
+          );
+        }
+        assert.throws(
+          () => applyAgentSkills({ verb: "install", agents: ["codex"], skills: ["ceo-copilot"], dryRun: "false" }),
+          (err) => err.status === 400 && err.code === "bad_request",
+        );
+
+        // 3. applyAgentSkills({ dryRun: true }) 严禁写盘、严禁污染 history.json
+        const dryRes = applyAgentSkills({
+          verb: "install",
+          agents: ["codex", "claude"],
+          skills: ["ceo-copilot"],
+          dryRun: true,
+        });
+        assert.equal(dryRes.dryRun, true);
+        assert.equal(dryRes.historyEntry, null);
+        assert.equal(existsSync(join(sharedSkills, "ceo-copilot")), false, "dryRun: true 绝不能写入链接");
+        assert.equal(existsSync(join(backupDir, "history.json")), false, "dryRun: true 绝不能写入历史");
+
+        // 4. cliEquivalent 始终显式携带 --agents，确保复制执行时同样遵循外来冲突跳过语义
+        assert.equal(dryRes.cliEquivalent.exact, true);
+        assert.match(dryRes.cliEquivalent.command, /--agents codex,claude\b/);
+
+        // 5. shared-agents 历史 promptId 向后兼容（~/.agents/AGENTS.md）
+        const sharedPromptInit = readPrompt({ agentId: "shared-agents", fileId: "agents-md" });
+        assert.equal(sharedPromptInit.exists, false);
+        const sharedSaved = writePrompt({
+          agentId: "shared-agents",
+          fileId: "agents-md",
+          content: "# Shared Global Instructions\n",
+          baseSha256: null,
+        });
+        assert.equal(sharedSaved.exists, true);
+        assert.equal(readPrompt({ agentId: "shared-agents", fileId: "agents-md" }).content, "# Shared Global Instructions\n");
+
+        // 6. Windows 设备前缀与 Linux 大小写敏感归一化
+        assert.equal(
+          normalizeLocationKey("\\\\?\\C:\\Users\\Demo\\.agents\\skills\\"),
+          normalizeLocationKey("C:/Users/Demo/.agents/skills"),
+        );
+        assert.equal(
+          normalizePathForCompare("/home/Alice/Repo/skills", "linux") ===
+            normalizePathForCompare("/home/alice/repo/skills", "linux"),
+          false,
+          "Linux 比较路径必须保留大小写区分",
+        );
+        assert.equal(
+          isPathUnderRepoSources("/home/alice/repo/skills/foo", ["/home/Alice/Repo/skills"], "linux"),
+          false,
+        );
+      },
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fix & restore safety: 错指本仓技能识别与重链、非法修复拒绝、部分恢复冲突原子拦截", () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-fix-restore-"));
+  const backupDir = join(root, "backups");
+  try {
+    withEnv(
+      { PARKING_AGENTS_HOME: root, PARKING_AGENTS_BACKUP_DIR: backupDir, CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined },
+      () => {
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const skills = discoverRepoSkills();
+        const shadcn = skills.find((s) => s.name === "shadcn");
+        const ceo = skills.find((s) => s.name === "ceo-copilot");
+        assert.ok(shadcn && ceo);
+
+        const sharedDir = resolveLocationPath("shared");
+        const claudeDir = resolveLocationPath("claude");
+        mkdirSync(sharedDir, { recursive: true });
+        mkdirSync(claudeDir, { recursive: true });
+
+        // 1. 入口名 shadcn 却链接到本仓 ceo-copilot：必须识别为 broken-link 而非 repo-link（防止误报“已安装”）
+        const wrongTargetLink = join(sharedDir, "shadcn");
+        symlinkSync(ceo.dir, wrongTargetLink, linkType);
+        const scanBefore = scanSkillDir(sharedDir);
+        const shadcnRow = scanBefore.entries.find((e) => e.name === "shadcn");
+        assert.equal(shadcnRow?.status, "broken-link", "指向错误本仓技能目录的同名入口必须归类为 broken-link");
+
+        // 修复 broken-link 后应重新指向真正的 shadcn 目录
+        const fixedWrong = fixDirectoryIssue({ kind: "broken-link", locationId: "shared", skillName: "shadcn" });
+        assert.equal(fixedWrong.ok, true);
+        const scanAfter = scanSkillDir(sharedDir);
+        assert.equal(scanAfter.entries.find((e) => e.name === "shadcn")?.status, "repo-link");
+
+        // 2. 对正常 repo-link 调用 broken-link / conflict-takeover / duplicate-remove 均应 400 拒绝
+        assert.throws(
+          () => fixDirectoryIssue({ kind: "broken-link", locationId: "shared", skillName: "shadcn" }),
+          (err) => err.status === 400,
+        );
+        assert.throws(
+          () => fixDirectoryIssue({ kind: "conflict-takeover", locationId: "shared", skillName: "shadcn" }),
+          (err) => err.status === 400,
+        );
+        assert.throws(
+          () => fixDirectoryIssue({ kind: "duplicate-remove", locationId: "shared", skillName: "shadcn" }),
+          (err) => err.status === 400,
+        );
+
+        // 3. 批量卸载产生多位置恢复记录后，若其中一个位置被新外来目录占用，恢复必须 409 原子拒绝（不部分写盘、不标 restored）
+        applyAgentSkills({ verb: "install", agents: ["codex", "claude"], skills: ["ceo-copilot"] });
+        const uninst = applyAgentSkills({ verb: "uninstall", agents: ["codex", "claude"], skills: ["ceo-copilot"] });
+        assert.ok(uninst.historyEntry?.restorable);
+
+        const foreignBlocker = join(claudeDir, "ceo-copilot");
+        mkdirSync(foreignBlocker, { recursive: true });
+        writeFileSync(join(foreignBlocker, "SKILL.md"), "---\nname: ceo-copilot\n---\nFOREIGN\n", "utf8");
+
+        assert.throws(
+          () => restoreHistoryEntry({ historyId: uninst.historyEntry.id }),
+          (err) => err.status === 409 && err.code === "restore_conflict",
+        );
+        assert.equal(existsSync(join(sharedDir, "ceo-copilot")), false, "冲突中止后另一目录不应残留半恢复链接");
+        const snapAfterFail = buildSnapshot();
+        const histAfterFail = snapAfterFail.history.find((h) => h.id === uninst.historyEntry.id);
+        assert.equal(histAfterFail?.restored, false, "恢复失败后历史记录仍保持未恢复，允许排障后再次恢复");
+
+        // 移除阻塞目录后可完整恢复两处链接
+        rmSync(foreignBlocker, { recursive: true, force: true });
+        const restoredOk = restoreHistoryEntry({ historyId: uninst.historyEntry.id });
+        assert.equal(restoredOk.ok, true);
+        assert.equal(lstatSync(join(sharedDir, "ceo-copilot")).isSymbolicLink(), true);
+        assert.equal(lstatSync(join(claudeDir, "ceo-copilot")).isSymbolicLink(), true);
+      },
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("server hardening: 畸形 URL 返回 400 不崩服务、图标/原文接口强制 X-Session-Token、静态页带安全响应头", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-hardening-"));
+  let srv;
+  try {
+    await withEnv({ PARKING_AGENTS_HOME: root, PARKING_AGENTS_BACKUP_DIR: join(root, "bak") }, async () => {
+      srv = await startServer({ port: 0, open: false });
+      const { port, token } = srv;
+      const hostHeader = `127.0.0.1:${port}`;
+
+      // 1. 畸形百分号编码 URL 返回 400，且服务继续存活可正常响应
+      const malformed = await rawHttp({ port, path: "/%E0%A4%A", headers: { host: hostHeader } });
+      assert.equal(malformed.status, 400);
+
+      // 2. 静态首页不得下发 Cookie，且必须携带 X-Frame-Options 与 CSP
+      const indexRes = await rawHttp({ port, path: "/", headers: { host: hostHeader } });
+      assert.equal(indexRes.status, 200);
+      assert.equal(indexRes.headers["set-cookie"], undefined, "不应再通过 Set-Cookie 传递图标鉴权");
+      assert.equal(indexRes.headers["x-frame-options"], "DENY");
+      assert.match(String(indexRes.headers["content-security-policy"] ?? ""), /frame-ancestors 'none'/);
+
+      // 3. /api/skill-icon 与 /api/skill-doc 无 X-Session-Token（即便伪造 Cookie）一律 401
+      const iconNoHeader = await rawHttp({
+        port,
+        path: "/api/skill-icon?name=shadcn",
+        headers: { host: hostHeader, cookie: `sm_icon_tok_${port}=${token}` },
+      });
+      assert.equal(iconNoHeader.status, 401);
+
+      const iconWithHeader = await rawHttp({
+        port,
+        path: "/api/skill-icon?name=shadcn",
+        headers: { host: hostHeader, "x-session-token": token },
+      });
+      assert.equal(iconWithHeader.status, 200);
+
+      const docNoHeader = await rawHttp({
+        port,
+        path: "/api/skill-doc?name=ceo-copilot",
+        headers: { host: hostHeader },
+      });
+      assert.equal(docNoHeader.status, 401);
+
+      const docWithHeader = await rawHttp({
+        port,
+        path: "/api/skill-doc?name=ceo-copilot",
+        headers: { host: hostHeader, "x-session-token": token },
+      });
+      assert.equal(docWithHeader.status, 200);
+      const docJson = JSON.parse(docWithHeader.body);
+      assert.equal(docJson.name, "ceo-copilot");
+      assert.ok(docJson.content.includes("ceo-copilot"));
+      assert.ok(repoRoot.length > 0);
+    });
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("revealInFileManager & POST /api/fs/reveal: 白名单目录定位、父目录回退与非法路径拦截", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-reveal-"));
+  const backupDir = join(root, "backups");
+  let srv = null;
+  try {
+    await withEnv(
+      {
+        PARKING_AGENTS_HOME: root,
+        PARKING_AGENTS_BACKUP_DIR: backupDir,
+        PARKING_AGENTS_NO_OPEN: "1",
+      },
+      async () => {
+        // 1. 目录尚未创建时自动回退到最近存在的父目录
+        const missingLoc = revealInFileManager({ kind: "location", locationId: "shared", dryRun: true });
+        assert.equal(missingLoc.ok, true);
+        assert.equal(missingLoc.mode, "open-dir");
+        assert.equal(missingLoc.fallbackParent, true);
+        assert.equal(missingLoc.openedPath, root);
+
+        // 2. 安装技能后，按 skillName 定位应切换为 select 模式指向该链接
+        applyAgentSkills({ verb: "install", agents: ["codex"], skills: ["ceo-copilot"] });
+        const existingEntry = revealInFileManager({
+          kind: "location",
+          locationId: "shared",
+          skillName: "ceo-copilot",
+          dryRun: true,
+        });
+        assert.equal(existingEntry.mode, "select");
+        assert.equal(existingEntry.fallbackParent, false);
+        assert.equal(existingEntry.openedPath, join(root, ".agents", "skills", "ceo-copilot"));
+
+        // 3. 本仓技能目录定位与未知技能 404
+        const repoReveal = revealInFileManager({ kind: "repo-skill", skillName: "ceo-copilot", dryRun: true });
+        assert.equal(repoReveal.mode, "open-dir");
+        assert.equal(repoReveal.fallbackParent, false);
+        assert.throws(
+          () => revealInFileManager({ kind: "repo-skill", skillName: "nonexistent-skill-xyz", dryRun: true }),
+          (err) => err.status === 404,
+        );
+
+        // 4. 指令文件：未创建回退父目录，创建后 select
+        const missingPrompt = revealInFileManager({
+          kind: "prompt",
+          agentId: "codex",
+          fileId: "agents-md",
+          dryRun: true,
+        });
+        assert.equal(missingPrompt.fallbackParent, true);
+        writePrompt({ agentId: "codex", fileId: "agents-md", content: "# Rule\n", baseSha256: null });
+        const existingPrompt = revealInFileManager({
+          kind: "prompt",
+          agentId: "codex",
+          fileId: "agents-md",
+          dryRun: true,
+        });
+        assert.equal(existingPrompt.mode, "select");
+        assert.equal(existingPrompt.fallbackParent, false);
+
+        // 5. 白名单拦截：任意路径/路径穿越/未知 kind 必须 400
+        assert.throws(
+          () => revealInFileManager({ kind: "location", locationId: "C:/Windows/System32", dryRun: true }),
+          (err) => err.status === 400,
+        );
+        assert.throws(
+          () => revealInFileManager({ kind: "location", locationId: "shared", skillName: "../etc", dryRun: true }),
+          (err) => err.status === 400,
+        );
+        assert.throws(
+          () => revealInFileManager({ kind: "arbitrary", path: "C:/Windows", dryRun: true }),
+          (err) => err.status === 400,
+        );
+
+        // 6. HTTP 层校验 X-Session-Token 与正常 JSON 返回
+        srv = await startServer({ port: 0, open: false });
+        const body = JSON.stringify({ kind: "backup-root" });
+        const res = await new Promise((resolvePromise, reject) => {
+          const req = request(
+            {
+              host: "127.0.0.1",
+              port: srv.port,
+              path: "/api/fs/reveal",
+              method: "POST",
+              headers: {
+                host: `127.0.0.1:${srv.port}`,
+                "x-session-token": srv.token,
+                "content-type": "application/json",
+                "content-length": Buffer.byteLength(body),
+              },
+            },
+            (r) => {
+              const chunks = [];
+              r.on("data", (c) => chunks.push(c));
+              r.on("end", () => resolvePromise({ status: r.statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+            },
+          );
+          req.on("error", reject);
+          req.end(body);
+        });
+        assert.equal(res.status, 200);
+        assert.equal(res.json.ok, true);
+      },
+    );
   } finally {
     if (srv) await new Promise((r) => srv.server.close(r));
     rmSync(root, { recursive: true, force: true });

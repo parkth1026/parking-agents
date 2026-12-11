@@ -1,0 +1,430 @@
+{
+  "schemaVersion": 1,
+  "suites": [
+    {
+      "id": "workflow",
+      "title": "Parking Workflow",
+      "origin": "Parking 自研",
+      "blurb": "需求访谈 → 交互原型 → 验收契约 → 实现 → QA 闭环，以及本仓技能生产与评测流水线。",
+      "skills": [
+        "aes-gate",
+        "aes-goal-contract",
+        "aes-interview",
+        "aes-issue-worker",
+        "aes-prototype",
+        "aes-qa",
+        "aes-standardize-repo",
+        "aes-worktree-board",
+        "best-practice-research",
+        "local-mr-squash",
+        "parking-skill-creator",
+        "steelman-analysis",
+        "story-workflow",
+        "workflow-interview",
+        "workflow-interview-web"
+      ]
+    },
+    {
+      "id": "ue-ci",
+      "title": "UE 与 CI 日志诊断",
+      "origin": "Parking 自研 · 联动工具集",
+      "blurb": "Unreal 编译/运行日志分析、Jenkins 构建对自动学习与 Epic 官方助手联动排查（成员间有调用依赖，建议整套安装）。",
+      "skills": [
+        "ue-error-solver",
+        "ue-log-analysis",
+        "epic-ue-assistant",
+        "jenkins-pair-analyze",
+        "jenkins-log-auto-learning",
+        "log-error-summary"
+      ]
+    },
+    {
+      "id": "mattpocock-skills",
+      "title": "Matt Pocock Skills",
+      "origin": "第三方收录 · mattpocock",
+      "upstream": "skills/third-party/mattpocock-skills",
+      "blurb": "代码评审、Bug 诊断、领域建模、需求拆票、设计追问与高质量 PR 写作工作流。",
+      "skills": [
+        "ask-matt",
+        "code-review",
+        "codebase-design",
+        "diagnosing-bugs",
+        "domain-modeling",
+        "grill-me",
+        "grill-with-docs",
+        "grilling",
+        "handoff",
+        "implement",
+        "implement-spec",
+        "improve-codebase-architecture",
+        "pr",
+        "prototype",
+        "research",
+        "retro",
+        "setup-matt-pocock-skills",
+        "tdd",
+        "teach",
+        "to-questionnaire",
+        "to-spec",
+        "to-tickets",
+        "triage",
+        "wait-what",
+        "wayfinder",
+        "wizard",
+        "writing-for-agents"
+      ]
+    },
+    {
+      "id": "pstack",
+      "title": "Pstack",
+      "origin": "第三方收录 · pstack",
+      "upstream": "skills/third-party/pstack",
+      "blurb": "工程原则卡与工作模式库：架构审视、爆炸半径评估、TDD、反思与验证技能生成。",
+      "skills": [
+        "architect",
+        "arena",
+        "automate-me",
+        "benchmark-checklist",
+        "blast-radius",
+        "bro",
+        "correct",
+        "create-formal-verification-skill",
+        "create-verification-skill",
+        "figure-it-out",
+        "how",
+        "in-your-own-words",
+        "interrogate",
+        "ketchup",
+        "ketchup-video",
+        "maintain-formal-verification-skill",
+        "maintain-verification-skill",
+        "make-bot-ui",
+        "no-comments",
+        "no-prose",
+        "poteto-help",
+        "poteto-mode",
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline",
+        "pstack-tdd",
+        "pstack-teach",
+        "pstack-unslop",
+        "recall",
+        "reflect",
+        "reframe",
+        "setup-pstack",
+        "sharpen",
+        "show-me-your-work",
+        "statechart",
+        "swarm",
+        "technical-writing",
+        "typescript-best-practices",
+        "why"
+      ]
+    },
+    {
+      "id": "ui-ux-pro-max-skill",
+      "title": "UI UX Pro Max",
+      "origin": "第三方收录 · ui-ux-pro-max",
+      "upstream": "skills/third-party/ui-ux-pro-max-skill",
+      "blurb": "多端设计系统生成、品牌规范、Banner、幻灯片与 UI 样式可访问性审查。",
+      "skills": [
+        "banner-design",
+        "brand",
+        "design",
+        "design-system",
+        "slides",
+        "ui-styling",
+        "ui-ux-pro-max"
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "id": "product",
+      "title": "产品与规划",
+      "blurb": "立项副驾、B 端逆向审查、商业调研、能力雷达与 Story 拆解",
+      "skills": [
+        "ceo-copilot",
+        "b2b-product-review",
+        "biz-research-wiki",
+        "capability-radar",
+        "lixiang-product-grill",
+        "story-principles"
+      ]
+    },
+    {
+      "id": "design",
+      "title": "前端、设计与可视化",
+      "blurb": "组件注册表、去 AI 味、架构图、网页 PPT 与思维导图",
+      "skills": [
+        "shadcn",
+        "react-doctor",
+        "modern-web-guidance",
+        "unslop",
+        "diagram-design",
+        "drawio",
+        "guizang-ppt-skill",
+        "mindmap"
+      ]
+    },
+    {
+      "id": "dev",
+      "title": "研发协作与测试",
+      "blurb": "GitHub / GitLab CLI、浏览器自动化、代码精简与工作树",
+      "skills": [
+        "playwright-cli",
+        "gh",
+        "aes-glab",
+        "simplify",
+        "clone-to-worktree",
+        "webgame-offline-mirror"
+      ]
+    },
+    {
+      "id": "ops",
+      "title": "本机与远程运维",
+      "blurb": "Codex / Dots 故障修复、RDM、UU 远程与 Windows SSH 免密",
+      "skills": [
+        "fix-codex",
+        "fix-codex-project",
+        "fix-dots",
+        "rdm-cli",
+        "windows-ssh-link"
+      ]
+    },
+    {
+      "id": "writing",
+      "title": "写作、知识与情报",
+      "blurb": "中文去 AI 腔、Karpathy 知识库、飞书纪要修正与技术周报",
+      "skills": [
+        "anti-ai-writing-kit-zh",
+        "humanizer-zh",
+        "karpathy-llm-wiki",
+        "lark-meeting-refine",
+        "ai-vip-tweet-archive",
+        "embodied-hot-daily",
+        "github-trending-weekly"
+      ]
+    },
+    {
+      "id": "ai",
+      "title": "AI 协作与生活",
+      "blurb": "多模型网页协作、角色生成、任务升维、概念测验与选购调研",
+      "skills": [
+        "use-deepseek",
+        "use-gpt-pro",
+        "huashu-nuwa",
+        "ambitious",
+        "concept-understanding-test",
+        "shopping-deep-research"
+      ]
+    }
+  ],
+  "recommended": {
+    "suiteIds": [
+      "workflow",
+      "ui-ux-pro-max-skill"
+    ],
+    "singleNames": [
+      "ceo-copilot",
+      "shadcn",
+      "playwright-cli",
+      "gh",
+      "simplify",
+      "anti-ai-writing-kit-zh",
+      "lark-meeting-refine"
+    ]
+  },
+  "overrides": {
+    "aes-glab": {
+      "summary": "自建 GitLab 命令行全流程：安装、认证、Issue 与 MR 操作",
+      "icon": "gitlab"
+    },
+    "aes-issue-worker": {
+      "summary": "单会话闭环执行 Issue 工单：实现、验证与收口"
+    },
+    "aes-qa": {
+      "summary": "AES 闭环独立验证角色，逐轮实测并出具绑定提交的验收报告"
+    },
+    "ai-vip-tweet-archive": {
+      "summary": "定期归档 9 位硅谷 AI 领袖动态并整理中文要点",
+      "icon": "newspaper"
+    },
+    "ambitious": {
+      "summary": "按高度、深度、广度三种野心重写普通任务，产出更高水准方案",
+      "icon": "sparkles"
+    },
+    "anti-ai-writing-kit-zh": {
+      "icon": "pen-tool"
+    },
+    "b2b-product-review": {
+      "icon": "shield-alert"
+    },
+    "biz-research-wiki": {
+      "summary": "围绕行业、场景或公司做商业调研，输出可追溯报告",
+      "icon": "search"
+    },
+    "capability-radar": {
+      "icon": "radar"
+    },
+    "ceo-copilot": {
+      "icon": "compass"
+    },
+    "clone-to-worktree": {
+      "summary": "按规范把仓库或分支克隆/切分到独立工作树执行任务",
+      "icon": "git-branch"
+    },
+    "concept-understanding-test": {
+      "summary": "通过提问与反例检验对核心技术或业务概念的真实理解",
+      "icon": "graduation-cap"
+    },
+    "diagram-design": {
+      "summary": "绘制品牌级架构图、演进对比图与系统拓扑",
+      "icon": "network"
+    },
+    "drawio": {
+      "summary": "用 Draw.io 生成并编辑流程图、架构图与系统示意图",
+      "icon": "drawio"
+    },
+    "embodied-hot-daily": {
+      "icon": "newspaper"
+    },
+    "epic-ue-assistant": {
+      "summary": "查询 Epic 官方 UE AI 助手，获取引擎编译与链接排查依据",
+      "icon": "epic-ue"
+    },
+    "fix-codex": {
+      "summary": "诊断并安全修复 Codex 桌面端启动与环境配置故障",
+      "icon": "wrench"
+    },
+    "fix-codex-project": {
+      "summary": "恢复 Codex / ChatGPT 桌面端切号后消失的本地项目与会话归属",
+      "icon": "wrench"
+    },
+    "fix-dots": {
+      "summary": "诊断 Windows 本机 Dots 连接离线或复发故障并引导修复",
+      "icon": "activity"
+    },
+    "gh": {
+      "summary": "GitHub CLI（gh）常用命令与 PR / Issue 协作模式",
+      "icon": "github"
+    },
+    "github-trending-weekly": {
+      "icon": "trending-up"
+    },
+    "guizang-ppt-skill": {
+      "summary": "生成横向翻页单文件网页 PPT，支持演讲者视图与备注",
+      "icon": "presentation"
+    },
+    "huashu-nuwa": {
+      "summary": "深度调研人物或主题，提炼思维框架并生成可运行角色技能",
+      "icon": "user-sparkles"
+    },
+    "humanizer-zh": {
+      "summary": "去除中文文章中的空话、重复与 AI 模板腔，保留原意与语感",
+      "icon": "pen-tool"
+    },
+    "jenkins-log-auto-learning": {
+      "summary": "批量扫描 Jenkins 失败→成功构建对，自动沉淀错误修复模式",
+      "icon": "jenkins-learn"
+    },
+    "jenkins-pair-analyze": {
+      "summary": "分析单个 Jenkins 失败→成功构建对，提取根因并关联修复提交",
+      "icon": "jenkins-pair"
+    },
+    "karpathy-llm-wiki": {
+      "icon": "book-open"
+    },
+    "lark-meeting-refine": {
+      "summary": "对照逐字稿与原音核对并修正飞书会议智能纪要",
+      "icon": "lark"
+    },
+    "lixiang-product-grill": {
+      "icon": "flame"
+    },
+    "log-error-summary": {
+      "summary": "统计构建与服务日志错误分布，输出同型归并频次表",
+      "icon": "file-warning"
+    },
+    "mindmap": {
+      "icon": "git-fork"
+    },
+    "modern-web-guidance": {
+      "summary": "检索现代 Web 前端架构、性能与工程最佳实践",
+      "icon": "globe"
+    },
+    "playwright-cli": {
+      "summary": "命令行驱动浏览器交互、页面验证、截图与端到端测试",
+      "icon": "playwright"
+    },
+    "rdm-cli": {
+      "icon": "monitor"
+    },
+    "react-doctor": {
+      "summary": "提交代码前全面检查 React 组件质量、性能与常见反模式",
+      "icon": "react"
+    },
+    "shopping-deep-research": {
+      "summary": "按预算与渠道做实物商品深度选购调研与候选取舍",
+      "icon": "shopping-bag"
+    },
+    "simplify": {
+      "summary": "审视变更代码的复用性、清晰度与工程效率，清理冗余实现",
+      "icon": "scissors"
+    },
+    "story-principles": {
+      "summary": "按层层递进与结果导向拆解研发 User Story 的四行制原则",
+      "icon": "layers"
+    },
+    "ue-error-solver": {
+      "summary": "结合 Jenkins 日志、知识库与 Epic 助手多源诊断修复 UE 构建错误",
+      "icon": "ue-solver"
+    },
+    "ue-log-analysis": {
+      "summary": "分析 UE 运行时日志的判活、时间空窗卡点与错误频次聚类",
+      "icon": "ue-log"
+    },
+    "unslop": {
+      "summary": "消除 AI 模板味，把草稿界面打磨成克制专业的产品设计",
+      "icon": "sparkles"
+    },
+    "use-deepseek": {
+      "summary": "通过已登录网页与 DeepSeek 进行多轮深度协作讨论",
+      "icon": "deepseek"
+    },
+    "use-gpt-pro": {
+      "summary": "通过已登录网页与 ChatGPT Pro 进行多轮深度协作讨论",
+      "icon": "openai"
+    },
+    "webgame-offline-mirror": {
+      "summary": "将线上网页游戏完整抢救镜像为本地断网可运行副本",
+      "icon": "gamepad"
+    },
+    "windows-ssh-link": {
+      "summary": "配置与排查局域网 Windows 到 Windows 免密 OpenSSH 直连",
+      "icon": "terminal"
+    }
+  }
+}

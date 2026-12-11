@@ -1,98 +1,478 @@
-import type { AgentInfo, RepoSkill, SkillEntry, SkillLocation, Snapshot } from "./types";
+import type {
+  AgentInfo,
+  CatalogData,
+  CatalogSuite,
+  IssueFixKind,
+  RepoSkill,
+  SkillEntry,
+  SkillLocation,
+  Snapshot,
+} from "./types";
 
-export type CellStatus = "none" | "repo" | "foreign" | "duplicate" | "broken";
-
-export interface CellHit {
-  location: SkillLocation;
-  entry: SkillEntry;
+export interface LocationReaderInfo {
+  agentId: string;
+  agentName: string;
+  conditional: string | null;
+  shadowsShared: boolean;
 }
 
-export interface Cell {
-  status: CellStatus;
-  hits: CellHit[];
+export interface DerivedTarget {
+  key: string;
+  locationIds: string[];
+  primaryLocationId: string;
+  path: string;
+  display: string;
+  viaEnv: string | null;
+  shared: boolean;
+  demandedBy: string[];
+  readers: LocationReaderInfo[];
 }
 
-export interface Row {
+export interface DirectoryIssue {
+  id: string;
+  kind: IssueFixKind;
+  kindLabel: "坏链接" | "重复加载" | "同名冲突";
+  tone: "warn" | "info" | "bad";
+  skillName: string;
+  locationId: string;
+  locationDisplay: string;
+  locationKey: string;
+  fixLabel: string;
+  detail: string;
+}
+
+export interface PerTargetSkillState {
+  key: string;
+  locationId: string;
+  display: string;
+  st: "ok" | "broken" | null;
+  conflict: boolean;
+  foreignEntry: SkillEntry | null;
+}
+
+export interface SkillComputedStatus {
   name: string;
-  repoSkill: RepoSkill | null;
-  description: string | null;
-  /** repo = 本仓技能；foreign = 只在目标目录里出现的外来条目 */
-  origin: "repo" | "foreign";
-  hasProblem: boolean;
-  cells: Record<string, Cell>;
+  per: PerTargetSkillState[];
+  ok: number;
+  total: number;
+  state: "installed" | "partial" | "none";
+  broken: boolean;
+  conflict: boolean;
+  dup: boolean;
+  issue: boolean;
+  orphan: boolean;
+  elsewhere: { key: string; locationId: string; display: string }[];
+  extraForeign: { key: string; locationId: string; display: string; dupOfShared: boolean }[];
+  repoReaders: string[];
+  foreignReaders: string[];
+  issues: DirectoryIssue[];
 }
 
-const HEALTHY = new Set(["repo-link", "foreign-link", "skill-dir"]);
+export interface OtherSourceItem {
+  key: string;
+  name: string;
+  locationId: string;
+  locationDisplay: string;
+  isOrphanRepoLink: boolean;
+  isConflict: boolean;
+  isDup: boolean;
+  kindLabel: string;
+}
 
-export const isHealthy = (entry: SkillEntry) => HEALTHY.has(entry.kind);
+export interface WorkspaceModel {
+  targets: DerivedTarget[];
+  uniqueLocations: SkillLocation[];
+  locById: Map<string, SkillLocation>;
+  agentById: Map<string, AgentInfo>;
+  skillByName: Map<string, RepoSkill>;
+  readersByKey: Map<string, LocationReaderInfo[]>;
+  unconditionalReaderIdsByKey: Map<string, string[]>;
+  isFreshInstall: boolean;
+  issues: DirectoryIssue[];
+  statusByName: Record<string, SkillComputedStatus>;
+  otherSources: OtherSourceItem[];
+}
 
-/** 一个 Agent 能看到某个名字的哪些条目（按它的技能目录逐个查）。 */
-export function cellFor(agent: AgentInfo, name: string, byLocation: Map<string, SkillLocation>): Cell {
-  const hits: CellHit[] = [];
-  for (const id of agent.skillLocations) {
-    const location = byLocation.get(id);
-    const entry = location?.entries.find((e) => e.name === name);
-    if (location && entry) hits.push({ location, entry });
+export type BadgeTone = "ok" | "warn" | "rec" | "info" | "bad" | "muted" | "dashed";
+
+export function getSkillIssueTag(
+  status: SkillComputedStatus | undefined,
+  compact = false,
+): [string, BadgeTone] | null {
+  if (!status) return null;
+  if (status.broken) return ["坏链接", "warn"];
+  if (status.conflict) return [compact ? "冲突" : "同名冲突", "bad"];
+  if (status.dup) return [compact ? "重复" : "重复加载", "info"];
+  return null;
+}
+
+export function formatAgentNames(agentIds: string[], agentById: Map<string, AgentInfo>): string {
+  return agentIds.map((id) => agentById.get(id)?.name ?? id).join("、");
+}
+
+export function isFormalSkill(skill: RepoSkill | undefined): boolean {
+  return Boolean(skill && skill.category !== "deprecated" && skill.category !== "in-progress");
+}
+
+export function isSkillInstallable(status: SkillComputedStatus | undefined): boolean {
+  return status?.state !== "installed";
+}
+
+export function isSkillRemovable(status: SkillComputedStatus | undefined): boolean {
+  return Boolean(status && (status.state !== "none" || status.elsewhere.length > 0));
+}
+
+export function toggleAgentId(prev: string[], id: string): string[] {
+  return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+}
+
+export function formatAgentWriteDest(agent: AgentInfo, locById: Map<string, SkillLocation>): string {
+  const writeLoc = locById.get(agent.writeMode === "shared" ? "shared" : agent.ownLocationId);
+  return agent.writeMode === "shared"
+    ? `${writeLoc?.display ?? "~/.agents/skills"}（共享）`
+    : (writeLoc?.display ?? agent.ownLocationId);
+}
+
+export function resolveSkillScope(catalog: CatalogData, skill: RepoSkill): string {
+  if (skill.suiteId) {
+    const suite = catalog.suites.find((s) => s.id === skill.suiteId);
+    if (suite) return suite.title;
   }
-  const healthy = hits.filter((h) => isHealthy(h.entry));
-  let status: CellStatus = "none";
-  if (healthy.length > 1) status = "duplicate";
-  else if (healthy.length === 1) status = healthy[0]!.entry.kind === "repo-link" ? "repo" : "foreign";
-  else if (hits.length > 0) status = "broken";
-  return { status, hits };
+  if (skill.bizCategoryId) {
+    const cat = catalog.categories.find((c) => c.id === skill.bizCategoryId);
+    if (cat) return cat.title;
+  }
+  return skill.category === "in-progress" ? "开发中" : "已废弃";
 }
 
-export function buildRows(snapshot: Snapshot, agents: AgentInfo[]): Row[] {
-  const byLocation = new Map(snapshot.locations.map((l) => [l.id, l]));
-  const relevant = new Set(agents.flatMap((a) => a.skillLocations));
-  const repoByName = new Map(snapshot.repo.skills.map((s) => [s.name, s]));
-  const names = new Set(snapshot.repo.skills.map((s) => s.name));
-  const foreignDescription = new Map<string, string | null>();
-  for (const location of snapshot.locations) {
-    if (!relevant.has(location.id)) continue;
-    for (const entry of location.entries) {
-      names.add(entry.name);
-      if (entry.description && !foreignDescription.has(entry.name)) foreignDescription.set(entry.name, entry.description);
+export function summarizeSuiteStatus(
+  suite: CatalogSuite,
+  statusByName: Record<string, SkillComputedStatus>,
+) {
+  const total = suite.skills.length;
+  let installedCount = 0;
+  let partialCount = 0;
+  let issueCount = 0;
+  const uninstalled: string[] = [];
+  const removable: string[] = [];
+
+  for (const name of suite.skills) {
+    const st = statusByName[name];
+    if (st?.state === "installed") installedCount += 1;
+    else {
+      uninstalled.push(name);
+      if (st?.state === "partial") partialCount += 1;
+    }
+    if (st?.issue) issueCount += 1;
+    if (isSkillRemovable(st)) removable.push(name);
+  }
+
+  return {
+    total,
+    installedCount,
+    partialCount,
+    issueCount,
+    uninstalled,
+    removable,
+    pct: total > 0 ? Math.round((installedCount / total) * 100) : 0,
+  };
+}
+
+export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: string[]): WorkspaceModel {
+  const agentById = new Map(snapshot.agents.map((a) => [a.id, a]));
+  const skillByName = new Map(snapshot.repo.skills.map((s) => [s.name, s]));
+  const locById = new Map<string, SkillLocation>();
+  for (const loc of snapshot.locations) {
+    locById.set(loc.id, loc);
+    for (const alias of loc.aliases ?? []) locById.set(alias, loc);
+  }
+
+  const uniqueLocByKey = new Map<string, SkillLocation>();
+  for (const loc of snapshot.locations) {
+    if (!uniqueLocByKey.has(loc.normalizedKey)) {
+      uniqueLocByKey.set(loc.normalizedKey, loc);
     }
   }
-  return [...names]
-    .sort((a, b) => a.localeCompare(b))
-    .map((name) => {
-      const repoSkill = repoByName.get(name) ?? null;
-      const cells = Object.fromEntries(agents.map((a) => [a.id, cellFor(a, name, byLocation)]));
-      const hasProblem = Object.values(cells).some((c) => c.status === "broken" || c.status === "duplicate");
+  const uniqueLocations = [...uniqueLocByKey.values()];
+
+  const readersByKey = new Map<string, LocationReaderInfo[]>();
+  const seenReaderByKey = new Map<string, Set<string>>();
+  for (const agent of snapshot.agents) {
+    for (const r of agent.reads) {
+      const rLoc = locById.get(r.locationId);
+      if (!rLoc) continue;
+      const normKey = rLoc.normalizedKey;
+      let seen = seenReaderByKey.get(normKey);
+      if (!seen) {
+        seen = new Set();
+        seenReaderByKey.set(normKey, seen);
+      }
+      const dedupKey = `${agent.id}:${r.conditional ?? ""}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const list = readersByKey.get(normKey) ?? [];
+      list.push({
+        agentId: agent.id,
+        agentName: agent.name,
+        conditional: r.conditional,
+        shadowsShared: r.shadowsShared,
+      });
+      readersByKey.set(normKey, list);
+    }
+  }
+
+  const unconditionalReaderIdsByKey = new Map<string, string[]>();
+  for (const [key, list] of readersByKey) {
+    unconditionalReaderIdsByKey.set(
+      key,
+      list.filter((r) => !r.conditional).map((r) => r.agentId),
+    );
+  }
+
+  const entryMapByKey = new Map<string, Map<string, SkillEntry>>();
+  for (const loc of uniqueLocations) {
+    entryMapByKey.set(loc.normalizedKey, new Map(loc.entries.map((e) => [e.name, e])));
+  }
+
+  const targetByKey = new Map<string, DerivedTarget>();
+  for (const agentId of selectedAgentIds) {
+    const agent = agentById.get(agentId);
+    if (!agent) continue;
+    const locId = agent.writeMode === "shared" ? "shared" : agent.ownLocationId;
+    const loc = locById.get(locId);
+    if (!loc) continue;
+    let entry = targetByKey.get(loc.normalizedKey);
+    if (!entry) {
+      entry = {
+        key: loc.normalizedKey,
+        locationIds: [loc.id],
+        primaryLocationId: loc.id,
+        path: loc.path,
+        display: loc.display,
+        viaEnv: loc.viaEnv,
+        shared: loc.shared,
+        demandedBy: [],
+        readers: readersByKey.get(loc.normalizedKey) ?? [],
+      };
+      targetByKey.set(loc.normalizedKey, entry);
+    } else {
+      if (!entry.locationIds.includes(loc.id)) entry.locationIds.push(loc.id);
+      if (loc.shared) entry.shared = true;
+      if (!entry.viaEnv && loc.viaEnv) entry.viaEnv = loc.viaEnv;
+    }
+    if (!entry.demandedBy.includes(agent.id)) entry.demandedBy.push(agent.id);
+  }
+  const targets = [...targetByKey.values()];
+  const targetKeySet = new Set(targets.map((t) => t.key));
+
+  const isFreshInstall = !uniqueLocations.some((loc) =>
+    loc.entries.some((e) => e.status === "repo-link"),
+  );
+
+  const sharedLoc = locById.get("shared");
+  const sharedValidNames = new Set(
+    (sharedLoc?.entries ?? [])
+      .filter((e) => e.status === "repo-link" || e.status === "foreign-dir" || e.status === "foreign-link")
+      .map((e) => e.name),
+  );
+  const sharedWriterPrivateKeys = new Map<string, string[]>();
+  for (const agent of snapshot.agents) {
+    if (agent.writeMode !== "shared") continue;
+    const ownLoc = locById.get(agent.ownLocationId);
+    if (!ownLoc || (sharedLoc && ownLoc.normalizedKey === sharedLoc.normalizedKey)) continue;
+    const list = sharedWriterPrivateKeys.get(ownLoc.normalizedKey) ?? [];
+    list.push(agent.name);
+    sharedWriterPrivateKeys.set(ownLoc.normalizedKey, list);
+  }
+
+  const issues: DirectoryIssue[] = [];
+  const issuesBySkill = new Map<string, DirectoryIssue[]>();
+  const otherSources: OtherSourceItem[] = [];
+
+  const pushIssue = (issue: DirectoryIssue) => {
+    issues.push(issue);
+    const list = issuesBySkill.get(issue.skillName) ?? [];
+    list.push(issue);
+    issuesBySkill.set(issue.skillName, list);
+  };
+
+  for (const loc of uniqueLocations) {
+    const privHostNames = sharedWriterPrivateKeys.get(loc.normalizedKey);
+    for (const entry of loc.entries) {
+      const inRepo = skillByName.has(entry.name);
+      const isValidSkill =
+        entry.status === "repo-link" || entry.status === "foreign-dir" || entry.status === "foreign-link";
+
+      if (entry.status === "broken-link") {
+        pushIssue({
+          id: `broken:${loc.id}:${entry.name}`,
+          kind: "broken-link",
+          kindLabel: "坏链接",
+          tone: "warn",
+          skillName: entry.name,
+          locationId: loc.id,
+          locationDisplay: loc.display,
+          locationKey: loc.normalizedKey,
+          fixLabel: inRepo ? "重新链接" : "清理坏链接",
+          detail: inRepo
+            ? entry.expectedName
+              ? `当前链接指向本仓另一技能 ${entry.expectedName}，可自动重新指向同名技能。`
+              : "指向的旧路径已不存在或缺少 SKILL.md，本仓仍有同名技能，可自动重新指向当前仓库。"
+            : entry.isRepoTarget
+              ? "指向本仓已移除的旧技能目录，建议清理失效链接。"
+              : "指向的外部路径已不存在或缺少 SKILL.md，建议清理失效链接。",
+        });
+        if (!inRepo && entry.isRepoTarget) {
+          otherSources.push({
+            key: `orphan:${loc.id}:${entry.name}`,
+            name: entry.name,
+            locationId: loc.id,
+            locationDisplay: loc.display,
+            isOrphanRepoLink: true,
+            isConflict: false,
+            isDup: false,
+            kindLabel: "指向本仓的历史失效链接（仓库已删除）",
+          });
+        }
+        continue;
+      }
+
+      const isDupOfShared = Boolean(privHostNames && isValidSkill && sharedValidNames.has(entry.name));
+      if (isDupOfShared) {
+        pushIssue({
+          id: `dup:${loc.id}:${entry.name}`,
+          kind: "duplicate-remove",
+          kindLabel: "重复加载",
+          tone: "info",
+          skillName: entry.name,
+          locationId: loc.id,
+          locationDisplay: loc.display,
+          locationKey: loc.normalizedKey,
+          fixLabel: entry.status === "repo-link" ? "移除私有重复链接" : "备份后移除私有副本",
+          detail: `${privHostNames!.join("、")} 同时读取私有目录与共享目录，会重复加载两份同名技能。`,
+        });
+      }
+
+      const isForeign = entry.status === "foreign-dir" || entry.status === "foreign-link";
+      if (isForeign && inRepo && !isDupOfShared) {
+        pushIssue({
+          id: `conflict:${loc.id}:${entry.name}`,
+          kind: "conflict-takeover",
+          kindLabel: "同名冲突",
+          tone: "bad",
+          skillName: entry.name,
+          locationId: loc.id,
+          locationDisplay: loc.display,
+          locationKey: loc.normalizedKey,
+          fixLabel: "备份后由本仓接管",
+          detail: `${entry.status === "foreign-dir" ? "外来手工目录" : "外来外部链接"}，本仓安装在此位置自动跳过不覆盖。`,
+        });
+      }
+
+      if (isForeign) {
+        otherSources.push({
+          key: `foreign:${loc.id}:${entry.name}`,
+          name: entry.name,
+          locationId: loc.id,
+          locationDisplay: loc.display,
+          isOrphanRepoLink: false,
+          isConflict: inRepo,
+          isDup: isDupOfShared,
+          kindLabel: entry.status === "foreign-dir" ? "外来真实目录" : "外来外部链接",
+        });
+      }
+    }
+  }
+
+  const allNames = new Set<string>([
+    ...snapshot.repo.skills.map((s) => s.name),
+    ...issues.map((i) => i.skillName),
+  ]);
+  const statusByName: Record<string, SkillComputedStatus> = {};
+
+  for (const name of allNames) {
+    const per: PerTargetSkillState[] = targets.map((t) => {
+      const entry = entryMapByKey.get(t.key)?.get(name) ?? null;
+      const st = entry?.status === "repo-link" ? "ok" : entry?.status === "broken-link" ? "broken" : null;
+      const conflict = entry?.status === "foreign-dir" || entry?.status === "foreign-link";
       return {
-        name,
-        repoSkill,
-        description: repoSkill?.description ?? foreignDescription.get(name) ?? null,
-        origin: repoSkill ? "repo" : "foreign",
-        hasProblem,
-        cells,
-      } satisfies Row;
+        key: t.key,
+        locationId: t.primaryLocationId,
+        display: t.display,
+        st,
+        conflict,
+        foreignEntry: conflict ? entry : null,
+      };
     });
-}
 
-/** 某个技能目录被哪些 Agent 读取——移除共享目录里的条目前要告诉用户影响面。 */
-export function readersOf(locationId: string, agents: AgentInfo[]): AgentInfo[] {
-  return agents.filter((a) => a.skillLocations.includes(locationId));
-}
+    const ok = per.filter((p) => p.st === "ok").length;
+    const total = targets.length;
+    const state: SkillComputedStatus["state"] =
+      total > 0 && ok === total ? "installed" : ok > 0 ? "partial" : "none";
 
-export function inSet(skill: RepoSkill, excludes: string[]): boolean {
-  return !skill.category || !excludes.includes(skill.category);
-}
+    const skillIssues = issuesBySkill.get(name) ?? [];
+    const broken = skillIssues.some((i) => i.kind === "broken-link");
+    const conflict = skillIssues.some((i) => i.kind === "conflict-takeover");
+    const dup = skillIssues.some((i) => i.kind === "duplicate-remove");
 
-export const KIND_LABEL: Record<SkillEntry["kind"], string> = {
-  "repo-link": "本仓链接",
-  "foreign-link": "外部链接",
-  "dead-link": "坏链接（目标不存在）",
-  "bad-link": "无效链接（不指向技能目录）",
-  "skill-dir": "真实目录",
-  "no-skill-dir": "目录缺 SKILL.md",
-  "loose-file": "散落文件",
-};
+    const elsewhere: SkillComputedStatus["elsewhere"] = [];
+    const extraForeign: SkillComputedStatus["extraForeign"] = [];
+    const repoReaderIds = new Set<string>();
+    const foreignReaderIds = new Set<string>();
 
-export function formatBytes(n: number | null): string {
-  if (n === null) return "—";
-  if (n < 1024) return `${n} B`;
-  return `${(n / 1024).toFixed(1)} KB`;
+    for (const loc of uniqueLocations) {
+      const entry = entryMapByKey.get(loc.normalizedKey)?.get(name);
+      if (!entry) continue;
+      const unconditionalReaders = unconditionalReaderIdsByKey.get(loc.normalizedKey) ?? [];
+
+      if (entry.status === "repo-link") {
+        for (const id of unconditionalReaders) repoReaderIds.add(id);
+        if (!targetKeySet.has(loc.normalizedKey)) {
+          elsewhere.push({ key: loc.normalizedKey, locationId: loc.id, display: loc.display });
+        }
+      } else if (entry.status === "foreign-dir" || entry.status === "foreign-link") {
+        for (const id of unconditionalReaders) foreignReaderIds.add(id);
+        if (!targetKeySet.has(loc.normalizedKey)) {
+          extraForeign.push({
+            key: loc.normalizedKey,
+            locationId: loc.id,
+            display: loc.display,
+            dupOfShared: Boolean(sharedWriterPrivateKeys.has(loc.normalizedKey) && sharedValidNames.has(name)),
+          });
+        }
+      }
+    }
+
+    statusByName[name] = {
+      name,
+      per,
+      ok,
+      total,
+      state,
+      broken,
+      conflict,
+      dup,
+      issue: broken || conflict || dup,
+      orphan: !skillByName.has(name),
+      elsewhere,
+      extraForeign,
+      repoReaders: [...repoReaderIds],
+      foreignReaders: [...foreignReaderIds],
+      issues: skillIssues,
+    };
+  }
+
+  return {
+    targets,
+    uniqueLocations,
+    locById,
+    agentById,
+    skillByName,
+    readersByKey,
+    unconditionalReaderIdsByKey,
+    isFreshInstall,
+    issues,
+    statusByName,
+    otherSources,
+  };
 }

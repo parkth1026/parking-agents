@@ -1,47 +1,73 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { BotIcon, FileTextIcon, MoonIcon, PackageIcon, RefreshCwIcon, SunIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangleIcon,
+  BookOpenIcon,
+  FileTextIcon,
+  HistoryIcon,
+  LayersIcon,
+  MoreHorizontalIcon,
+  RefreshCwIcon,
+  TerminalIcon,
+  WrenchIcon,
+} from "lucide-react";
 import { api } from "./api";
-import type { Snapshot } from "./types";
-import { FeedbackProvider } from "./components/feedback";
-import { SkillsView } from "./views/SkillsView";
-import { PromptsView } from "./views/PromptsView";
-import { AgentsView } from "./views/AgentsView";
+import { AgentTargetPicker, CliPreviewDialog, PlanSheet, SkillDetailSheet } from "./components/Overlays";
+import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Button } from "./components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./components/ui/menu";
 import { Spinner } from "./components/ui/spinner";
 import { cn } from "./lib/utils";
+import { computeWorkspaceModel, type DirectoryIssue } from "./model";
+import type { PlanRequestState, PlanVerb, Snapshot } from "./types";
+import { HistoryView } from "./views/HistoryView";
+import { LocalStatusView } from "./views/LocalStatusView";
+import { PromptsView } from "./views/PromptsView";
+import { SkillsCatalogView, SuiteDetailView } from "./views/SkillsCatalogView";
 
-type Tab = "skills" | "prompts" | "agents";
+type PageId = "skills" | "status" | "prompts" | "history";
 
-const TABS: { id: Tab; label: string; icon: typeof PackageIcon }[] = [
-  { id: "skills", label: "技能", icon: PackageIcon },
-  { id: "prompts", label: "System Prompt", icon: FileTextIcon },
-  { id: "agents", label: "Agent 与目录", icon: BotIcon },
+const NAV_ITEMS: { id: PageId; label: string; icon: typeof BookOpenIcon }[] = [
+  { id: "skills", label: "技能仓库", icon: BookOpenIcon },
+  { id: "status", label: "本机状态", icon: WrenchIcon },
+  { id: "prompts", label: "Global Instructions", icon: FileTextIcon },
+  { id: "history", label: "历史", icon: HistoryIcon },
 ];
 
-function initialTab(): Tab {
-  const hash = location.hash.replace("#", "");
-  return TABS.some((t) => t.id === hash) ? (hash as Tab) : "skills";
-}
-
 export function App() {
-  return (
-    <FeedbackProvider>
-      <Shell />
-    </FeedbackProvider>
-  );
-}
-
-function Shell() {
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [page, setPage] = useState<PageId>("skills");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
+
+  const [activeSuite, setActiveSuite] = useState<{ id: string; query: string } | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedSkills, setSelectedSkills] = useState<Set<string>>(() => new Set());
+  const [planReq, setPlanReq] = useState<PlanRequestState | null>(null);
+  const [planEpoch, setPlanEpoch] = useState(0);
+  const [detailSkill, setDetailSkill] = useState<string | null>(null);
+  const [cliOpen, setCliOpen] = useState(false);
+
+  const agentsInitRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      setSnapshot(await api.state());
+      const snap = await api.state();
+      setSnapshot(snap);
+      if (!agentsInitRef.current) {
+        agentsInitRef.current = true;
+        setSelectedAgents(snap.defaultAgents);
+      }
       setError(null);
     } catch (err) {
       setError((err as Error).message);
@@ -54,76 +80,270 @@ function Shell() {
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    history.replaceState(null, "", `#${tab}`);
-  }, [tab]);
+  const model = useMemo(
+    () => (snapshot ? computeWorkspaceModel(snapshot, selectedAgents) : null),
+    [snapshot, selectedAgents],
+  );
+
+  const openPlan = useCallback((verb: PlanVerb, names: string[], label?: string, set?: string) => {
+    if (verb !== "sync-set" && names.length === 0) return;
+    setPlanEpoch((n) => n + 1);
+    setPlanReq({ verb, names, label, set });
+  }, []);
+
+  const handleFixIssue = useCallback(
+    async (issue: DirectoryIssue) => {
+      await api.fixIssue({
+        kind: issue.kind,
+        locationId: issue.locationId,
+        skillName: issue.skillName,
+      });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const overlayOpen = Boolean(planReq || detailSkill || cliOpen);
+  const hasSelection = selectedSkills.size > 0;
+  const keyStateRef = useRef({ overlayOpen, page, activeSuite, hasSelection, batchMode });
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-  }, [dark]);
+    keyStateRef.current = { overlayOpen, page, activeSuite, hasSelection, batchMode };
+  }, [overlayOpen, page, activeSuite, hasSelection, batchMode]);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const cur = keyStateRef.current;
+      if (cur.overlayOpen) return;
+      const tag = document.activeElement?.tagName ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
 
-  const detectedCount = useMemo(() => snapshot?.agents.filter((a) => a.detected).length ?? 0, [snapshot]);
+      if (e.key === "/" && cur.page === "skills" && !cur.activeSuite) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === "Escape") {
+        if (cur.hasSelection || cur.batchMode) {
+          setSelectedSkills(new Set());
+          setBatchMode(false);
+        } else if (cur.activeSuite) {
+          setActiveSuite(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const currentSuite = useMemo(
+    () =>
+      activeSuite && snapshot
+        ? (snapshot.catalog.suites.find((s) => s.id === activeSuite.id) ?? null)
+        : null,
+    [activeSuite, snapshot],
+  );
+
+  const issueCount = model?.issues.length ?? 0;
 
   return (
-    <div className="flex h-full flex-col bg-background text-foreground">
-      <header className="flex items-center gap-4 border-b bg-card px-5 py-3">
-        <div className="min-w-0">
-          <h1 className="font-semibold text-base">技能管理器</h1>
-          <p className="truncate text-muted-foreground text-xs" title={snapshot?.repo.root}>
-            {snapshot
-              ? `本仓 ${snapshot.repo.skills.length} 个技能 · 检测到 ${detectedCount}/${snapshot.agents.length} 个 Agent · ${snapshot.repo.root}`
-              : "正在读取本机状态…"}
-          </p>
-        </div>
-        <nav className="ml-4 flex gap-1 rounded-lg bg-muted p-1" aria-label="页签">
-          {TABS.map(({ id, label, icon: Icon }) => (
+    <div className="shell">
+      <header className="topbar">
+        <button
+          type="button"
+          className="flex items-center gap-2 font-semibold text-[#1a1918] shrink-0"
+          onClick={() => {
+            setPage("skills");
+            setActiveSuite(null);
+          }}
+        >
+          <span className="mark">P</span>
+          <span>Parking Skills</span>
+        </button>
+
+        <nav className="flex gap-1 ml-2 sm:ml-5 flex-wrap" aria-label="主导航">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
-              aria-current={tab === id ? "page" : undefined}
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors",
-                tab === id ? "bg-card font-medium shadow-xs" : "text-muted-foreground hover:text-foreground",
-              )}
+              aria-current={page === id ? "page" : undefined}
+              className={cn("navbtn", page === id && "navbtn-active")}
+              onClick={() => {
+                setPage(id);
+                if (id === "skills") setActiveSuite(null);
+              }}
             >
-              <Icon className="size-4" />
+              <Icon className="size-3.5" />
               {label}
+              {id === "status" && issueCount > 0 && <span className="navbadge">{issueCount}</span>}
             </button>
           ))}
         </nav>
+
         <div className="ml-auto flex items-center gap-2">
-          {snapshot ? (
-            <span className="text-muted-foreground text-xs">
-              扫描于 {new Date(snapshot.scannedAt).toLocaleTimeString()}
-            </span>
-          ) : null}
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
-            {loading ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
-            刷新
-          </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="切换明暗" onClick={() => setDark((d) => !d)}>
-            {dark ? <SunIcon /> : <MoonIcon />}
-          </Button>
+          {snapshot && model && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 rounded-lg border-[#e2dfd7] bg-white hover:bg-[#efede7] text-[#1a1918] font-mono text-xs px-2.5"
+                onClick={() => setCliOpen(true)}
+              >
+                CLI
+              </Button>
+
+              <AgentTargetPicker
+                snapshot={snapshot}
+                model={model}
+                selectedAgents={selectedAgents}
+                setSelectedAgents={setSelectedAgents}
+              />
+
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={<Button variant="ghost" size="icon-sm" aria-label="更多" />}
+                >
+                  <MoreHorizontalIcon className="size-4" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-60">
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>高级维护</DropdownMenuLabel>
+                    <DropdownMenuItem
+                      onClick={() => openPlan("sync-set", [], "按套档整档同步", "default")}
+                    >
+                      <LayersIcon className="size-3.5" />
+                      按套档整档同步…
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setCliOpen(true)}>
+                      <TerminalIcon className="size-3.5" />
+                      查看命令行安装器 (CLI)
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onClick={() => void refresh()}>
+                      <RefreshCwIcon className="size-3.5" />
+                      重新扫描本机磁盘
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
         </div>
       </header>
-      <main className="min-h-0 flex-1 overflow-auto p-5">
-        {error ? (
-          <div className="rounded-lg border border-destructive/40 bg-destructive/8 p-4 text-sm">
-            读取失败：{error}
-          </div>
-        ) : !snapshot ? (
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Spinner className="size-4" /> 正在扫描各 Agent 的技能目录与指令文件…
-          </div>
-        ) : tab === "skills" ? (
-          <SkillsView snapshot={snapshot} refresh={refresh} />
-        ) : tab === "prompts" ? (
-          <PromptsView snapshot={snapshot} refresh={refresh} />
-        ) : (
-          <AgentsView snapshot={snapshot} refresh={refresh} />
-        )}
-      </main>
+
+      {error && (
+        <div className="max-w-[1160px] mx-auto px-6 pt-4">
+          <Alert variant="error">
+            <AlertTriangleIcon className="size-4" />
+            <AlertTitle>无法读取本地服务状态</AlertTitle>
+            <AlertDescription className="flex items-center justify-between gap-2">
+              <span>{error}</span>
+              <Button size="xs" variant="outline" onClick={() => void refresh()}>
+                重试
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
+
+      {!snapshot || !model ? (
+        <div className="canvas flex items-center justify-center py-24 text-sm text-muted-foreground gap-2">
+          <Spinner className="size-4" />
+          {loading ? "正在扫描本机技能目录与 Agent 状态…" : "等待连接本地服务…"}
+        </div>
+      ) : (
+        <>
+          {page === "skills" &&
+            (currentSuite && activeSuite ? (
+              <SuiteDetailView
+                suite={currentSuite}
+                isRecSuite={snapshot.catalog.recommended.suiteIds.includes(currentSuite.id)}
+                initialQuery={activeSuite.query}
+                snapshot={snapshot}
+                model={model}
+                batchMode={batchMode}
+                setBatchMode={setBatchMode}
+                selected={selectedSkills}
+                setSelected={setSelectedSkills}
+                onBack={() => setActiveSuite(null)}
+                openSkill={(name) => setDetailSkill(name)}
+                openPlan={openPlan}
+                overlayOpen={overlayOpen}
+              />
+            ) : (
+              <SkillsCatalogView
+                snapshot={snapshot}
+                selectedAgents={selectedAgents}
+                model={model}
+                selected={selectedSkills}
+                setSelected={setSelectedSkills}
+                batchMode={batchMode}
+                setBatchMode={setBatchMode}
+                openSkill={(name) => setDetailSkill(name)}
+                openSuite={(id, q) => setActiveSuite({ id, query: q })}
+                openPlan={openPlan}
+                searchInputRef={searchInputRef}
+                onNavigateStatus={() => setPage("status")}
+                overlayOpen={overlayOpen}
+              />
+            ))}
+
+          {page === "status" && (
+            <LocalStatusView
+              snapshot={snapshot}
+              selectedAgents={selectedAgents}
+              setSelectedAgents={setSelectedAgents}
+              model={model}
+              onFixIssue={handleFixIssue}
+              onRefresh={refresh}
+            />
+          )}
+
+          {page === "prompts" && <PromptsView snapshot={snapshot} refresh={refresh} />}
+
+          {page === "history" && (
+            <HistoryView snapshot={snapshot} refresh={refresh} onGoSkills={() => setPage("skills")} />
+          )}
+
+          {planReq && (
+            <PlanSheet
+              key={`plan-${planEpoch}`}
+              planReq={planReq}
+              selectedAgents={selectedAgents}
+              model={model}
+              onClose={(succeeded) => {
+                setPlanReq(null);
+                if (succeeded) {
+                  setSelectedSkills(new Set());
+                  setBatchMode(false);
+                }
+              }}
+              onApplied={refresh}
+            />
+          )}
+
+          {detailSkill && (
+            <SkillDetailSheet
+              key={detailSkill}
+              skillName={detailSkill}
+              snapshot={snapshot}
+              model={model}
+              selectedAgents={selectedAgents}
+              onClose={() => setDetailSkill(null)}
+              onOpenPlan={openPlan}
+              onFixIssue={handleFixIssue}
+              onRefresh={refresh}
+            />
+          )}
+          <CliPreviewDialog
+            open={cliOpen}
+            setOpen={setCliOpen}
+            snapshot={snapshot}
+            selectedAgents={selectedAgents}
+            targets={model.targets}
+            model={model}
+          />
+        </>
+      )}
     </div>
   );
 }

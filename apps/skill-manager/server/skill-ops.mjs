@@ -1,9 +1,10 @@
 /**
- * 技能管理器专用的目录扫描与条目移除操作（与 scripts/skill-links.mjs 解耦，
- * 避免改动被 upstream-sync 纳入 converterHash 的核心脚本）。
+ * 技能管理器专用的目录扫描、跨卷安全移动与条目移除操作（与 scripts/skill-links.mjs 解耦，
+ * 避免改动被 upstream-sync 纳入 generatorHash 的核心脚本）。
  */
 
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -14,68 +15,139 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { declaredName, normalizeLinkTarget, repoSources } from "../../../scripts/skill-links.mjs";
+import { dirname, join } from "node:path";
+import { declaredName, repoSources } from "../../../scripts/skill-links.mjs";
+import {
+  expectedRepoInstallName,
+  isHostMetadata,
+  isPathUnderRepoSources,
+  isValidSkillEntryName,
+  normalizePathForCompare,
+  parseSkillFrontmatterDescription,
+  resolveStoredLinkTarget,
+} from "../../../scripts/skill-routing.mjs";
 
-const isHostMetadata = (name) => name.startsWith(".") || name.startsWith("_");
-const linkTargetAbsolute = (linkPath, current) =>
-  isAbsolute(current) ? current : resolve(dirname(linkPath), current);
-
-function timestamp() {
+export function timestamp() {
   const t = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
   return `${t.slice(0, 8)}-${t.slice(8)}`;
 }
 
-/** 读取 SKILL.md frontmatter 中的单行 `description:`。 */
-export const declaredDescription = (text) =>
-  text.match(/^description:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "");
+export function uniqueBackupPath(dir, baseName) {
+  mkdirSync(dir, { recursive: true });
+  let dest = join(dir, baseName);
+  for (let i = 2; existsSync(dest); i += 1) dest = join(dir, `${baseName}-${i}`);
+  return dest;
+}
+
+/** 跨盘符（Windows C:/D: EXDEV）安全的目录/文件移动原语。 */
+export function movePathSafe(src, dest) {
+  mkdirSync(dirname(dest), { recursive: true });
+  try {
+    renameSync(src, dest);
+  } catch (err) {
+    if (err.code !== "EXDEV") throw err;
+    cpSync(src, dest, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    rmSync(src, { recursive: true, force: true });
+  }
+}
 
 /**
  * 只读扫描单个技能目录并分类所有非宿主簿记条目：
- *   repo-link     链接到本仓 skills/
- *   foreign-link  链接到其他位置的合法技能目录
- *   dead-link     目标不存在的坏链接
- *   bad-link      指向文件或不含 SKILL.md 的目录
- *   skill-dir     含 SKILL.md 的真实目录
- *   no-skill-dir  不含 SKILL.md 的真实目录
- *   loose-file    散落文件
+ *   kind（兼容既有测试） / status（V5.2 接口契约）：
+ *   repo-link     / repo-link     链接到本仓 skills/
+ *   foreign-link  / foreign-link  链接到其他位置的合法技能目录
+ *   dead-link     / broken-link   目标不存在的坏链接
+ *   bad-link      / broken-link   指向文件或不含 SKILL.md 的目录
+ *   skill-dir     / foreign-dir   含 SKILL.md 的真实目录
+ *   no-skill-dir  / anomaly       不含 SKILL.md 的真实目录
+ *   loose-file    / anomaly       散落文件
  */
-export function scanSkillDir(target, { sources = repoSources } = {}) {
+export function scanSkillDir(target, { sources = repoSources, metaCache = null } = {}) {
   if (!existsSync(target)) return { exists: false, entries: [] };
-  const ownedRoots = sources.map((s) => normalizeLinkTarget(s));
-  const readSkillMeta = (dir) => {
+
+  const inspectSkillDir = (dir) => {
+    const key = metaCache ? normalizePathForCompare(dir) : null;
+    if (key && metaCache.has(key)) return metaCache.get(key);
     try {
       const text = readFileSync(join(dir, "SKILL.md"), "utf8");
-      return { declared: declaredName(text) ?? null, description: declaredDescription(text) ?? null };
+      const meta = {
+        hasSkillMd: true,
+        declared: declaredName(text) ?? null,
+        description: parseSkillFrontmatterDescription(text) ?? null,
+      };
+      if (key) metaCache.set(key, meta);
+      return meta;
     } catch {
-      return { declared: null, description: null };
+      const miss = { hasSkillMd: false, declared: null, description: null };
+      if (key) metaCache.set(key, miss);
+      return miss;
     }
   };
+
   const entries = [];
   for (const entry of readdirSync(target, { withFileTypes: true })) {
     if (isHostMetadata(entry.name)) continue;
     const entryPath = join(target, entry.name);
-    const row = { name: entry.name, path: entryPath, kind: "loose-file", linkTarget: null, declared: null, description: null };
+    const row = {
+      name: entry.name,
+      path: entryPath,
+      kind: "loose-file",
+      status: "anomaly",
+      linkTarget: null,
+      target: null,
+      declared: null,
+      description: null,
+    };
     try {
       const st = lstatSync(entryPath);
       if (st.isSymbolicLink()) {
         row.linkTarget = readlinkSync(entryPath);
-        const abs = linkTargetAbsolute(entryPath, row.linkTarget);
-        const normalized = normalizeLinkTarget(abs);
-        if (!existsSync(abs)) row.kind = "dead-link";
-        else if (!statSync(abs).isDirectory() || !existsSync(join(abs, "SKILL.md"))) row.kind = "bad-link";
-        else {
-          row.kind = ownedRoots.some((r) => normalized.startsWith(r + "\\")) ? "repo-link" : "foreign-link";
-          Object.assign(row, readSkillMeta(abs));
+        const abs = resolveStoredLinkTarget(entryPath, row.linkTarget);
+        row.target = abs;
+        const isRepo = isPathUnderRepoSources(abs, sources);
+        row.isRepoTarget = isRepo;
+        const targetStat = statSync(abs, { throwIfNoEntry: false });
+        if (!targetStat) {
+          row.kind = "dead-link";
+          row.status = "broken-link";
+        } else if (!targetStat.isDirectory()) {
+          row.kind = "bad-link";
+          row.status = "broken-link";
+        } else {
+          const meta = inspectSkillDir(abs);
+          if (!meta.hasSkillMd) {
+            row.kind = "bad-link";
+            row.status = "broken-link";
+          } else if (isRepo && (meta.expectedName ?? expectedRepoInstallName(abs)) !== entry.name) {
+            const expectedName = meta.expectedName ?? expectedRepoInstallName(abs);
+            row.kind = "bad-link";
+            row.status = "broken-link";
+            row.expectedName = expectedName;
+            row.declared = meta.declared;
+            row.description = meta.description;
+            row.error = `链接指向本仓另一技能 ${expectedName}（与当前入口名 ${entry.name} 不一致）`;
+          } else {
+            row.kind = isRepo ? "repo-link" : "foreign-link";
+            row.status = isRepo ? "repo-link" : "foreign-link";
+            row.declared = meta.declared;
+            row.description = meta.description;
+          }
         }
       } else if (st.isDirectory()) {
-        if (existsSync(join(entryPath, "SKILL.md"))) {
+        const meta = inspectSkillDir(entryPath);
+        if (meta.hasSkillMd) {
           row.kind = "skill-dir";
-          Object.assign(row, readSkillMeta(entryPath));
-        } else row.kind = "no-skill-dir";
+          row.status = "foreign-dir";
+          row.declared = meta.declared;
+          row.description = meta.description;
+        } else {
+          row.kind = "no-skill-dir";
+          row.status = "anomaly";
+        }
       }
     } catch (err) {
       row.kind = "bad-link";
+      row.status = "broken-link";
       row.error = err.message;
     }
     entries.push(row);
@@ -95,7 +167,7 @@ export function removeSkillEntries({ target, names, dryRun = false }) {
   const failures = [];
   let backupDir = null;
   for (const name of names) {
-    if (!name || name !== name.trim() || /[\\/]/.test(name) || name === "." || name === "..") {
+    if (!isValidSkillEntryName(name)) {
       failures.push(`${name}: 非法条目名`);
       continue;
     }
@@ -112,10 +184,8 @@ export function removeSkillEntries({ target, names, dryRun = false }) {
       } else {
         if (!dryRun) {
           backupDir ??= join(dirname(target), `skills-backup-${timestamp()}`);
-          mkdirSync(backupDir, { recursive: true });
-          let dest = join(backupDir, name);
-          for (let i = 2; existsSync(dest); i++) dest = join(backupDir, `${name}-${i}`);
-          renameSync(entryPath, dest);
+          const dest = uniqueBackupPath(backupDir, name);
+          movePathSafe(entryPath, dest);
           removed.push({ name, action: "backed-up", backup: dest });
         } else {
           removed.push({ name, action: "backed-up", backup: join(dirname(target), "skills-backup-<ts>", name) });

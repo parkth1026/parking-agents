@@ -1,5 +1,3 @@
-// 与 server/api.mjs buildSnapshot() 的返回结构一一对应。
-
 export type EntryKind =
   | "repo-link"
   | "foreign-link"
@@ -9,11 +7,22 @@ export type EntryKind =
   | "no-skill-dir"
   | "loose-file";
 
+export type EntryStatus =
+  | "repo-link"
+  | "broken-link"
+  | "foreign-dir"
+  | "foreign-link"
+  | "anomaly";
+
 export interface SkillEntry {
   name: string;
   path: string;
   kind: EntryKind;
+  status: EntryStatus;
   linkTarget: string | null;
+  target: string | null;
+  isRepoTarget?: boolean;
+  expectedName?: string;
   declared: string | null;
   description: string | null;
   error?: string;
@@ -21,12 +30,22 @@ export interface SkillEntry {
 
 export interface SkillLocation {
   id: string;
+  aliases?: string[];
   label: string;
+  shortLabel?: string;
   path: string;
+  display: string;
+  normalizedKey: string;
+  viaEnv: string | null;
   shared: boolean;
   cliTarget: string | null;
   exists: boolean;
   entries: SkillEntry[];
+}
+
+export interface FileEncoding {
+  bom: boolean;
+  eol: "CRLF" | "LF";
 }
 
 export interface InstructionFile {
@@ -35,25 +54,54 @@ export interface InstructionFile {
   role: "primary" | "override" | "append" | "replace" | string;
   note: string | null;
   path: string;
+  display: string;
   exists: boolean;
+  hasContent?: boolean;
   isLink: boolean;
   realpath: string | null;
   size: number | null;
   mtime: string | null;
   sha256: string | null;
+  encoding: FileEncoding;
   error?: string;
 }
+
+export interface AgentReadRule {
+  locationId: string;
+  conditional: string | null;
+  shadowsShared: boolean;
+}
+
+export type EvidenceLevel = "verified" | "doc" | "local" | "faq" | "upstream";
 
 export interface AgentInfo {
   id: string;
   name: string;
+  market: "intl" | "cn";
   detected: boolean;
   detectReason: string;
+  signal: string | null;
+  defaultSelected: boolean;
+  optIn: boolean;
+  writeMode: "shared" | "own";
+  ownLocationId: string;
+  upstreamWrite: "shared" | "own" | "absent";
+  decisionNote: string | null;
+  evidenceLevel: EvidenceLevel;
+  confidence: string;
+  evidence: string[];
   skillLocations: string[];
+  reads: AgentReadRule[];
   skillNote: string | null;
   promptNote: string | null;
-  confidence: "verified" | "local-only" | "unverified";
-  evidence: string[];
+  readsSharedAgentsMd?: boolean;
+  instructionFiles: InstructionFile[];
+}
+
+export interface SharedPromptGroup {
+  id: string;
+  name: string;
+  readers: string[];
   instructionFiles: InstructionFile[];
 }
 
@@ -61,40 +109,154 @@ export interface RepoSkill {
   name: string;
   category: string | null;
   dir: string;
+  source: string;
+  pack: string;
+  suiteId: string | null;
+  bizCategoryId: string | null;
+  recommended: boolean;
+  isOwn: boolean;
   description: string | null;
+  displayName: string;
+  shortDescription: string;
+  summary: string;
+  summarySource: "catalog-curated" | "openai.yaml" | "skill.md";
+  iconUrl: string | null;
+  iconKey: string | null;
+  iconSource: "openai.yaml" | "catalog-brand" | "category-fallback";
+}
+
+export interface CatalogSuite {
+  id: string;
+  title: string;
+  origin: string;
+  upstream?: string;
+  blurb: string;
+  skills: string[];
+}
+
+export interface CatalogCategory {
+  id: string;
+  title: string;
+  blurb: string;
+  skills: string[];
+}
+
+export interface CatalogData {
+  suites: CatalogSuite[];
+  categories: CatalogCategory[];
+  recommended: {
+    suiteIds: string[];
+    singleNames: string[];
+    skills: string[];
+  };
+  overrides: Record<string, { summary?: string; icon?: string }>;
+}
+
+export interface HistoryRecord {
+  id: string;
+  at: string;
+  verb: "install" | "uninstall" | "fix" | "prompt-save" | string;
+  summary: string;
+  restorable: boolean;
+  restored?: boolean;
+  restoredAt?: string | null;
 }
 
 export interface Snapshot {
   scannedAt: string;
   platform: string;
   home: string;
+  backupRoot?: string;
+  backupDisplay?: string;
   repo: { root: string; skills: RepoSkill[] };
+  catalog: CatalogData;
   sets: Record<string, { excludes: string[] }>;
   locations: SkillLocation[];
   agents: AgentInfo[];
+  sharedPrompts?: SharedPromptGroup[];
+  defaultAgents: string[];
+  history: HistoryRecord[];
 }
 
-export interface InstallResult {
-  location: string;
+export type PlanVerb = "install" | "uninstall" | "sync-set";
+
+export interface PlanTargetResult {
+  key: string;
+  locationIds: string[];
+  path: string;
+  display: string;
+  viaEnv: string | null;
+  shared: boolean;
+  outsideSelected?: boolean;
+  demandedBy: string[];
+  readers: { agentId: string; conditional: string | null; shadowsShared?: boolean }[];
   created: string[];
+  repaired: string[];
   kept: string[];
-  repointed: string[];
-  converted: string[];
+  skippedConflict: string[];
   removed: string[];
-  outOfSet: string[];
-  anomalies: string[];
-  foreign: string[];
-  failures: string[];
-  log: string[];
+  ok: boolean;
+  error: string | null;
 }
 
-export interface RemoveResult {
-  location: string;
-  removed: { name: string; action: "unlinked" | "backed-up"; backup?: string }[];
-  failures: string[];
+export interface PlanResponse {
+  verb: PlanVerb;
+  set?: string | null;
+  dryRun: boolean;
+  skills: string[];
+  targets: PlanTargetResult[];
+  duplicateRisks: { agentId: string; locationIds: string[] }[];
+  cliEquivalent: { exact: boolean; command: string };
+  historyEntry?: HistoryRecord | null;
+}
+
+export type IssueFixKind = "broken-link" | "duplicate-remove" | "conflict-takeover";
+
+export interface FixIssueResponse {
+  ok: boolean;
+  kind: IssueFixKind;
+  locationId: string;
+  skillName: string;
+  backupPath: string | null;
+  linkedTarget: string | null;
+  historyEntry: HistoryRecord;
+}
+
+export interface RestoreHistoryResponse {
+  ok: boolean;
+  restoredHistoryId: string;
+  detail: string;
 }
 
 export interface PromptContent extends Omit<InstructionFile, "id" | "label" | "role" | "note"> {
   content: string;
   backup?: string | null;
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface SkillDocResponse {
+  name: string;
+  source: string;
+  content: string;
+}
+
+export interface PlanRequestState {
+  verb: PlanVerb;
+  names: string[];
+  set?: string;
+  label?: string;
+}
+
+export type RevealTarget =
+  | { kind: "location"; locationId: string; skillName?: string }
+  | { kind: "repo-skill"; skillName: string }
+  | { kind: "prompt"; agentId: string; fileId: string }
+  | { kind: "backup-root" };
+
+export interface RevealResponse {
+  ok: boolean;
+  targetPath: string;
+  openedPath: string;
+  mode: "select" | "open-dir";
+  fallbackParent: boolean;
 }
