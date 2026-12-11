@@ -6,6 +6,8 @@ import { readFileSync, existsSync, statSync, realpathSync, readdirSync } from "n
 import { dirname, join, relative, resolve } from "node:path";
 import { parseSkillMdFile } from "./lib/frontmatter.mjs";
 import { machineTreeOffenders } from "./lib/path-gate.mjs";
+import { canonAudit, formatCanonAudit } from "./lib/canon-audit.mjs";
+import { parseArgs } from "node:util";
 
 // 宿主实际支持的 skill frontmatter 键。前 6 个来自官方 quick_validate.py；其余逐条
 // 求证自 Claude Code 自身的 changelog（issue #63）。这份清单**不是**判定依据，只用于
@@ -186,7 +188,7 @@ function detectBilingualInflation(skillDir) {
 }
 
 function usage() {
-  console.log("用法: node quick-validate.mjs <技能目录>");
+  console.log("用法: node quick-validate.mjs <技能目录> [--canon-script <engineering-canon 的 canon.mjs>]");
   console.log("示例: node quick-validate.mjs ../my-skill");
   process.exit(2);
 }
@@ -337,8 +339,16 @@ if (process.argv[1]) {
   }
 }
 if (isMain) {
-  const [dir] = process.argv.slice(2);
-  if (!dir || dir.startsWith("-")) usage();
+  let cli;
+  try {
+    cli = parseArgs({ args: process.argv.slice(2), options: { "canon-script": { type: "string" } }, allowPositionals: true, strict: true });
+  } catch {
+    usage();
+  }
+  const [dir] = cli.positionals;
+  const canonScript = cli.values["canon-script"];
+  if (!dir || cli.positionals.length > 1) usage();
+  const printCanonAudit = () => formatCanonAudit(canonAudit(dir, canonScript ? { canonScript, explicit: true } : {})).forEach((l) => console.log(l));
 
   const { valid, errors, summary, undecidable, warnings } = validateSkill(dir);
   if (undecidable && undecidable.length > 0) {
@@ -368,11 +378,13 @@ if (isMain) {
     if (/\[\s*TODO\s*[:\]]/i.test(readFileSync(join(dir, "SKILL.md"), "utf8"))) {
       console.log("  提示: SKILL.md 仍含 TODO 占位（完成占位再分发）");
     }
+    printCanonAudit();
     process.exit(0);
   } else {
     console.log(`FAIL ${dir}`);
     for (const e of errors) console.log(`  - ${e}`);
     for (const w of warnings || []) console.log(`  警告: ${w}`);
+    printCanonAudit();
     process.exit(1);
   }
 }

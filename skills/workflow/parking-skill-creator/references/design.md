@@ -19,6 +19,7 @@
 | 设计依据与成绩 | `references/design.md` + `<skill-dir>/history.json` | 验收条件可追溯，跨轮成绩可追加且随包分发 |
 | UI 元数据 | `agents/openai.yaml`，路径相对技能目录 | 技能可独立复制、安装，不绑定宿主扫描根名称 |
 | 迭代能力分布 | 能力集中本技能、证据随技能（六件套），技能不内嵌自迭代流程 | 评测管线只维护一份防口径漂移；clone 仓库即同时拿到管线与全部迭代依据，技能 description 触发面不被「迭代我」类意图污染 |
+| 工程知识召回 | `quick-validate` 末尾输出可选的知识底座提示：探测到 engineering-canon 才扫描 design.md 与 SKILL.md，报命中卡片的边界问句与 AC 覆盖；不改退出码，探测不到就跳过 | SKILL.md 只剩 92 B 余量，提示走已有的第 5 步输出，不占常驻上下文；单包分发与 `audit-context` 独立性不受影响（#245） |
 
 ## 验收条件
 
@@ -50,6 +51,7 @@
 | AC-24 | Creator 随包提供零配置 economy，Codex/Claude 新机器可直接解析；strict 缺显式模型、未知宿主或 headless inherit 失败关闭；resolved profile 生成稳定 digest 且禁止昂贵隐式 fallback | script |
 | AC-25 | execution、trigger、grader 共用固定 max_in_flight=4 且关闭自适应；同 eval gates 与同 query probes 保持原子组，组大小超过 4 失败关闭；2/3/4/5 gate 边界均有回归 | script |
 | AC-26 | headless run 支持 run-dir 内显式 completion marker；标记稳定并经过退出宽限后可终止仍挂住的进程并记录 completed_by，不把已完成产物误判 timeout；无标记保持旧进程退出语义 | script/live |
+| AC-27 | 本机有 engineering-canon 时 `quick-validate` 报出命中卡片的位置、边界问句与 AC 覆盖，回放 #137 草稿能报出幂等性；探测不到时只显示跳过；两种情况都不改变退出码 | script |
 
 ## 迭代记录
 
@@ -88,3 +90,4 @@
 | 2026-09-01 | 修复 headless 只认进程退出导致已完成产物误判超时：新增 completion marker 监控、稳定检查、退出宽限与证据字段，无 marker 保持旧语义 | 假 CLI 完成后挂住回归通过；真实 Luna/high 原任务在正式 600s 配置下 253.3s 完成，marker/provider 产物齐、timed_out=false；253/253 自测通过 | 未命中；保持单一流水线技能 |
 | 2026-09-11 | 绝对路径全量审计（清单 docs/audit/2026-09-11-绝对路径全量清单.md，:\ 与 :/ 双字面全仓 1612 处）落地两项：活台账退役注记（creator/ue-log/trending 共 10 条 run 加 ref_tombstone，快照类冻结证据不动）；新增机器盘树出厂门禁 scripts/lib/path-gate.mjs 单源，接入 run-tests 自检与 quick-validate 出厂校验（占位/省略号/降级句豁免；design/evidence*/report 溯源载体与 run-tests/eval-graders 冻结件豁免），并 elide 两处存量文档盘符前缀 | 门禁空跑校准：creator 0 命中、karpathy v2 grader 如实命中后归冻结豁免、其余 4 技能 0；全仓 72 技能门禁腐化复扫通过；256/256 自测通过（+3） | 未命中；门禁为生产线共用能力 |
 | 2026-12-10 | Issue #239：经 `gpt-6.1-terra` low 档 7 臂×3 轮（21 次隔离盲测，报告 `docs/research/2026-12-10-issue-239-terminology-ablation.md`）证伪「双语术语独立提质」（B0-A0=-0.0667，B1-A1=0.0000）并证实「操作性定义消除边界歧义」（A1=B1=1.000，token 降 13%~24%）及「伪术语徒增约 10.7% token」；裁决不新建外部写作技能以维持 Creator `package_standalone` 契约，取消 2/5 固定英文上限，改为操作性定义优先 + 四道 gate 逐词准入 + `quick-validate` 双语重复/伪术语密度警告；同步修 `path-gate.mjs` 对 `$WIN_USER` 环境变量占位符的误报 | Creator 双零增长预算审计 PASS；全仓技能门禁复扫与回归测试全绿 | 否决拆分外部 `agent-writing-standard`（护 `package_standalone` 独立包契约） |
+| 2026-12-11 | Issue #245：`quick-validate` 新增可选的知识底座提示（canon `scan` 逐行扫描 design.md 与 SKILL.md，报边界问句与 AC 覆盖），以 #137 真实草稿做回放样例 | run-tests 回放与跳过路径通过；`audit-context` PASS，SKILL.md 字节数不变；未做模型 A/B 盲测（用户裁决以历史回放代替） | 无 |

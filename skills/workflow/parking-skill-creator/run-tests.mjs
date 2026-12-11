@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { buildQualityVerdict } from "./scripts/lib/quality.mjs";
 import { runUntilComplete } from "./scripts/lib/run-until-complete.mjs";
 import { machineTreeOffenders } from "./scripts/lib/path-gate.mjs";
+import { canonAudit, formatCanonAudit, locateCanon } from "./scripts/lib/canon-audit.mjs";
 
 const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "scripts");
 
@@ -165,6 +166,43 @@ if (existsSync(symlinkValidate)) {
     symRun.code === 0 && /PASS/.test(out(symRun)));
 } else {
   console.log("  --  跳过 symlink 调用回归（本机无用户级挂载路径）");
+}
+
+// 知识底座提示（#245）。回放样例是 #137 立项时的真实 AC：「reviewLoops 每次打回递增」没写同一
+// commit 重放怎么办，后来 5d6fbd5 修的正是重放重复扣次数。提示必须在旧草稿上报出幂等性边界。
+const replayDesign = readFileSync(join(CREATOR_DIR, "fixtures", "canon-audit", "issue-137-design.md"), "utf8");
+const replayDir = mkdtempSync(join(tmpdir(), "canon-audit-replay-"));
+const writeReplay = (design) => {
+  mkdirSync(join(replayDir, "references"), { recursive: true });
+  writeFileSync(join(replayDir, "SKILL.md"), "---\nname: review-loop-demo\ndescription: review-loop-demo / 审查循环回放样例\n---\n\n# review-loop-demo\n", "utf8");
+  writeFileSync(join(replayDir, "references", "design.md"), design, "utf8");
+};
+try {
+  writeReplay(replayDesign);
+  check("未探测到知识底座时只显示跳过",
+    formatCanonAudit(canonAudit(replayDir, { canonScript: null }))[0].includes("知识底座: 跳过"));
+  const badCanon = runFile("quick-validate.mjs", [replayDir, "--canon-script", join(tmpdir(), "no-such-canon.mjs")]);
+  check("--canon-script 指向不存在的文件时报未能扫描，退出码仍为 0",
+    badCanon.code === 0 && out(badCanon).includes("知识底座: 未能扫描"));
+  if (locateCanon()) {
+    const idem = (audit) => audit.findings?.find((f) => f.cardId === "idempotence");
+    const replay = idem(canonAudit(replayDir));
+    check("回放 #137 草稿：幂等性命中定位到 AC-3 行且标为未写明",
+      replay?.acCovered === false && replay.locations.includes("references/design.md:17"));
+    check("知识底座提示不改变 quick-validate 退出码", runFile("quick-validate.mjs", [replayDir]).code === 0);
+    writeReplay(replayDesign.replace(
+      "reviewLoops 每次打回递增，记账权在 merge-worker 侧",
+      "reviewLoops 每次打回递增；同一 commit 的 MUST_FIX 重放按 commitSha 幂等，不重复计数"));
+    check("AC 写明幂等后标为已写明", idem(canonAudit(replayDir))?.acCovered === true);
+    writeReplay(replayDesign.replace("## 验收条件", "## Acceptance"));
+    const noAc = idem(canonAudit(replayDir));
+    check("design.md 没有验收条件节时单独标出，不误报未写明",
+      noAc?.acCovered === null && formatCanonAudit({ status: "OK", findings: [noAc] })[1].includes("无验收条件节"));
+  } else {
+    console.log("  --  跳过知识底座回放（本机无 engineering-canon）");
+  }
+} finally {
+  rmSync(replayDir, { recursive: true, force: true });
 }
 
 const fallbackRoot = mkdtempSync(join(tmpdir(), "headless-probe-test-"));

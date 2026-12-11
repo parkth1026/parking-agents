@@ -34,3 +34,16 @@ PASS 输出末尾给一行**触发模式**检测（信息性，不挡退出码�
 
 1. **双语括号重复标注**：同一多词首字母大写英文括号注疏在正文出现 ≥2 次（违反「首次出现仅注一次」）。
 2. **双语伪术语密度偏高**：多词首字母大写括号标签总数 ≥6 且占非空正文行数比例 >12%（高风险边界应写操作性定义，而非堆砌伪术语）。
+
+## 知识底座提示（Issue #245）
+
+`quick-validate` 在 PASS 与 FAIL 两条路径末尾各输出一段「知识底座」提示，**任何情况都不改变退出码**：
+
+1. **探测**：先找与 Creator 同级安装的 `engineering-canon/scripts/canon.mjs`，再向上找仓库孵化位 `.agents/skills/engineering-canon/`；`--canon-script <path>` 可显式指定。自动探测不到时只输出「跳过」，Creator 单包分发照常工作；显式指定的路径不存在则显示「未能扫描」，因为那是配置写错，不该伪装成没装。
+2. **扫描**：调用 `canon.mjs scan --file references/design.md --file SKILL.md`（子进程 30 秒超时）。卡片的规范原词（`active`）与失败现象描述（`colloquial`）都算命中，逐行定位，跳过 Markdown 标题行；义项守卫（`contextGuard`）按整段判断。`scan` 只读卡片层，参考层配置写错不影响它。每张卡最多列 5 处位置。
+3. **AC 覆盖**：design.md「验收条件」节写出了概念本身（中文名 `zh` 或 `active` 词）才算「AC 已写明」，按整节判断，不要求与命中行同一行。不比对 `conceptId`，因为同名多义的卡共用它。只在 AC 里描述现象不算覆盖，这正是需要补边界的地方；未写明时附卡片反例，提示把边界问句的答案写成 AC 或 `run-tests.mjs` 断言。design.md 没有「验收条件」节时显示「design.md 无验收条件节」，不误报未写明。
+4. **canon 报错或超时**时显示「未能扫描」，同样不挡退出码。
+
+收益回放：`fixtures/canon-audit/issue-137-design.md` 是 #137 立项时的真实 AC。「reviewLoops 每次打回递增」没有写同一 commit 重放时怎么处理，后来 5d6fbd5 修的正是重放重复扣次数。`run-tests.mjs` 断言提示能在这份旧草稿上报出幂等性并定位到 AC-3 行，写明幂等后转为「AC 已写明」。
+
+已知噪声：本身就在讲这些概念的文档（如 engineering-canon、harness-lexicon 的设计文档）会出现只提到概念、并非缺边界的命中；提示只给信息，由作者判断。

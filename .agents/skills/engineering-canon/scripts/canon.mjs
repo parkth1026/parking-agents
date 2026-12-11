@@ -7,7 +7,7 @@ import {
   DOMAIN_TAGS, UNAVAILABLE, citation, emit, findPage, frontmatterTags, howItWorks, listMarkdown, loadCards, parseCli, resolveWiki, toRegex,
 } from "./lib/core.mjs";
 
-const USAGE = "用法: node scripts/canon.mjs <cards | match --text <原话> | lookup --q <词或原话> | moc --tag <领域tag>> [--wiki-dir <dir>] [--cards-dir <dir>]";
+const USAGE = "用法: node scripts/canon.mjs <cards | match --text <原话> | scan --file <文档>... | lookup --q <词或原话> | moc --tag <领域tag>> [--wiki-dir <dir>] [--cards-dir <dir>]";
 const MAX_REFERENCE_HITS = 6;
 
 // 按 wiki index.md 的 Query protocol 排序：完全同名 > 标题包含 > 描述包含。
@@ -21,6 +21,48 @@ function cardMatchesText(card, text) {
   const { colloquial, contextGuard } = card.triggers;
   if (contextGuard && !toRegex(contextGuard).test(text)) return false;
   return colloquial.some((src) => toRegex(src).test(text));
+}
+
+function paragraphs(lines) {
+  const out = [];
+  let start = -1;
+  lines.forEach((line, i) => {
+    if (line.trim() && start < 0) start = i;
+    if (!line.trim() && start >= 0) { out.push([start, i]); start = -1; }
+  });
+  if (start >= 0) out.push([start, lines.length]);
+  return out;
+}
+
+function compileTriggers(card) {
+  const { active, colloquial, contextGuard } = card.triggers;
+  return { cardId: card.cardId, guard: contextGuard && toRegex(contextGuard), active: active.map(toRegex), colloquial: colloquial.map(toRegex) };
+}
+
+function lineVia(m, line) {
+  if (m.active.some((re) => re.test(line))) return "active";
+  if (m.colloquial.some((re) => re.test(line))) return "colloquial";
+  return null;
+}
+
+// 设计文档既可能写出规范原词，也可能只描述失败现象。逐行匹配以便定位到具体 AC 行；
+// 义项守卫（contextGuard）看整段，因为分辨义项的上下文常在相邻行。
+// 跳过 Markdown 标题：「## 前置条件」这类小节名只是结构，不是在讨论该概念。
+function scanDocument(file, matchers) {
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  const hits = [];
+  for (const [from, to] of paragraphs(lines)) {
+    const para = lines.slice(from, to).join("\n");
+    const eligible = matchers.filter((m) => !m.guard || m.guard.test(para));
+    for (let i = from; i < to; i++) {
+      if (/^\s*#{1,6}\s/.test(lines[i])) continue;
+      for (const m of eligible) {
+        const via = lineVia(m, lines[i]);
+        if (via) hits.push({ cardId: m.cardId, file, line: i + 1, via });
+      }
+    }
+  }
+  return hits;
 }
 
 function cardMatchesQuery(card, q) {
@@ -71,16 +113,10 @@ function searchWiki(wikiDir, q) {
 }
 
 const { values: opts, positionals } = parseCli(process.argv.slice(2), {
-  text: { type: "string" }, q: { type: "string" }, tag: { type: "string" },
+  text: { type: "string" }, q: { type: "string" }, tag: { type: "string" }, file: { type: "string", multiple: true },
   "wiki-dir": { type: "string" }, "cards-dir": { type: "string" },
 }, USAGE);
 const cmd = positionals[0];
-
-const wiki = resolveWiki(opts["wiki-dir"]);
-if (wiki.status === "WIKI_UNREACHABLE") {
-  emit({ status: "WIKI_UNREACHABLE", wikiDir: wiki.dir, via: wiki.via, message: "wikiDir 下找不到 index.md，请修正配置或删除 wikiDir 以只用卡片层" }, 1);
-}
-if (wiki.status === "CONFIG_INVALID") emit(wiki, 1);
 
 const entries = loadCards(opts["cards-dir"]);
 const broken = entries.filter((e) => e.error);
@@ -92,6 +128,22 @@ if (cmd === "cards") emit({ status: "OK", cards }, 0);
 if (cmd === "match" && opts.text?.trim()) {
   emit({ status: "OK", cards: cards.filter((c) => cardMatchesText(c, opts.text)) }, 0);
 }
+
+if (cmd === "scan" && opts.file?.length) {
+  const missing = opts.file.filter((f) => !fs.statSync(f, { throwIfNoEntry: false })?.isFile());
+  if (missing.length) emit({ status: "USAGE", message: `文件不存在：${missing.join("、")}` }, 1);
+  const matchers = cards.map(compileTriggers);
+  const byCard = new Map();
+  for (const h of opts.file.flatMap((f) => scanDocument(f, matchers))) byCard.set(h.cardId, [...(byCard.get(h.cardId) ?? []), h]);
+  emit({ status: "OK", cards: cards.filter((c) => byCard.has(c.cardId)).map((c) => ({ ...c, hits: byCard.get(c.cardId) })) }, 0);
+}
+
+// 只有 lookup / moc 用到参考层；卡片层命令不受 wiki 配置影响。配置写错时这里必须失败，不能静默退回卡片层。
+const wiki = resolveWiki(opts["wiki-dir"]);
+if (wiki.status === "WIKI_UNREACHABLE") {
+  emit({ status: "WIKI_UNREACHABLE", wikiDir: wiki.dir, via: wiki.via, message: "wikiDir 下找不到 index.md，请修正配置或删除 wikiDir 以只用卡片层" }, 1);
+}
+if (wiki.status === "CONFIG_INVALID") emit(wiki, 1);
 
 const query = opts.q?.trim();
 if (cmd === "lookup" && query) {

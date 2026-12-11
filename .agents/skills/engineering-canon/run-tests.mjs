@@ -89,6 +89,67 @@ const tests = {
     const r = run("canon.mjs", ["lookup", "--q", "Timeouts"], { ...ISOLATED_ENV, SKILL_ENV: path.join(TMP, "cfgdir") });
     assert.equal(r.out.layer, "reference");
   },
+  "每张卡都能从事后描述的失败现象命中（#245）": () => {
+    const FAILURE_STORIES = {
+      "architectural-fitness-function": "分层约定不知不觉又被破坏了，门禁一直是绿的",
+      bulkheads: "一个慢接口超时，整个服务的请求都卡住排队",
+      "characterization-tests": "重构之后同样的输入，输出结果变了",
+      "choreography-and-orchestration": "调度器重启以后子任务的状态全丢了",
+      "circuit-breaker--shape-up": "这个需求一拖再拖，排期过了两个月还没做完",
+      "cognitive-load": "prompt 太长了，模型把关键约束漏了",
+      "decoupling-planning-and-execution": "等人工确认的时候连接超时断开，前面算的全白跑",
+      "deep-module": "加一个参数要改七八个文件",
+      idempotence: "上传接口超时后客户端自动重试，结果库里多了两条订单",
+      "make-illegal-states-unrepresentable": "两个状态字段互相矛盾，页面不知道该显示哪个",
+      "preconditions-and-postconditions": "远端连不上，脚本还继续跑完报了成功",
+      "the-two-hats": "重构的时候顺手改了业务逻辑，出了问题定位不到是哪步",
+    };
+    assert.deepEqual(Object.keys(FAILURE_STORIES).sort(), CARD_FILES.map((f) => f.replace(/\.json$/, "")).sort());
+    for (const [cardId, story] of Object.entries(FAILURE_STORIES)) {
+      assert.ok(canon("match", "--text", story).out.cards.some((c) => c.cardId === cardId), `${cardId} 未命中：${story}`);
+    }
+    assert.ok(canon("match", "--text", "重试后重复创建数据").out.cards.some((c) => c.cardId === "idempotence"), "#178 原话未命中");
+  },
+  "失败描述规则不把日常计数和正常接口约定当成概念": () => {
+    const ORDINARY = {
+      idempotence: ["最多重试两次", "超时了两次", "重启了两次电脑才好", "版本号每次发布前手工确认", "每次循环计数器加一"],
+      "deep-module": ["调用方得自己处理错误码", "调用方需要自己处理 NOT_COVERED"],
+    };
+    for (const [cardId, sentences] of Object.entries(ORDINARY)) {
+      for (const s of sentences) {
+        assert.ok(!canon("match", "--text", s).out.cards.some((c) => c.cardId === cardId), `${cardId} 误命中：${s}`);
+      }
+    }
+  },
+  "scan 逐行定位原词与现象描述，跳过标题行": () => {
+    const doc = write("scan/design.md", [
+      "# 设计", "",
+      "## 幂等与前置条件", "",
+      "| AC-1 | 写入接口须幂等 |",
+      "| AC-2 | reviewLoops 每次打回递增 |",
+    ].join("\n"));
+    const { code, out } = canon("scan", "--file", doc);
+    assert.equal(code, 0);
+    assert.deepEqual(out.cards.map((c) => c.cardId), ["idempotence"], "标题里的概念名不算命中");
+    assert.deepEqual(out.cards[0].hits.map((h) => [h.line, h.via]), [[5, "active"], [6, "colloquial"]]);
+  },
+  "scan 的义项守卫看整段：相邻行的语境词能放行，同一句单独成段则不命中": () => {
+    // 「一拖再拖，还没做完」本身不含 Shape Up 卡的任何语境词，只能靠同段相邻行的「立项」放行。
+    const doc = write("scan/guard.md", ["这个需求立项很久了。", "一拖再拖，还没做完。", "", "一拖再拖，还没做完。"].join("\n"));
+    const shapeUp = canon("scan", "--file", doc).out.cards.find((c) => c.cardId === "circuit-breaker--shape-up");
+    assert.deepEqual(shapeUp?.hits.map((h) => h.line), [2]);
+  },
+  "scan 不受参考层配置错误影响": () => {
+    const cfg = write("cfg-bad/engineering-canon.json", JSON.stringify({ wikiDir: path.join(TMP, "no-such-wiki") }));
+    const r = run("canon.mjs", ["scan", "--file", write("scan/plain.md", "写入接口须幂等")], { ...ISOLATED_ENV, SKILL_ENV: cfg });
+    assert.equal(r.code, 0);
+    assert.equal(r.out.cards[0].cardId, "idempotence");
+  },
+  "scan 文件不存在时退出码 1 并报 USAGE": () => {
+    const { code, out } = canon("scan", "--file", path.join(TMP, "no-such.md"));
+    assert.equal(code, 1);
+    assert.equal(out.status, "USAGE");
+  },
   "cards 一次导出全部卡片": () => {
     const { code, out } = canon("cards");
     assert.equal(code, 0);

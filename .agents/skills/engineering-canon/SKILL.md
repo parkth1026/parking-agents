@@ -30,6 +30,7 @@ description: engineering-canon / 共享工程知识底座
 |---|---|---|
 | `node scripts/canon.mjs cards` | 批量消费方一次取全部卡片，自己逐句匹配 | `status: "OK"`，`cards` 为全部卡片，每张附拼好的 `citations`（如 `B28 p.500`）；退出码 `0` |
 | `node scripts/canon.mjs match --text "<用户原话>"` | 从口语里找隐藏的工程概念 | `status: "OK"`，`cards` 为命中卡片，可能为空；退出码 `0` |
+| `node scripts/canon.mjs scan --file <文档> [--file <文档>...]` | 审查设计文档里写到或描述到的工程概念 | `status: "OK"`，`cards` 为命中卡片，每张附 `hits`（`file`、`line`、`via`：`active` 规范原词或 `colloquial` 现象描述）；逐行匹配，义项守卫看整段；文件不存在时 `USAGE`，退出码 `1` |
 | `node scripts/canon.mjs lookup --q "<术语或原话>"` | 查一个概念的操作性边界 | 命中卡片：`layer: "card"`。卡片未命中且有参考层：`layer: "reference"`，带 `wikiPage`、`path`、`howItWorks`。都未命中：`NOT_COVERED`，退出码 `2` |
 | `node scripts/canon.mjs moc --tag <领域tag>` | 按领域列出卡片和 MOC 主题地图 | `cards` 与 `mocs`；都为空时 `NOT_COVERED`，退出码 `2`；tag 不在 18 个领域 tag 内时 `USAGE`，退出码 `1` |
 
