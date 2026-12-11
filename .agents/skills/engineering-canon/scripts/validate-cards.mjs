@@ -9,6 +9,8 @@ const USAGE = "用法: node scripts/validate-cards.mjs [--cards-dir <dir>] [--wi
 // 卡片任一文本字段与对应 wiki 页正文的最长公共子串不得超过此长度。
 const MAX_SHARED_CHARS = 30;
 const RUN = MAX_SHARED_CHARS + 1;
+const SLUG = "[a-z0-9]+(?:-+[a-z0-9]+)*";
+const KINDS = ["concept", "principle"];
 const REQUIRED_TEXT = ["cardId", "conceptId", "zh", "actionConstraint", "boundaryQuestion", "counterExample"];
 
 const isText = (v) => typeof v === "string" && v.trim() !== "";
@@ -30,8 +32,14 @@ function quizErrors(quiz) {
 function schemaErrors(file, card) {
   const errs = REQUIRED_TEXT.filter((k) => !isText(card[k])).map((k) => `缺少必填文本字段 ${k}`);
   if (card.cardId !== path.basename(file, ".json")) errs.push(`cardId 必须等于文件名（${file}）`);
-  if (!/^[a-z0-9]+(?:-+[a-z0-9]+)*$/.test(card.cardId ?? "")) errs.push("cardId 只能用小写字母、数字和连字符");
+  if (!new RegExp(`^${SLUG}$`).test(card.cardId ?? "")) errs.push("cardId 只能用小写字母、数字和连字符");
   if (card.sense !== undefined && !isText(card.sense)) errs.push("sense 必须是非空字符串");
+  if (card.kind !== undefined && !KINDS.includes(card.kind)) errs.push(`kind 只能是 ${KINDS.join(" 或 ")}`);
+  // 原则卡必须记下蒸馏自哪条上游原则，便于上游改动时人工比对；概念卡没有上游原则，写了就是放错类型。
+  if (card.kind === "principle" && !new RegExp(`^${SLUG}:${SLUG}$`).test(card.derivedFrom ?? "")) {
+    errs.push("principle 卡需要 derivedFrom，格式 <来源>:<原则名>，如 pstack:principle-prove-it-works");
+  }
+  if (card.kind !== "principle" && card.derivedFrom !== undefined) errs.push("只有 principle 卡可以写 derivedFrom");
   if (!Array.isArray(card.tags) || !card.tags.length) errs.push("tags 至少 1 个");
   else errs.push(...card.tags.filter((t) => !DOMAIN_TAGS.includes(t)).map((t) => `tags 含非领域 tag：${t}`));
   const t = card.triggers ?? {};

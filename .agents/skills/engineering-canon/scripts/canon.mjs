@@ -121,7 +121,8 @@ const cmd = positionals[0];
 const entries = loadCards(opts["cards-dir"]);
 const broken = entries.filter((e) => e.error);
 if (broken.length) emit({ status: "CARDS_INVALID", errors: broken, message: "先运行 validate-cards.mjs 修复卡片" }, 1);
-const cards = entries.map((e) => ({ ...e.card, citations: e.card.evidence.map(citation) }));
+// 卡片文件可省略 kind，输出统一补齐，下游只需认 concept / principle 两个值。
+const cards = entries.map((e) => ({ ...e.card, kind: e.card.kind ?? "concept", citations: e.card.evidence.map(citation) }));
 
 if (cmd === "cards") emit({ status: "OK", cards }, 0);
 

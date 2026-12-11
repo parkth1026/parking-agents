@@ -1,0 +1,32 @@
+{
+  "cardId": "sequence-verifiable-units",
+  "kind": "principle",
+  "derivedFrom": "pstack:principle-sequence-verifiable-units",
+  "conceptId": "Sequence Work into Verifiable Units",
+  "zh": "按可验证单元推进",
+  "tags": [
+    "delivery",
+    "product-flow"
+  ],
+  "evidence": [
+    {
+      "source": "B48",
+      "pages": "117",
+      "wikiPage": "Batch Size"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "(?:一口气|一次性|一把)(?:改|迁|重写|提交)了?.{0,15}(?:不知道|定位不到|分不清|找不到)是?哪",
+      "(?:攒|堆)了?.{0,10}(?:一起|一次性|最后)(?:提交|验证|测试|跑测试)",
+      "(?:改了|动了)(?:几十|上百|一大堆|好多)个?(?:文件|处).{0,10}(?:才|最后才|再)(?:跑|测|验证)"
+    ],
+    "active": [
+      "Verifiable Units",
+      "可验证单元"
+    ]
+  },
+  "actionConstraint": "把工作拆成每步都以可检查状态收尾的小单元：从已知良好状态出发，做一处改动，跑检查，绿了再进下一步；工具批量改动也逐单元跑检查。交付顺序本身要能证明结论：先失败的测试再修复，先删减再重塑，先基线再对照。",
+  "boundaryQuestion": "这一步之后检查如果变红，能直接定位到是哪一处改动吗？还是要在一大批改动里二分查找？",
+  "counterExample": "单行常量修正这类无法再拆的原子改动本身就是一个单元，不必为形式再切分步骤。"
+}

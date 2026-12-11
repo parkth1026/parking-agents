@@ -1,0 +1,33 @@
+{
+  "cardId": "test-behavior-not-implementation",
+  "kind": "principle",
+  "derivedFrom": "pstack:principle-test-behavior-not-implementation",
+  "conceptId": "Test Behavior, Not Implementation",
+  "zh": "测行为不测实现",
+  "tags": [
+    "testing",
+    "code-craft"
+  ],
+  "evidence": [
+    {
+      "source": "B15",
+      "pages": "91",
+      "wikiPage": "Resistance to refactoring"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "重构.{0,10}(?:没改|不改|没动)(?:功能|行为|逻辑).{0,15}(?:测试|用例).{0,6}(?:红|挂|失败|报错)",
+      "(?:断言|测|验证)了?(?:内部|私有|private).{0,6}(?:方法|函数|调用顺序|字段)",
+      "(?:代码|逻辑|功能)(?:改坏|写错|坏)了.{0,15}(?:测试|用例).{0,6}(?:还是|照样|依然)(?:绿|通过|过)"
+    ],
+    "active": [
+      "Test Behavior",
+      "测行为",
+      "抗重构"
+    ]
+  },
+  "actionConstraint": "每个测试只经公开接口驱动，断言调用方看得到的结果：返回值、错误类型、可读回的状态、对外部系统的作用。期望值从需求推出，不由被测代码算出。用两次假想修改检验：把行为改坏它必须变红，只换内部写法它必须保持绿。",
+  "boundaryQuestion": "把这段功能改成返回错误结果，这条测试会失败吗？换一种内部写法但输出不变，它会不会误报？",
+  "counterExample": "发给外部系统的请求本身就是可观察行为，断言支付网关收到了哪笔金额不算耦合实现细节。"
+}

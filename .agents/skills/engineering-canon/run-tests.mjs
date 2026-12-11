@@ -31,6 +31,7 @@ function fixtureCards(dirName, file, overrides) {
   return dir;
 }
 const validate = (...args) => run("validate-cards.mjs", args);
+const msgsOf = (dir) => validate("--cards-dir", dir).out.errors.map((e) => e.msg).join("\n");
 
 function write(rel, text) {
   const p = path.join(TMP, rel);
@@ -103,6 +104,11 @@ const tests = {
       "make-illegal-states-unrepresentable": "两个状态字段互相矛盾，页面不知道该显示哪个",
       "preconditions-and-postconditions": "远端连不上，脚本还继续跑完报了成功",
       "the-two-hats": "重构的时候顺手改了业务逻辑，出了问题定位不到是哪步",
+      "prove-it-works": "测试全绿，但用户一打开页面就报错",
+      "fix-root-causes": "加了个 try catch 就不报错了，过两天同样的问题又出现了",
+      "test-behavior-not-implementation": "只是重构没改功能，结果十几个测试全红了",
+      "encode-lessons-in-structure": "同样的错又犯了，AGENTS.md 里已经写过三遍",
+      "sequence-verifiable-units": "一口气改了三十个文件，测试挂了不知道是哪处改坏的",
     };
     assert.deepEqual(Object.keys(FAILURE_STORIES).sort(), CARD_FILES.map((f) => f.replace(/\.json$/, "")).sort());
     for (const [cardId, story] of Object.entries(FAILURE_STORIES)) {
@@ -110,10 +116,30 @@ const tests = {
     }
     assert.ok(canon("match", "--text", "重试后重复创建数据").out.cards.some((c) => c.cardId === "idempotence"), "#178 原话未命中");
   },
+  "原则卡每条口语规则各有一句只靠它命中的样例（#248）": () => {
+    // 逐条断言：一句样例若被同卡别的规则兜住，坏掉的那条规则测不出来。
+    const PER_RULE = {
+      "prove-it-works": ["改完估计修好了", "编译通过了就算完成", "子代理报告已经修好，我还没验证", "CI 全绿，结果线上打不开"],
+      "fix-root-causes": ["加了个 try catch 就不报错了", "后来不复现了", "同样的问题又出现了", "直接吞掉了这个异常"],
+      "test-behavior-not-implementation": ["只是重构没改功能，测试全红了", "这条用例断言了私有方法", "逻辑写错了，用例还是绿的"],
+      "encode-lessons-in-structure": ["又踩了同样的坑", "同样的错又犯了", "强调了好几次，还是漏", "往 AGENTS.md 里再加一条"],
+      "sequence-verifiable-units": ["一口气改完，不知道是哪处坏了", "攒到最后一起提交", "改了几十个文件才跑测试"],
+    };
+    for (const [cardId, samples] of Object.entries(PER_RULE)) {
+      const rules = JSON.parse(fs.readFileSync(path.join(ROOT, "cards", `${cardId}.json`), "utf8")).triggers.colloquial;
+      assert.equal(samples.length, rules.length, `${cardId} 样例数与规则数不符`);
+      rules.forEach((src, i) => assert.match(samples[i], new RegExp(src, "i"), `${cardId} 第 ${i + 1} 条规则未命中：${samples[i]}`));
+    }
+  },
   "失败描述规则不把日常计数和正常接口约定当成概念": () => {
     const ORDINARY = {
       idempotence: ["最多重试两次", "超时了两次", "重启了两次电脑才好", "版本号每次发布前手工确认", "每次循环计数器加一"],
       "deep-module": ["调用方得自己处理错误码", "调用方需要自己处理 NOT_COVERED"],
+      "prove-it-works": ["这个接口应该没问题", "部署脚本理论上可以了", "大概好了吧"],
+      "fix-root-causes": ["现在不复现了，已定位到根因并补了回归测试", "把异常信息写进日志"],
+      "test-behavior-not-implementation": ["这次重构后测试全部通过", "新增了一个私有方法"],
+      "encode-lessons-in-structure": ["这次又出了这个问题", "说了很多次，还是没有回复", "又出了一个新版本"],
+      "sequence-verifiable-units": ["一次性把配置写好", "最后提交给评审"],
     };
     for (const [cardId, sentences] of Object.entries(ORDINARY)) {
       for (const s of sentences) {
@@ -192,11 +218,24 @@ const tests = {
     const dir = fixtureCards("cards-schema", "other.json", {
       tags: ["term"], triggers: { ...IDEMPOTENCE.triggers, active: ["("] }, quiz: { prompt: "p", options: "A" },
     });
-    const msgs = validate("--cards-dir", dir).out.errors.map((e) => e.msg).join("\n");
+    const msgs = msgsOf(dir);
     assert.match(msgs, /cardId 必须等于文件名/);
     assert.match(msgs, /非领域 tag：term/);
     assert.match(msgs, /正则无法编译/);
     assert.match(msgs, /quiz 需要/);
+  },
+  "原则卡按 cardId 可查，kind 缺省为概念卡（#248）": () => {
+    const { code, out } = canon("lookup", "--q", "prove-it-works");
+    assert.equal(code, 0);
+    assert.deepEqual(out.cards.map((c) => [c.cardId, c.kind]), [["prove-it-works", "principle"]]);
+    assert.equal(canon("lookup", "--q", "幂等").out.cards[0].kind, "concept", "卡片文件省略 kind 时输出补成 concept");
+  },
+  "schema 门禁拦截未知 kind、缺 derivedFrom 的原则卡、带 derivedFrom 的概念卡": () => {
+    const errsFor = (name, overrides) => msgsOf(fixtureCards(name, "idempotence.json", overrides));
+    assert.match(errsFor("cards-kind-bad", { kind: "rule" }), /kind 只能是/);
+    assert.match(errsFor("cards-kind-noderive", { kind: "principle" }), /principle 卡需要 derivedFrom/);
+    assert.match(errsFor("cards-kind-concept-derive", { derivedFrom: "pstack:principle-x" }), /只有 principle 卡可以写 derivedFrom/);
+    assert.equal(validate("--cards-dir", fixtureCards("cards-kind-ok", "idempotence.json", { kind: "principle", derivedFrom: "pstack:principle-x" })).code, 0);
   },
   "坏 JSON 卡片：validate 逐文件报 FAIL，canon 报 CARDS_INVALID": () => {
     const dir = fixtureCards("cards-broken", "idempotence.json", "{ not json");

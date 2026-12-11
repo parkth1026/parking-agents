@@ -45,7 +45,7 @@ description: engineering-canon / 共享工程知识底座
 只有一条路径：
 
 1. 用 `karpathy-llm-wiki` 的 Ingest 把来源收进参考层，跑它的 `validate-wiki` 确认零断链。非书籍来源用 `E{NNN}` 编号，引用格式 `（E001 §结论）`。
-2. 蒸馏成一张卡片，写到 `cards/<cardId>.json`。字段：`cardId`（等于文件名）、`conceptId`（规范英文原词，同 wiki 页标题）、可选 `sense`（同名多义时区分）、`zh`、`tags`（18 个领域 tag）、`evidence[{source, pages, wikiPage}]`、`triggers{colloquial[], active[], contextGuard?}`（正则字符串，按不区分大小写编译）、`actionConstraint`、`boundaryQuestion`、`counterExample`、可选 `quiz`。
+2. 蒸馏成一张卡片，写到 `cards/<cardId>.json`。字段：`cardId`（等于文件名）、`conceptId`（规范英文原词，同 wiki 页标题）、可选 `sense`（同名多义时区分）、`zh`、`tags`（18 个领域 tag）、`evidence[{source, pages, wikiPage}]`、`triggers{colloquial[], active[], contextGuard?}`（正则字符串，按不区分大小写编译）、`actionConstraint`、`boundaryQuestion`、`counterExample`、可选 `quiz`。工程原则（如「用真实产物证明可用」）写成 `kind: "principle"` 卡：`conceptId` 写原则名，`triggers.colloquial` 写该用这条原则的情境，并必填 `derivedFrom`（`<来源>:<原则名>`，如 `pstack:principle-prove-it-works`）；`kind` 缺省为 `concept`。
 3. 跑 `node scripts/validate-cards.mjs`。有参考层时它额外检查两件事：锚点 `B28 p.500` 必须原样出现在对应页里；卡片文字与对应页正文的公共片段不得超过 30 字（术语原词除外）。必须用自己的话写，不能搬原文。
 4. 跑 `node run-tests.mjs`，全绿才算写入完成。
 

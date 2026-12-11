@@ -1,0 +1,39 @@
+{
+  "cardId": "encode-lessons-in-structure",
+  "kind": "principle",
+  "derivedFrom": "pstack:principle-encode-lessons-in-structure",
+  "conceptId": "Encode Lessons in Structure",
+  "zh": "把教训写进结构",
+  "tags": [
+    "design",
+    "code-craft"
+  ],
+  "evidence": [
+    {
+      "source": "B09",
+      "pages": "156",
+      "wikiPage": "Forcing Function"
+    },
+    {
+      "source": "B22",
+      "pages": "87",
+      "wikiPage": "Define Errors Out Of Existence"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "(?:又|再次|第二次)(?:犯|踩)了?(?:同样|同一个|一样|这个)的?(?:错|坑)",
+      "(?:同样|同一个|一样)的(?:错|坑)(?:又|再次)(?:犯|踩|出现)",
+      "(?:提醒|说|讲|强调)了?(?:好几|很多|无数)(?:次|遍).{0,10}(?:还是|又|依然)(?:犯|错|漏|忘)",
+      "(?:在|往)\\s*(?:AGENTS\\.md|CLAUDE\\.md|SKILL\\.md|提示词|prompt).{0,8}(?:再|又)(?:加|补|写)"
+    ],
+    "active": [
+      "Encode Lessons in Structure",
+      "forcing function",
+      "强制函数"
+    ]
+  },
+  "actionConstraint": "同一类错误第二次出现时，不再追加文字提醒，改成让它无法发生或在出错当下就被拦住的结构：类型、校验脚本、门禁、默认值或接口语义。只有必须靠人判断、无法编码的教训才保留文字规则，并配一个失败样例。结构防线落地后删掉原来的文字提醒。",
+  "boundaryQuestion": "这条教训能不能写成一个在出错那一刻就失败的检查？写成之后，原来那句文字提醒还有什么存在理由？",
+  "counterExample": "第一次出现、还不知道会不会重复的偶发失误，先记录现象；为一次性事件建门禁只会把规则面做大。"
+}
