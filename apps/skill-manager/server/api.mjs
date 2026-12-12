@@ -91,7 +91,7 @@ function loadHistoryRecords() {
 
 function saveHistoryRecords(records) {
   atomicReplaceFile(historyFilePath(), (tmp) => {
-    writeFileSync(tmp, JSON.stringify(records, null, 2) + "\n", "utf8");
+    writeFileSync(tmp, `${JSON.stringify(records, null, 2)}\n`, "utf8");
   });
 }
 
@@ -285,7 +285,7 @@ export function buildSnapshot() {
 }
 
 function resolveRepoSkillDir(skillName) {
-  if (!cachedSkillDirByName || !cachedSkillDirByName.has(skillName)) {
+  if (!cachedSkillDirByName?.has(skillName)) {
     cachedSkillDirByName = new Map(discoverRepoSkills().map((s) => [s.name, s.dir]));
   }
   return cachedSkillDirByName.get(skillName) ?? null;

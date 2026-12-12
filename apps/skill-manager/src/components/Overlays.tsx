@@ -40,7 +40,6 @@ import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { cn } from "~/lib/utils";
 import {
   formatAgentNames,
-  formatAgentWriteDest,
   isFormalSkill,
   isSkillRemovable,
   resolveSkillScope,

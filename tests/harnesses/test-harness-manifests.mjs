@@ -180,22 +180,22 @@ test("every manifest carrying a version is registered in .version-bump.json", ()
 	}
 });
 
-// --- macOS *.command launchers must keep 100755 executable mode in Git -------
+// --- *.command launchers and .githooks/* must keep 100755 executable mode ----
 
-test("tracked *.command launchers carry 100755 executable mode in git index", () => {
-	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command"], {
+test("tracked *.command launchers and .githooks/* carry 100755 executable mode in git index", () => {
+	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command", ".githooks/*"], {
 		cwd: repoRoot,
 		encoding: "utf8",
 	}).trim();
 	const lines = out ? out.split(/\r?\n/) : [];
-	assert.ok(lines.length >= 3, `expected at least 3 tracked *.command launchers, got ${lines.length}`);
+	assert.ok(lines.length >= 4, `expected at least 4 tracked executable scripts, got ${lines.length}`);
 	for (const line of lines) {
 		const [meta, filePath] = line.split("\t");
 		const mode = meta.trim().split(/\s+/)[0];
 		assert.equal(
 			mode,
 			"100755",
-			`${filePath} has git mode ${mode}; run 'git update-index --chmod=+x ${filePath}' so macOS double-click works`
+			`${filePath} has git mode ${mode}; run 'git update-index --chmod=+x ${filePath}' so POSIX execution works`
 		);
 	}
 });

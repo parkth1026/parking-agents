@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { request } from "node:http";
@@ -30,7 +30,12 @@ import {
   uninstallRepoFromLocations,
   writePrompt,
 } from "../server/api.mjs";
-import { DEFAULT_MANAGER_PORT, startServer } from "../server/server.mjs";
+import {
+  DEFAULT_MANAGER_PORT,
+  probeLiveManagerInstance,
+  runtimeStateFilePath,
+  startServer,
+} from "../server/server.mjs";
 
 function withEnv(patch, fn) {
   const saved = {};
@@ -675,5 +680,74 @@ test("server port fallback: 固定首选端口定义合法，占用且开启 fal
   } finally {
     if (srv2) await new Promise((r) => srv2.server.close(r));
     await new Promise((r) => srv1.server.close(r));
+  }
+});
+
+test("frontend biome lint: apps/skill-manager 静态代码检查零错误", (t) => {
+  const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const biomeBin = join(appDir, "node_modules", "@biomejs", "biome", "bin", "biome");
+  if (!existsSync(biomeBin)) {
+    t.skip("apps/skill-manager/node_modules/@biomejs/biome 未安装，跳过 biome lint");
+    return;
+  }
+  const res = spawnSync(
+    process.execPath,
+    [biomeBin, "lint", "src", "server", "scripts", "test", "e2e"],
+    { cwd: appDir, encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, `apps/skill-manager biome lint 失败:\n${res.stdout}\n${res.stderr}`);
+});
+
+test("runtime lockfile & /api/health: 记录单实例存活状态、拒绝非法 Host 并在关闭后自动清理", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-runtime-lock-"));
+  const home = join(root, "home");
+  mkdirSync(home, { recursive: true });
+  try {
+    await withEnv({ PARKING_AGENTS_HOME: home }, async () => {
+      const lockPath = runtimeStateFilePath(home);
+      assert.equal(existsSync(lockPath), false);
+      assert.equal(await probeLiveManagerInstance(home), null);
+
+      const srv = await startServer({ port: 0, open: false, trackRuntime: true });
+      try {
+        assert.equal(existsSync(lockPath), true, "启用 trackRuntime 时应写出 skill-manager-runtime.json");
+        const rawRecord = JSON.parse(readFileSync(lockPath, "utf8"));
+        assert.equal(rawRecord.pid, process.pid);
+        assert.equal(rawRecord.port, srv.port);
+        assert.equal(Object.hasOwn(rawRecord, "token"), false, "运行时锁文件绝不能落盘会话令牌");
+
+        // 非法 Host 访问 /api/health 必须返回 421 防 DNS rebinding
+        const badHostStatus = await new Promise((resolvePromise, reject) => {
+          const req = request(
+            {
+              host: "127.0.0.1",
+              port: srv.port,
+              path: "/api/health",
+              method: "GET",
+              headers: { host: "evil.example.com" },
+            },
+            (res) => {
+              res.resume();
+              res.on("end", () => resolvePromise(res.statusCode));
+            },
+          );
+          req.on("error", reject);
+          req.end();
+        });
+        assert.equal(badHostStatus, 421);
+
+        const live = await probeLiveManagerInstance(home);
+        assert.ok(live, "probeLiveManagerInstance 应探测到存活实例");
+        assert.equal(live.port, srv.port);
+        assert.equal(live.pid, process.pid);
+      } finally {
+        await new Promise((r) => srv.server.close(r));
+      }
+
+      assert.equal(existsSync(lockPath), false, "服务关闭后应自动清理运行时锁文件");
+      assert.equal(await probeLiveManagerInstance(home), null);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

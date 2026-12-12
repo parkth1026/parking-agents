@@ -122,3 +122,7 @@ marimo/_lsp/
 .zcodeignore
 /artifacts
 /.upstream-sync/
+
+# Playwright local run artifacts inside apps/skill-manager
+/apps/skill-manager/test-results/
+/apps/skill-manager/playwright-report/

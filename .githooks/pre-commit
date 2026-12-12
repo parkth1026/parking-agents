@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# pre-commit — 暂存区里有技能目录的改动时，跑该技能自己的 check.mjs（语法＋测试＋技能结构校验）。
-#   暂存内容只有文档（.md 等）：跑 check.mjs --fast，只做语法检查，几秒。
-#   暂存内容含代码（.mjs/.js/.cjs/.py）：跑完整的 check.mjs。
-#   技能目录没有 check.mjs，或本机没有 node：放行。
-# 暂存区涉及上游同步（配置、转换器、第三方产物，含删除）时，另跑同步测试和 check：
-#   拦下手改的受管文件、被 .gitignore 吞掉的受管文件、改了转换器却没 rebuild。
+# pre-commit — 本地提交门禁（本仓不启用 GitHub Actions，所有机械门禁在此拦截）：
+#   1. 上游同步相关改动 -> npm run test:upstream-sync && npm run check:upstream-sync
+#   2. 安装器 / 技能管理台 / catalog / 启动脚本 / 插件清单改动 -> test:skill-manager + test-install-skills + test-harness-manifests + bump-version --check
+#   3. 暂存的技能 Markdown -> test-no-tool-names.mjs --paths（仅扫本次暂存文件，不受共享工作树其他未跟踪目录串扰）
+#   4. 暂存的技能目录 -> 优先 check.mjs（纯文档 --fast），无 check.mjs 时代码改动跑 run-tests.mjs、纯文档跑 quick-validate.mjs
 # 启用（仓库根执行一次）：git config core.hooksPath .githooks
 # 临时跳过：git commit --no-verify
 command -v node >/dev/null 2>&1 || exit 0
 root="$(git rev-parse --show-toplevel)" || exit 0
 failed=0
+
 sync_roots=(config/upstream-skills.json config/upstream-skills.lock.json skills/third-party third-party/upstream)
 if [ -f "$root/config/upstream-skills.json" ]; then
   extra_targets="$(node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const s of Object.values(c.sources??{}))if(typeof s.target==="string"&&!s.target.startsWith("skills/third-party/"))console.log(s.target)' "$root/config/upstream-skills.json" 2>/dev/null)"
@@ -25,7 +25,12 @@ for r in "${sync_roots[@]}"; do
   esac
 done
 sync_pattern="${sync_pattern})"
-if git -C "$root" diff --cached --name-only --diff-filter=ACMRD | grep -E "$sync_pattern" >/dev/null; then
+
+staged_all="$(git -C "$root" diff --cached --name-only -z --diff-filter=ACMRD | tr '\0' '\n')"
+staged_live="$(git -C "$root" diff --cached --name-only -z --diff-filter=ACMR | tr '\0' '\n')"
+[ -n "$staged_all" ] || exit 0
+
+if printf '%s\n' "$staged_all" | grep -E "$sync_pattern" >/dev/null; then
   echo "pre-commit: 上游同步 → npm run test:upstream-sync && npm run check:upstream-sync"
   if ! git -C "$root" diff --quiet -- "${sync_roots[@]}"; then
     echo "pre-commit: 上游同步配置、lock 或受管产物存在未暂存改动（暂存区与工作区不一致）："
@@ -37,13 +42,46 @@ if git -C "$root" diff --cached --name-only --diff-filter=ACMRD | grep -E "$sync
     failed=1
   fi
 fi
-staged="$(git diff --cached --name-only -z --diff-filter=ACMR | tr '\0' '\n')"
-skills="$(printf '%s\n' "$staged" | grep -E '^(skills/[^/]+/[^/]+|\.agents/skills/[^/]+)/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
-[ -n "$skills" ] || exit $failed
-while IFS= read -r skill; do
-  [ -f "$root/$skill/check.mjs" ] || continue
-  if printf '%s\n' "$staged" | grep -E "^$skill/.*\.(mjs|js|cjs|py)$" >/dev/null; then mode=""; else mode="--fast"; fi
-  echo "pre-commit: $skill → node check.mjs $mode"
-  ( unset $(git rev-parse --local-env-vars) && cd "$root/$skill" && node check.mjs $mode ) || failed=1
-done <<< "$skills"
+
+installer_pattern='^(apps/skill-manager/|config/catalog\.json|scripts/(agent-registry|skill-routing|install-skills|uninstall-skills|skill-manager|bump-version)\.mjs|tests/(skills/test-install-skills|harnesses/test-harness-manifests)\.mjs|[^/]+\.command$|\.githooks/|\.version-bump\.json|(\.claude-plugin|\.codex-plugin|\.cursor-plugin|\.kimi-plugin|\.agents/plugins)/|gemini-extension\.json)'
+if printf '%s\n' "$staged_all" | grep -E "$installer_pattern" >/dev/null; then
+  echo "pre-commit: 安装器与工作台门禁 → test:skill-manager + test-install-skills + test-harness-manifests + bump-version"
+  if ! ( unset $(git rev-parse --local-env-vars) && cd "$root" && npm run -s test:skill-manager && node tests/skills/test-install-skills.mjs >/dev/null && node --test tests/harnesses/test-harness-manifests.mjs && node scripts/bump-version.mjs --check >/dev/null ); then
+    failed=1
+  fi
+fi
+
+staged_skill_mds=()
+while IFS= read -r f; do
+  [ -n "$f" ] && staged_skill_mds+=("$f")
+done < <(printf '%s\n' "$staged_live" | grep -E '^(skills/|\.agents/skills/).*\.md$' || true)
+if [ "${#staged_skill_mds[@]}" -gt 0 ]; then
+  echo "pre-commit: 技能正文跨平台无工具名检查 (${#staged_skill_mds[@]} file(s))"
+  ( unset $(git rev-parse --local-env-vars) && cd "$root" && node tests/skills/test-no-tool-names.mjs --paths "${staged_skill_mds[@]}" ) || failed=1
+fi
+
+skills="$(printf '%s\n' "$staged_live" | grep -E '^(skills/[^/]+/[^/]+|\.agents/skills/[^/]+)/' | awk -F/ '{print $1"/"$2"/"$3}' | sort -u)"
+if [ -n "$skills" ]; then
+  quick_val="$root/skills/workflow/parking-skill-creator/scripts/quick-validate.mjs"
+  while IFS= read -r skill; do
+    [ -n "$skill" ] || continue
+    [ -d "$root/$skill" ] || continue
+    has_code=0
+    if printf '%s\n' "$staged_live" | grep -E "^$skill/.*\.(mjs|js|cjs|ts|tsx|py|sh)$" >/dev/null; then
+      has_code=1
+    fi
+    if [ -f "$root/$skill/check.mjs" ]; then
+      if [ "$has_code" -eq 1 ]; then mode=""; else mode="--fast"; fi
+      echo "pre-commit: $skill → node check.mjs $mode"
+      ( unset $(git rev-parse --local-env-vars) && cd "$root/$skill" && node check.mjs $mode ) || failed=1
+    elif [ "$has_code" -eq 1 ] && [ -f "$root/$skill/run-tests.mjs" ]; then
+      echo "pre-commit: $skill → node run-tests.mjs"
+      ( unset $(git rev-parse --local-env-vars) && cd "$root/$skill" && node run-tests.mjs ) || failed=1
+    elif [ -f "$root/$skill/SKILL.md" ] && [ -f "$quick_val" ] && [[ "$skill" != skills/third-party/* ]]; then
+      echo "pre-commit: $skill → quick-validate.mjs"
+      ( unset $(git rev-parse --local-env-vars) && cd "$root" && node "$quick_val" "$root/$skill" >/dev/null ) || failed=1
+    fi
+  done <<< "$skills"
+fi
+
 exit $failed

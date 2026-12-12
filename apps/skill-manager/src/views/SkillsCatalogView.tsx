@@ -471,7 +471,7 @@ export function BatchFloatingBar({
   const allInScope = scopeNames.length > 0 && scopeNames.every((n) => selected.has(n));
 
   return (
-    <div className="selbar" role="region" aria-label="批量操作">
+    <section className="selbar" aria-label="批量操作">
       <div className="flex items-center gap-2 text-[13px] mr-auto">
         <span className="font-semibold text-white">
           已选 {list.length} / 当前范围 {scopeNames.length}
@@ -537,7 +537,7 @@ export function BatchFloatingBar({
           安装{installable.length > 0 ? ` ${installable.length}` : ""}
         </button>
       </div>
-    </div>
+    </section>
   );
 }
 

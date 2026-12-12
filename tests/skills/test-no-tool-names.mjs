@@ -15,15 +15,41 @@
  * Run: node tests/skills/test-no-tool-names.mjs
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-// Scan both the release tree (skills/) and the project-level incubation tree (.agents/skills/)
-// so incubating skills obey the action-vocabulary invariant from day one.
 const scanRoots = [join(repoRoot, "skills"), join(repoRoot, ".agents", "skills")].filter(existsSync);
 
+function resolveCandidateFiles(argv) {
+	const pathsIdx = argv.indexOf("--paths");
+	if (pathsIdx !== -1) {
+		const rawPaths = argv.slice(pathsIdx + 1).filter((a) => !a.startsWith("--"));
+		const files = [];
+		for (const p of rawPaths) {
+			const abs = resolve(repoRoot, p);
+			if (!existsSync(abs)) continue;
+			const st = statSync(abs);
+			if (st.isDirectory()) files.push(...collectMarkdown(abs));
+			else if (abs.endsWith(".md")) files.push(abs);
+		}
+		return files;
+	}
+	if (argv.includes("--tracked")) {
+		const out = execFileSync("git", ["ls-files", "-z", "--", "skills", ".agents/skills"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+		});
+		return out
+			.split("\0")
+			.filter((rel) => rel.endsWith(".md"))
+			.map((rel) => join(repoRoot, rel))
+			.filter(existsSync);
+	}
+	return scanRoots.flatMap(collectMarkdown);
+}
 // Tool names that must not appear in a skill body, grouped by the harness whose
 // vocabulary they belong to.
 const DENIED = {
@@ -109,7 +135,7 @@ const ALLOWLIST = [
 
 const failures = [];
 
-for (const file of scanRoots.flatMap(collectMarkdown)) {
+for (const file of resolveCandidateFiles(process.argv.slice(2))) {
 	const rel = relative(repoRoot, file).replace(/\\/g, "/");
 	if (ALLOWLIST.some((prefix) => rel.startsWith(prefix))) continue;
 

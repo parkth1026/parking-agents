@@ -8,12 +8,13 @@
  *     额外允许由首页下发的同端口 HttpOnly; SameSite=Strict 会话 Cookie 以便原生 <img> 加载）。
  */
 
-import { createServer } from "node:http";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { userHome } from "../../../scripts/agent-registry.mjs";
 import {
   applyAgentSkills,
   buildSnapshot,
@@ -34,6 +35,78 @@ const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, "..", "dist");
 
 export const DEFAULT_MANAGER_PORT = 18420;
+
+export function runtimeStateFilePath(home = userHome()) {
+  return join(home, ".parking-agents", "skill-manager-runtime.json");
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function fetchLocalHealth(port, timeoutMs = 800) {
+  return new Promise((resolvePromise) => {
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/api/health",
+        method: "GET",
+        headers: { host: `127.0.0.1:${port}` },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          if (res.statusCode !== 200) {
+            resolvePromise(null);
+            return;
+          }
+          try {
+            resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch {
+            resolvePromise(null);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolvePromise(null);
+    });
+    req.on("error", () => resolvePromise(null));
+    req.end();
+  });
+}
+
+export async function probeLiveManagerInstance(home = userHome()) {
+  const stateFile = runtimeStateFilePath(home);
+  if (!existsSync(stateFile)) return null;
+  let record;
+  try {
+    record = JSON.parse(readFileSync(stateFile, "utf8"));
+  } catch {
+    rmSync(stateFile, { force: true });
+    return null;
+  }
+  if (!record || !isPidAlive(record.pid) || !Number.isInteger(record.port) || record.port <= 0) {
+    rmSync(stateFile, { force: true });
+    return null;
+  }
+  const health = await fetchLocalHealth(record.port);
+  if (health?.ok !== true || health.pid !== record.pid) {
+    rmSync(stateFile, { force: true });
+    return null;
+  }
+  return record;
+}
 
 function parseArgs(argv) {
   const opts = { port: DEFAULT_MANAGER_PORT, fallbackOnBusy: true, open: true, dev: false };
@@ -164,7 +237,9 @@ export function createApp({ token, getPort }) {
         return;
       }
       if (!url.pathname.startsWith("/api/")) return serveStatic(req, res, token);
-
+      if (req.method === "GET" && url.pathname === "/api/health") {
+        return sendJson(res, 200, { ok: true, pid: process.pid, port });
+      }
       const headerToken = req.headers["x-session-token"];
       if (!matchesTokenDigest(headerToken, token.length, expectedDigest)) {
         return sendJson(res, 401, { error: "缺少或错误的会话令牌", code: "unauthorized" });
@@ -219,7 +294,7 @@ export function createApp({ token, getPort }) {
   };
 }
 
-function openBrowser(url) {
+export function openBrowser(url) {
   const [cmd, args] =
     process.platform === "win32"
       ? ["cmd", ["/c", "start", "", url]]
@@ -232,7 +307,33 @@ function openBrowser(url) {
   }
 }
 
-export function startServer({ port = 0, fallbackOnBusy = false, open = true, dev = false } = {}) {
+function writeRuntimeRecord(record) {
+  const stateFile = runtimeStateFilePath();
+  mkdirSync(dirname(stateFile), { recursive: true });
+  writeFileSync(stateFile, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      if (!existsSync(stateFile)) return;
+      const cur = JSON.parse(readFileSync(stateFile, "utf8"));
+      if (cur?.pid === record.pid && cur?.port === record.port) {
+        rmSync(stateFile, { force: true });
+      }
+    } catch {
+    }
+  };
+  return cleanup;
+}
+
+export function startServer({
+  port = 0,
+  fallbackOnBusy = false,
+  open = true,
+  dev = false,
+  trackRuntime = false,
+} = {}) {
   const token = dev ? process.env.SKILL_MANAGER_TOKEN || "dev-token" : randomBytes(24).toString("base64url");
   let boundPort = port;
   const app = createApp({ token, getPort: () => boundPort });
@@ -250,6 +351,16 @@ export function startServer({ port = 0, fallbackOnBusy = false, open = true, dev
       server.listen(candidatePort, "127.0.0.1", () => {
         boundPort = server.address().port;
         const url = `http://127.0.0.1:${boundPort}/`;
+        if (trackRuntime && !dev) {
+          const cleanupRuntime = writeRuntimeRecord({
+            pid: process.pid,
+            port: boundPort,
+            url,
+            startedAt: new Date().toISOString(),
+          });
+          server.once("close", cleanupRuntime);
+          process.once("exit", cleanupRuntime);
+        }
         if (dev) console.log(`技能管理器 API（dev）: ${url}  令牌=${token}`);
         else {
           console.log(`技能管理器已启动: ${url}`);
@@ -265,7 +376,8 @@ export function startServer({ port = 0, fallbackOnBusy = false, open = true, dev
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    await startServer(parseArgs(process.argv.slice(2)));
+    const cliOpts = parseArgs(process.argv.slice(2));
+    await startServer({ ...cliOpts, trackRuntime: !cliOpts.dev });
   } catch (err) {
     console.error(`ERROR: ${err.message}`);
     process.exit(err.code === "EADDRINUSE" ? 1 : 2);

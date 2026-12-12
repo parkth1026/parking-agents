@@ -15,10 +15,14 @@ const children = [
   spawn(process.execPath, ["server/server.mjs", "--dev", "--port", env.SKILL_MANAGER_API_PORT], { cwd: appDir, env, stdio: "inherit" }),
   spawn("npx", ["vite"], { cwd: appDir, env, stdio: "inherit", shell: process.platform === "win32" }),
 ];
-const stop = () => children.forEach((c) => c.kill());
+const stop = () => {
+  for (const c of children) c.kill();
+};
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
-children.forEach((c) => c.on("exit", (code) => {
-  stop();
-  process.exitCode = code ?? 0;
-}));
+for (const c of children) {
+  c.on("exit", (code) => {
+    stop();
+    process.exitCode = code ?? 0;
+  });
+}
