@@ -10,7 +10,7 @@
 
 ## Driving it with Node
 
-Preconditions: 仅在驱动新建的临时用户目录中，已有本仓 why 链接和外部技能。执行 `node scripts/uninstall-skills.mjs --target agents`。重新列出目录，并打开外部 SKILL.md 与卸载前比较。
+Preconditions: 仅在驱动新建的临时用户目录中，已有本仓 wayfinder 链接和外部技能。执行 `node scripts/uninstall-skills.mjs --target agents`。重新列出目录，并打开外部 SKILL.md 与卸载前比较。
 
 ## Gotchas
 

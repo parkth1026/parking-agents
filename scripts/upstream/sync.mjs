@@ -4,7 +4,6 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { convert } from './adapters.mjs';
-import { runtimeInputs } from './runtime.mjs';
 import { discoverSkills } from '../skill-links.mjs';
 
 const statePath = 'config/upstream-skills.lock.json';
@@ -22,7 +21,7 @@ export const gitEnv = {
   GIT_TERMINAL_PROMPT: '0'
 };
 const git = (root, args, options = {}) => execFileSync('git', ['-C', root, ...args], { env: gitEnv, windowsHide: true, maxBuffer: 128 * 1024 * 1024, ...options });
-const toolHash = () => hash(Buffer.concat([...['sync.mjs', 'adapters.mjs', '../skill-links.mjs'].map(p => new URL(p, import.meta.url)), ...runtimeInputs].map(p => fs.readFileSync(p))));
+const toolHash = () => hash(Buffer.concat(['sync.mjs', 'adapters.mjs', '../skill-links.mjs'].map(p => fs.readFileSync(new URL(p, import.meta.url)))));
 const fold = p => p.normalize('NFC').toLowerCase();
 
 /** Refuse traversal and Windows special names in a POSIX-style relative path. */

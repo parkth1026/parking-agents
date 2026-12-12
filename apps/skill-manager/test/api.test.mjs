@@ -611,7 +611,7 @@ test("catalog integrity: 正式技能 100% 归入套装或单技能分类、无�
   const catalogPath = join(repoRoot, "config", "catalog.json");
   assert.equal(existsSync(catalogPath), true, "缺少 config/catalog.json");
   const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
-  assert.equal(Array.isArray(catalog.suites) && catalog.suites.length === 5, true, "catalog.json 应定义 5 套核心套装");
+  assert.equal(Array.isArray(catalog.suites) && catalog.suites.length === 4, true, "catalog.json 应定义 4 套核心套装");
   assert.equal(Array.isArray(catalog.categories) && catalog.categories.length === 6, true, "catalog.json 应定义 6 大业务分类");
 
   const allSkills = discoverRepoSkills();

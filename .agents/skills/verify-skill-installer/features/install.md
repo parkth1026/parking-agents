@@ -10,10 +10,10 @@
 
 ## Driving it with Node
 
-Preconditions: 使用本轮已核对的临时用户目录。运行 `node scripts/install-skills.mjs --target agents --skills why`，从目标位置解析链接并打开 SKILL.md，与本仓来源逐字节比较。重复执行并核对同一目标。请求不存在的名字应返回非零且原安装仍可读。
+Preconditions: 使用本轮已核对的临时用户目录。运行 `node scripts/install-skills.mjs --target agents --skills wayfinder`，从目标位置解析链接并打开 SKILL.md，与本仓来源逐字节比较。重复执行并核对同一目标。请求不存在的名字应返回非零且原安装仍可读。
 
 ## Gotchas
 
 目录存在不能证明链接指向这个工作区。多个开发副本可能提供同名技能。
 
-常规安装开始前，驱动先卸载按名安装的链接并读回目录，确认只剩原有外部技能。随后执行 `node scripts/install-skills.mjs --target agents --set default`，检查每个 pstack 技能都指回本仓来源且正文一致，并检查 Matt 的 Wayfinder 也进入同一个安装目标。这样能发现只影响全新安装的遗漏。
+常规安装开始前，驱动先卸载按名安装的链接并读回目录，确认只剩原有外部技能。随后执行 `node scripts/install-skills.mjs --target agents --set default`，检查每个第三方来源的代表技能（如 Matt 的 wayfinder、shadcn）都指回本仓来源。这样能发现只影响全新安装的遗漏。

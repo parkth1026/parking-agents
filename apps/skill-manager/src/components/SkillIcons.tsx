@@ -145,17 +145,6 @@ const SUITE_SVGS: Record<string, { bg: string; fg: string; svg: React.ReactNode 
       </svg>
     ),
   },
-  pstack: {
-    bg: "#EEF2FF",
-    fg: "#4338CA",
-    svg: (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="size-full">
-        <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
-        <path d="m3 12 9 4.5 9-4.5" />
-        <path d="m3 16.5 9 4.5 9-4.5" />
-      </svg>
-    ),
-  },
   "mattpocock-skills": {
     bg: "#ECFDF5",
     fg: "#047857",
@@ -361,7 +350,6 @@ const GROUP_FALLBACKS: Record<string, [LucideComp, string, string]> = {
   writing: [BookOpenIcon, "#ECFDF5", "#047857"],
   ai: [BotIcon, "#EFF6FF", "#2563EB"],
   workflow: [GitForkIcon, "#FEF3C7", "#B45309"],
-  pstack: [LayersIcon, "#EEF2FF", "#4338CA"],
   "mattpocock-skills": [ScissorsIcon, "#ECFDF5", "#047857"],
   "ui-ux-pro-max-skill": [PaletteIcon, "#FFF1F2", "#BE123C"],
   maturity: [ArchiveIcon, "#F4F4F5", "#71717A"],

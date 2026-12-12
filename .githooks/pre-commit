@@ -17,7 +17,7 @@ if [ -f "$root/config/upstream-skills.json" ]; then
     while IFS= read -r t; do [ -n "$t" ] && sync_roots+=("$t"); done <<< "$extra_targets"
   fi
 fi
-sync_pattern='^(config/upstream-skills|scripts/upstream/|scripts/sync-upstream-skills\.mjs|scripts/skill-links\.mjs|\.agents/skills/upstream-skills/|tests/skills/test-(upstream-sync|pstack-runtime)\.mjs'
+sync_pattern='^(config/upstream-skills|scripts/upstream/|scripts/sync-upstream-skills\.mjs|scripts/skill-links\.mjs|\.agents/skills/upstream-skills/|tests/skills/test-upstream-sync\.mjs'
 for r in "${sync_roots[@]}"; do
   case "$r" in
     config/upstream-skills*) ;;

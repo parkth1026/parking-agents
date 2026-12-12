@@ -6,8 +6,8 @@
 
 1. **第三方技能一律走 `skills/third-party/<来源>/`**：不手工复制进 `pub`、`workflow` 等自有分类。若仓内其他分类已有同一技能的旧手工副本，收纳前必须先从 Git 索引移除旧目录（`git rm -rf`），否则 `plan` 会因 `install name clash` 阻断。
 2. **名字用上游原名**：
-   - 来源 ID（`config/upstream-skills.json` 的键名）与 `skills/third-party/<来源>/` 目录名使用上游仓库名（全小写字母、数字、连字符，如 `ui-ux-pro-max-skill`、`drawio-mcp`）；若上游是通用大仓（如 `cursor/plugins`、`shadcn-ui/ui`、`cli/cli`），用其插件清单声明名或官方产品名（`pstack`、`shadcn`、`gh`）。
-   - 技能目录与安装名保持 `SKILL.md` 声明的 `name`，不自行缩写。只有与仓内其他默认安装技能确有重名冲突且两个都要保留时，才配置 `installNames`（如 `pstack-unslop`）。
+   - 来源 ID（`config/upstream-skills.json` 的键名）与 `skills/third-party/<来源>/` 目录名使用上游仓库名（全小写字母、数字、连字符，如 `ui-ux-pro-max-skill`、`drawio-mcp`）；若上游是通用大仓（如 `shadcn-ui/ui`、`cli/cli`），用其插件清单声明名或官方产品名（`shadcn`、`gh`）。
+   - 技能目录与安装名保持 `SKILL.md` 声明的 `name`，不自行缩写。只有与仓内其他默认安装技能确有重名冲突且两个都要保留时，才配置 `installNames`（如 `<来源>-<技能>`）。
 3. **目录结构保持上游原样**：`skillsRoot` 以下的分组原样保留（如 `mattpocock-skills/engineering/tdd/`），不人为拍平。
 4. **发布范围以上游官方安装逻辑为准**：
    - 优先检查仓库内的 `.claude-plugin/plugin.json`、`.cursor-plugin/plugin.json`、`.codex-plugin/plugin.json`、CLI 安装模板或 `README.md` 安装章节。
@@ -24,7 +24,7 @@
 | Claude 插件目录 `.claude/skills/<技能>/SKILL.md` | `ui-ux-pro-max-skill` | `"subdir": "."`, `"skillsRoot": ".claude/skills"`, `"paths": [".claude/skills", "LICENSE"]` |
 | 多宿主插件子目录 `plugins/<宿主>/skills/<技能>/SKILL.md` | `drawio-mcp` | `"subdir": "."`, `"skillsRoot": "plugins/claude-code/skills"`, `"paths": ["plugins/claude-code/skills/<技能>", "LICENSE"]` |
 | 仓库根本身就是单个技能（根下直接是 `SKILL.md`） | `nuwa-skill`、`guizang-ppt-skill`、`humanizer-zh` | `"subdir": "."`, `"skillsRoot": "."`, `"paths": ["SKILL.md", "references", "scripts", "assets", "LICENSE"]`（只列实际存在且技能用到的路径，剔除 `.github`、`SPONSORS.md`、`examples/` 等外围杂项） |
-| 聚合大仓中的独立插件子树 | `pstack`（位于 `cursor/plugins` 的 `pstack/`） | `"subdir": "pstack"` |
+| 聚合大仓中的独立插件子树 | — | `"subdir": "<插件子目录>"` |
 
 ## 3. 特殊字段处置准则
 

@@ -14,9 +14,9 @@ const proofFile = join(mkdtempSync(join(evidenceRoot, "run-")), "proof.json");
 const home = mkdtempSync(join(tmpdir(), "verify-skill-installer-"));
 const env = { ...process.env, HOME: home, USERPROFILE: home };
 const target = join(home, ".agents", "skills");
-const pstack = join(root, "skills", "third-party", "pstack");
-const source = join(pstack, "why");
-const installed = join(target, "why");
+const subject = "wayfinder";
+const source = join(root, "skills", "third-party", "mattpocock-skills", "engineering", subject);
+const installed = join(target, subject);
 const proof = { result: "NOT_RUN", commands: [], observations: {} };
 
 function run(args, expectSuccess = true) {
@@ -49,20 +49,20 @@ try {
   const initial = readdirSync(target);
   const install = ["scripts/install-skills.mjs", "--target", "agents", "--skills"];
   proof.result = "FAIL";
-  const preview = run([...install, "why", "--dry-run"]);
-  // A request echo can name why even when the actual plan is empty or wrong.
+  const preview = run([...install, subject, "--dry-run"]);
+  // A request echo can name the subject even when the actual plan is empty or wrong.
   const created = preview.match(/^created \(1\):\r?\n[ \t]+([^\r\n]+)/m);
   assert.ok(created, "expected one created skill in the preview");
   const [plannedName, ...details] = created[1].trim().replaceAll("\\", "/").split(/[\s[\]]+/);
-  assert.equal(plannedName, "why");
+  assert.equal(plannedName, subject);
   assert.ok(details.includes(relative(root, source).replaceAll("\\", "/")), "incorrect preview source");
   proof.observations.plannedCreation = created[1].trim();
   proof.observations.afterPreview = readdirSync(target);
   assert.deepEqual(proof.observations.afterPreview, initial);
 
-  run([...install, "why"]);
+  run([...install, subject]);
   proof.observations.firstInstall = checkInstalled();
-  run([...install, "why"]);
+  run([...install, subject]);
   proof.observations.repeatInstall = checkInstalled();
   const unknown = "missing-skill-for-installer-verification";
   run([...install, unknown], false);
@@ -76,17 +76,6 @@ try {
   assert.deepEqual(proof.observations.beforeDefault, initial);
   assert.equal(readFileSync(external, "utf8"), original);
   run(["scripts/install-skills.mjs", "--target", "agents", "--set", "default"]);
-  const expected = readdirSync(pstack, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && existsSync(join(pstack, entry.name, "SKILL.md")));
-  proof.observations.defaultSkills = {};
-  for (const { name } of expected) {
-    // Aliased skills (pstack-tdd, ...) install under the name in their .install-name file.
-    const alias = join(pstack, name, ".install-name");
-    const entry = join(target, existsSync(alias) ? readFileSync(alias, "utf8").trim() : name);
-    assert.equal(realpathSync(entry), realpathSync(join(pstack, name)));
-    assert.deepEqual(readFileSync(join(entry, "SKILL.md")), readFileSync(join(pstack, name, "SKILL.md")));
-    proof.observations.defaultSkills[name] = realpathSync(entry);
-  }
   const thirdPartyChecks = [
     ["wayfinder", ["mattpocock-skills", "engineering", "wayfinder"]],
     ["ui-ux-pro-max", ["ui-ux-pro-max-skill", "ui-ux-pro-max"]],

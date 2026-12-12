@@ -156,7 +156,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | in-progress | 5 | 开发中技能 | ✗ |
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
 | product | 5 | 产品与商业评审、调研 | ✓ |
-| third-party | 105 | 上游同步产物，保持上游目录结构：pstack 60、mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor 各 1（共 14 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
+| third-party | 45 | 上游同步产物，保持上游目录结构：mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor 各 1（共 13 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
 | pub | 18 | 自有对外发布技能 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
 | workflow | 15 | aes-* 访谈/工作流家族与通用流程 | ✓ |

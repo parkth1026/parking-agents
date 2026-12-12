@@ -1,6 +1,6 @@
 # 第三方技能上游同步
 
-关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型；项目级技能 `.agents/skills/upstream-skills/` 封装了新仓收纳、远端巡检与版本升级流程。当前来源（14 个）：pstack、mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor。
+关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型；项目级技能 `.agents/skills/upstream-skills/` 封装了新仓收纳、远端巡检与版本升级流程。当前来源（13 个）：mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor。
 
 ## 来源接入原则
 
@@ -25,12 +25,12 @@
 先在参考仓库完成你自己的 Git 更新，再指定要采用的 commit：
 
 ```powershell
-node scripts/sync-upstream-skills.mjs plan --source pstack --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins' --ref <commit> --out .upstream-sync/pstack-plan.json
-node scripts/sync-upstream-skills.mjs apply --plan .upstream-sync/pstack-plan.json
-node scripts/sync-upstream-skills.mjs check --source pstack --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins'
+node scripts/sync-upstream-skills.mjs plan --source mattpocock-skills --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --ref <commit> --out .upstream-sync/mattpocock-skills-plan.json
+node scripts/sync-upstream-skills.mjs apply --plan .upstream-sync/mattpocock-skills-plan.json
+node scripts/sync-upstream-skills.mjs check --source mattpocock-skills --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills'
 ```
 
-Matt 使用相同流程，`--source mattpocock-skills`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills`。
+其他来源使用相同流程，换成各自的 `--source` 与参考根。
 
 nuwa-skill 的仓库根就是 `huashu-nuwa` 技能，锁 `v2.0.2`；`paths` 只取 SKILL.md 及它链接到的 `references`、`scripts`、`COMMUNITY.md`、`CONTRIBUTING.md`、`LICENSE`。上游 README 让人按需复制 `examples/` 里的人物技能，所以不同步也不安装；发布技能内再出现 SKILL.md 时同步报 `Nested skill` 并停下。
 
@@ -58,7 +58,7 @@ node scripts/sync-upstream-skills.mjs rebuild --source all --apply  # 审过上�
 
 ## 新机器和 CI
 
-普通使用者拉取本仓即可获得已经适配的产物，不必获取两个参考仓库。
+普通使用者拉取本仓即可获得已经适配的产物，不必获取参考仓库。
 
 ```powershell
 node scripts/sync-upstream-skills.mjs check --source all
@@ -68,8 +68,8 @@ node --test tests/skills/test-upstream-sync.mjs
 第一条检查本地完整性，也核对每个受管文件都在 git 索引里：上游带来的 `.coverage`、`__pycache__` 一类文件会被 `.gitignore` 挡住，新克隆就会缺文件，这时按提示 `git add -f`，或者用 `exclude` 排除。它不表示已联网重建上游。`npm test` 包含这两步；pre-commit 在暂存区涉及同步配置、转换器或第三方产物时自动运行它们。需要重建时：
 
 ```powershell
-node scripts/sync-upstream-skills.mjs fetch --source pstack
-node scripts/sync-upstream-skills.mjs check --source pstack --source-root .upstream-sync/cache/pstack.git
+node scripts/sync-upstream-skills.mjs fetch --source mattpocock-skills
+node scripts/sync-upstream-skills.mjs check --source mattpocock-skills --source-root .upstream-sync/cache/mattpocock-skills.git
 ```
 
 `fetch` 使用无 Blob 裸克隆（`--bare --filter=blob:none`，仅映射 `heads` 与 `tags`，跳过 PR 引用），在 `plan` 读取目标路径时按需单包预取目标 Blob，不改变已采用版本，也不会对大型主仓（如 `shadcn-ui/ui`）拉取数百 MB 无关历史。计划也可以直接使用缓存目录。查询各来源是否落后上游远端（免克隆，通过 `git ls-remote` 比对锁定 commit/tag 与远端最新 tag/HEAD）：
@@ -81,24 +81,24 @@ node scripts/sync-upstream-skills.mjs status --source all
 完整真实历史升级演练：
 
 ```powershell
-node scripts/verify-upstream-sync.mjs --pstack-root 'G:\GIT\AI_WorkFlow_ref\0.skills\cursor-plugins' --mattpocock-skills-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --out .upstream-sync/rehearsal.json
+node scripts/verify-upstream-sync.mjs --mattpocock-skills-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --out .upstream-sync/rehearsal.json
 ```
 
 ## 安装名与调用关系
 
-源码目录保持 `tdd`、`teach`、`unslop`，只有 pstack 三个技能的声明与安装名分别为 `pstack-tdd`、`pstack-teach`、`pstack-unslop`。`.install-name` 是安装器读取的显式映射；不存在该文件时保持原有目录命名方式。
+两个来源的技能重名且都要保留时，用来源配置的 `installNames` 给其中一方改安装名。源码目录保持原名，同步时写入 `.install-name`，安装器按它安装；不存在该文件时保持原有目录命名方式。当前没有来源使用 `installNames`。
 
-因此 `../tdd/SKILL.md` 仍指向同一来源的目录，Matt 的 `tdd`、`teach` 和 `third-party/unslop` 的 `unslop` 可以同时保留。转换器只改写已知形式的技能调用，保留普通英语、历史链接和原始目录引用；静态资源引用按来源到产物的路径映射重定位。
+改名后 `../tdd/SKILL.md` 这类相对链接仍指向同一来源的目录。转换器只改写已知形式的技能调用，保留普通英语、历史链接和原始目录引用；静态资源引用按来源到产物的路径映射重定位。
 
 新增的未分类斜杠引用阻断更新。`reviewedSlashTokens` 记录为什么该词是外部能力、宿主指令或示例路径；列入表中不代表这个能力已在当前宿主可用。动态路径会列在报告里，不能用静态路径检查冒充实机验证。
 
-已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。例如 automate-me 的描述中 `create-skill + unslop` 也需要指向 pstack 的写作技能，而非 `third-party/unslop` 的界面技能。
+已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。当前只有 ui-ux-pro-max-skill 的 SKILL.md 用到补丁。
 
 ## 支持边界
 
-原版内容、静态引用与安装验证和技能行为验证分开报告。pstack 的 60 个顶层技能随安装源提供；22 个 playbook 随 poteto-mode 保留。2 个 agent 与 Benny 的 3 个内嵌技能、模板和指南完整留在来源快照中。
+原版内容、静态引用与安装验证和技能行为验证分开报告。同步只保证产物与锁定版本一致、静态引用可解析，不代表技能在各宿主上的行为已验收。
 
-同步脚本生成 Codex 运行时适配与两个角色文档；通过 `node scripts/pstack-runtime.mjs install-agents --workspace <项目>` 注册项目角色，后续继续读取同步后的角色源。实际调用、模型检查和复跑入口见 [运行时验收](skill-upstream-runtime.md)。其他宿主、跨厂商面板与自动化能力仍需单独验收，Benny 保持休眠。
+本仓不收录 pstack，需要时使用 pstack-orca。今后收录第三方技能，优先用指向第三方仓库的链接安装，不在本仓保存副本。
 
 ## 失败恢复
 

@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { runtimeFiles, runtimeBootstrap } from './runtime.mjs';
 import { declaredName } from '../skill-links.mjs';
 
 export const adapterVersion = 5;
@@ -110,14 +109,6 @@ export function convert(source, files) {
     for (const dir of selectedSet) {
       const hasOwn = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'].some(name => outputs.has(`${source.target}/${dir}/${name}`));
       if (!hasOwn) add(`${source.target}/${dir}/${rootLicense}`, files.get(rootLicense), rootLicense);
-    }
-  }
-  if (source.runtime === 'codex') {
-    for (const [p, bytes] of runtimeFiles(source, files, names)) add(p, bytes);
-    for (const item of names) {
-      const file = `${item.directory}/SKILL.md`;
-      outputs.set(file, Buffer.from(runtimeBootstrap(outputs.get(file).toString('utf8'))));
-      references.push({ from: file, to: `${source.target}/runtime/HOST.md` });
     }
   }
   return {
