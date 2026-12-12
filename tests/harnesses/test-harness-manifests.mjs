@@ -14,10 +14,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const readJSON = (rel) => JSON.parse(readFileSync(join(repoRoot, rel), "utf8"));
@@ -176,6 +176,26 @@ test("every manifest carrying a version is registered in .version-bump.json", ()
 		assert.ok(
 			registered.has(path),
 			`${path} has a version field but is not in .version-bump.json — it would ship stale`
+		);
+	}
+});
+
+// --- macOS *.command launchers must keep 100755 executable mode in Git -------
+
+test("tracked *.command launchers carry 100755 executable mode in git index", () => {
+	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command"], {
+		cwd: repoRoot,
+		encoding: "utf8",
+	}).trim();
+	const lines = out ? out.split(/\r?\n/) : [];
+	assert.ok(lines.length >= 3, `expected at least 3 tracked *.command launchers, got ${lines.length}`);
+	for (const line of lines) {
+		const [meta, filePath] = line.split("\t");
+		const mode = meta.trim().split(/\s+/)[0];
+		assert.equal(
+			mode,
+			"100755",
+			`${filePath} has git mode ${mode}; run 'git update-index --chmod=+x ${filePath}' so macOS double-click works`
 		);
 	}
 });

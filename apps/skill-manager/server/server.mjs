@@ -33,12 +33,16 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, "..", "dist");
 
+export const DEFAULT_MANAGER_PORT = 18420;
+
 function parseArgs(argv) {
-  const opts = { port: 0, open: true, dev: false };
+  const opts = { port: DEFAULT_MANAGER_PORT, fallbackOnBusy: true, open: true, dev: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--port") opts.port = Number(argv[++i]);
-    else if (a === "--no-open") opts.open = false;
+    if (a === "--port") {
+      opts.port = Number(argv[++i]);
+      opts.fallbackOnBusy = false;
+    } else if (a === "--no-open") opts.open = false;
     else if (a === "--dev") {
       opts.dev = true;
       opts.open = false;
@@ -228,24 +232,35 @@ function openBrowser(url) {
   }
 }
 
-export function startServer({ port = 0, open = true, dev = false } = {}) {
+export function startServer({ port = 0, fallbackOnBusy = false, open = true, dev = false } = {}) {
   const token = dev ? process.env.SKILL_MANAGER_TOKEN || "dev-token" : randomBytes(24).toString("base64url");
   let boundPort = port;
-  const server = createServer(createApp({ token, getPort: () => boundPort }));
-  return new Promise((resolvePromise, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      boundPort = server.address().port;
-      const url = `http://127.0.0.1:${boundPort}/`;
-      if (dev) console.log(`技能管理器 API（dev）: ${url}  令牌=${token}`);
-      else {
-        console.log(`技能管理器已启动: ${url}`);
-        console.log("按 Ctrl+C 退出。");
-        if (open) openBrowser(url);
-      }
-      resolvePromise({ server, port: boundPort, token, url });
+  const app = createApp({ token, getPort: () => boundPort });
+
+  const listenOn = (candidatePort, allowFallback) =>
+    new Promise((resolvePromise, reject) => {
+      const server = createServer(app);
+      server.once("error", (err) => {
+        if (allowFallback && candidatePort > 0 && (err.code === "EADDRINUSE" || err.code === "EACCES")) {
+          resolvePromise(listenOn(0, false));
+          return;
+        }
+        reject(err);
+      });
+      server.listen(candidatePort, "127.0.0.1", () => {
+        boundPort = server.address().port;
+        const url = `http://127.0.0.1:${boundPort}/`;
+        if (dev) console.log(`技能管理器 API（dev）: ${url}  令牌=${token}`);
+        else {
+          console.log(`技能管理器已启动: ${url}`);
+          console.log("按 Ctrl+C 退出。");
+          if (open) openBrowser(url);
+        }
+        resolvePromise({ server, port: boundPort, token, url });
+      });
     });
-  });
+
+  return listenOn(port, fallbackOnBusy);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

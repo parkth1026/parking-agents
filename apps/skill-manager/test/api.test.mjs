@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { request } from "node:http";
+import { fileURLToPath } from "node:url";
 import {
   AGENTS,
   SKILL_LOCATIONS,
@@ -28,7 +30,7 @@ import {
   uninstallRepoFromLocations,
   writePrompt,
 } from "../server/api.mjs";
-import { startServer } from "../server/server.mjs";
+import { DEFAULT_MANAGER_PORT, startServer } from "../server/server.mjs";
 
 function withEnv(patch, fn) {
   const saved = {};
@@ -597,5 +599,81 @@ test("revealInFileManager & POST /api/fs/reveal: 白名单目录定位、父目�
   } finally {
     if (srv) await new Promise((r) => srv.server.close(r));
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("catalog integrity: 正式技能 100% 归入套装或单技能分类、无重复或悬空引用、零脚手架废话泄露", () => {
+  const catalogPath = join(repoRoot, "config", "catalog.json");
+  assert.equal(existsSync(catalogPath), true, "缺少 config/catalog.json");
+  const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+  assert.equal(Array.isArray(catalog.suites) && catalog.suites.length === 5, true, "catalog.json 应定义 5 套核心套装");
+  assert.equal(Array.isArray(catalog.categories) && catalog.categories.length === 6, true, "catalog.json 应定义 6 大业务分类");
+
+  const allSkills = discoverRepoSkills();
+  const allNames = new Set(allSkills.map((s) => s.name));
+  const formalNames = new Set(
+    allSkills.filter((s) => s.category !== "deprecated" && s.category !== "in-progress").map((s) => s.name),
+  );
+
+  const assigned = new Map();
+  for (const suite of catalog.suites) {
+    for (const name of suite.skills) {
+      assert.equal(allNames.has(name), true, `套装 ${suite.id} 引用了不存在的技能: ${name}`);
+      assert.equal(assigned.has(name), false, `技能 ${name} 重复归属: ${assigned.get(name)} vs suite:${suite.id}`);
+      assigned.set(name, `suite:${suite.id}`);
+    }
+  }
+  for (const cat of catalog.categories) {
+    for (const name of cat.skills) {
+      assert.equal(allNames.has(name), true, `分类 ${cat.id} 引用了不存在的技能: ${name}`);
+      assert.equal(assigned.has(name), false, `技能 ${name} 重复归属: ${assigned.get(name)} vs category:${cat.id}`);
+      assigned.set(name, `category:${cat.id}`);
+    }
+  }
+  for (const name of formalNames) {
+    assert.equal(assigned.has(name), true, `正式技能 ${name} 未归入 config/catalog.json 的任何套装或业务分类`);
+  }
+
+  const snap = buildSnapshot();
+  const placeholderRe = /^Create and use the .+ skill\.?$/i;
+  for (const sk of snap.repo.skills) {
+    const summary = (sk.summary ?? sk.shortDescription ?? "").trim();
+    assert.ok(summary.length >= 8, `技能 ${sk.name} 缺少有效展示摘要`);
+    assert.equal(placeholderRe.test(summary), false, `技能 ${sk.name} 泄露了脚手架占位语: ${summary}`);
+  }
+  for (const recName of snap.catalog.recommended?.skills ?? []) {
+    assert.equal(formalNames.has(recName), true, `推荐清单包含非正式或不存在的技能: ${recName}`);
+  }
+});
+
+test("frontend typecheck: apps/skill-manager 前端 TypeScript 契约零类型漂移", (t) => {
+  const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const tscBin = join(appDir, "node_modules", "typescript", "bin", "tsc");
+  if (!existsSync(tscBin)) {
+    t.skip("apps/skill-manager/node_modules 未安装，跳过前端 tsc 检查");
+    return;
+  }
+  const res = spawnSync(process.execPath, [tscBin, "--noEmit", "-p", join(appDir, "tsconfig.json")], {
+    cwd: appDir,
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, `apps/skill-manager tsc --noEmit 失败:\n${res.stdout}\n${res.stderr}`);
+});
+
+test("server port fallback: 固定首选端口定义合法，占用且开启 fallbackOnBusy 时自动回退可用端口", async () => {
+  assert.equal(DEFAULT_MANAGER_PORT, 18420);
+  const srv1 = await startServer({ port: 0, open: false });
+  let srv2 = null;
+  try {
+    await assert.rejects(
+      () => startServer({ port: srv1.port, fallbackOnBusy: false, open: false }),
+      (err) => err.code === "EADDRINUSE",
+    );
+    srv2 = await startServer({ port: srv1.port, fallbackOnBusy: true, open: false });
+    assert.notEqual(srv2.port, srv1.port, "端口占用且 fallbackOnBusy=true 时应自动回退到新可用端口");
+    assert.ok(srv2.port > 0);
+  } finally {
+    if (srv2) await new Promise((r) => srv2.server.close(r));
+    await new Promise((r) => srv1.server.close(r));
   }
 });

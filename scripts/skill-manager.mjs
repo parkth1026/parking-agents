@@ -50,11 +50,13 @@ const sourcesAt = Math.max(
 if (!existsSync(join(appDir, "node_modules"))) npm("install", "--no-audit", "--no-fund");
 if (rebuild || builtAt === 0 || sourcesAt > builtAt) npm("run", "build");
 
-const { startServer } = await import(pathToFileURL(join(appDir, "server", "server.mjs")).href);
-const opts = { port: 0, open: true };
+const { DEFAULT_MANAGER_PORT, startServer } = await import(pathToFileURL(join(appDir, "server", "server.mjs")).href);
+const opts = { port: DEFAULT_MANAGER_PORT, fallbackOnBusy: true, open: true };
 for (let i = 0; i < serverArgs.length; i++) {
-  if (serverArgs[i] === "--port") opts.port = Number(serverArgs[++i]);
-  else if (serverArgs[i] === "--no-open") opts.open = false;
+  if (serverArgs[i] === "--port") {
+    opts.port = Number(serverArgs[++i]);
+    opts.fallbackOnBusy = false;
+  } else if (serverArgs[i] === "--no-open") opts.open = false;
   else {
     console.error(`ERROR: 未知参数 ${serverArgs[i]}（可用: --port <n> --no-open --rebuild）`);
     process.exit(2);
