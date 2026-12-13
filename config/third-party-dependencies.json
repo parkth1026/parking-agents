@@ -1,0 +1,576 @@
+{
+  "schemaVersion": 1,
+  "sources": {
+    "mattpocock-skills": {
+      "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "tag": "v1.3.2"
+    },
+    "ui-ux-pro-max-skill": {
+      "commit": "a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5",
+      "tag": "v2.15.0"
+    },
+    "nuwa-skill": {
+      "commit": "1723347cb54bcfdd63908df141ac9d87a92f3f33",
+      "tag": "v2.0.2"
+    },
+    "diagram-design": {
+      "commit": "c3865e1ff9fad11172e1fc3316ce6b30112c878e",
+      "tag": null
+    },
+    "unslop": {
+      "commit": "8091f22aaf303843caf45528541f746b4767e3de",
+      "tag": null
+    },
+    "guizang-ppt-skill": {
+      "commit": "93d21bf4a73a851907a6eb00acbf30618236667a",
+      "tag": null
+    },
+    "playwright-cli": {
+      "commit": "c872a33cec77fa03c28fa7c6d1ad99d15d04ce42",
+      "tag": "v0.1.25"
+    },
+    "shadcn": {
+      "commit": "a3ba5d44947e53034ac124f728e20b3b5b20e53f",
+      "tag": "shadcn@4.24.1"
+    },
+    "modern-web-guidance": {
+      "commit": "583b65a74d801452949eee62242c1e432b804b1e",
+      "tag": "v1.0.4"
+    },
+    "humanizer-zh": {
+      "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "tag": null
+    },
+    "gh": {
+      "commit": "9171e63e7e6028db976bd064d9f65ce62c93d2ff",
+      "tag": "v2.106.1"
+    },
+    "drawio-mcp": {
+      "commit": "a180a6306781f224fd7108e0c634b9a9d698202b",
+      "tag": null
+    },
+    "react-doctor": {
+      "commit": "695e46eee203a5d1855020191aa7e9c010a1250e",
+      "tag": "v2.4.0"
+    }
+  },
+  "dependencies": [
+    {
+      "kind": "runtime",
+      "consumer": "skills/workflow/story-workflow/references/matt-routing.md",
+      "source": "mattpocock-skills",
+      "skills": [
+        "wayfinder",
+        "grilling",
+        "domain-modeling",
+        "prototype",
+        "to-tickets",
+        "implement-spec",
+        "implement",
+        "tdd",
+        "diagnosing-bugs",
+        "code-review",
+        "research",
+        "codebase-design"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": "tests/skills/test-third-party-deps.mjs",
+      "source": "mattpocock-skills",
+      "skills": [
+        "wayfinder",
+        "grilling",
+        "domain-modeling",
+        "prototype",
+        "to-tickets",
+        "implement-spec",
+        "implement",
+        "tdd",
+        "diagnosing-bugs",
+        "code-review",
+        "research",
+        "codebase-design"
+      ],
+      "files": [
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/grilling/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/domain-modeling/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/prototype/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/to-tickets/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/implement-spec/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/implement/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/tdd/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/diagnosing-bugs/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/code-review/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/research/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/codebase-design/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/productivity/grilling/LICENSE",
+        "skills/third-party/mattpocock-skills/productivity/grilling/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/domain-modeling/ADR-FORMAT.md",
+        "skills/third-party/mattpocock-skills/engineering/domain-modeling/GLOSSARY-FORMAT.md",
+        "skills/third-party/mattpocock-skills/engineering/domain-modeling/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/domain-modeling/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/prototype/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/prototype/LOGIC.md",
+        "skills/third-party/mattpocock-skills/engineering/prototype/UI.md",
+        "skills/third-party/mattpocock-skills/engineering/prototype/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/to-tickets/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/to-tickets/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/implement-spec/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/implement-spec/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/implement/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/implement/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/tdd/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/tdd/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/tdd/mocking.md",
+        "skills/third-party/mattpocock-skills/engineering/tdd/tests.md",
+        "skills/third-party/mattpocock-skills/engineering/diagnosing-bugs/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/diagnosing-bugs/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/diagnosing-bugs/scripts/hitl-loop.template.sh",
+        "skills/third-party/mattpocock-skills/engineering/code-review/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/code-review/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/research/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/research/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/codebase-design/DEEPENING.md",
+        "skills/third-party/mattpocock-skills/engineering/codebase-design/DESIGN-IT-TWICE.md",
+        "skills/third-party/mattpocock-skills/engineering/codebase-design/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/codebase-design/agents/openai.yaml"
+      ]
+    },
+    {
+      "kind": "runtime",
+      "consumer": "skills/workflow/aes-issue-worker/SKILL.md",
+      "source": "mattpocock-skills",
+      "skills": [
+        "tdd",
+        "diagnosing-bugs",
+        "codebase-design"
+      ]
+    },
+    {
+      "kind": "runtime",
+      "consumer": "skills/workflow/aes-worktree-board/SKILL.md",
+      "source": "mattpocock-skills",
+      "skills": [
+        "code-review"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "mattpocock-skills",
+      "skills": [
+        "ask-matt",
+        "code-review",
+        "codebase-design",
+        "diagnosing-bugs",
+        "domain-modeling",
+        "grill-with-docs",
+        "implement-spec",
+        "implement",
+        "improve-codebase-architecture",
+        "pr",
+        "prototype",
+        "research",
+        "retro",
+        "setup-matt-pocock-skills",
+        "tdd",
+        "to-spec",
+        "to-tickets",
+        "triage",
+        "wayfinder",
+        "wizard",
+        "grill-me",
+        "grilling",
+        "handoff",
+        "teach",
+        "to-questionnaire",
+        "wait-what",
+        "writing-for-agents"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "ui-ux-pro-max-skill",
+      "skills": [
+        "banner-design",
+        "brand",
+        "design-system",
+        "design",
+        "slides",
+        "ui-styling",
+        "ui-ux-pro-max"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "nuwa-skill",
+      "skills": [
+        "huashu-nuwa"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "diagram-design",
+      "skills": [
+        "diagram-design"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "unslop",
+      "skills": [
+        "unslop"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "guizang-ppt-skill",
+      "skills": [
+        "guizang-ppt-skill"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "playwright-cli",
+      "skills": [
+        "playwright-cli"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "shadcn",
+      "skills": [
+        "shadcn"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "modern-web-guidance",
+      "skills": [
+        "modern-web-guidance"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "humanizer-zh",
+      "skills": [
+        "humanizer-zh"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "gh",
+      "skills": [
+        "gh"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "drawio-mcp",
+      "skills": [
+        "drawio"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "react-doctor",
+      "skills": [
+        "react-doctor"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "mattpocock-skills",
+      "skills": [
+        "wayfinder"
+      ],
+      "files": [
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "ui-ux-pro-max-skill",
+      "skills": [
+        "ui-ux-pro-max"
+      ],
+      "files": [
+        "skills/third-party/ui-ux-pro-max-skill/ui-ux-pro-max/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "nuwa-skill",
+      "skills": [
+        "huashu-nuwa"
+      ],
+      "files": [
+        "skills/third-party/nuwa-skill/huashu-nuwa/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "diagram-design",
+      "skills": [
+        "diagram-design"
+      ],
+      "files": [
+        "skills/third-party/diagram-design/diagram-design/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "unslop",
+      "skills": [
+        "unslop"
+      ],
+      "files": [
+        "skills/third-party/unslop/unslop/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "guizang-ppt-skill",
+      "skills": [
+        "guizang-ppt-skill"
+      ],
+      "files": [
+        "skills/third-party/guizang-ppt-skill/guizang-ppt-skill/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "playwright-cli",
+      "skills": [
+        "playwright-cli"
+      ],
+      "files": [
+        "skills/third-party/playwright-cli/playwright-cli/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "shadcn",
+      "skills": [
+        "shadcn"
+      ],
+      "files": [
+        "skills/third-party/shadcn/shadcn/SKILL.md",
+        "skills/third-party/shadcn/shadcn/agents/openai.yaml"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "modern-web-guidance",
+      "skills": [
+        "modern-web-guidance"
+      ],
+      "files": [
+        "skills/third-party/modern-web-guidance/modern-web-guidance/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "humanizer-zh",
+      "skills": [
+        "humanizer-zh"
+      ],
+      "files": [
+        "skills/third-party/humanizer-zh/humanizer-zh/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "gh",
+      "skills": [
+        "gh"
+      ],
+      "files": [
+        "skills/third-party/gh/gh/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "drawio-mcp",
+      "skills": [
+        "drawio"
+      ],
+      "files": [
+        "skills/third-party/drawio-mcp/drawio/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "react-doctor",
+      "skills": [
+        "react-doctor"
+      ],
+      "files": [
+        "skills/third-party/react-doctor/react-doctor/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": "apps/skill-manager/test/api.test.mjs",
+      "source": "shadcn",
+      "skills": [
+        "shadcn"
+      ],
+      "files": [
+        "skills/third-party/shadcn/shadcn/SKILL.md",
+        "skills/third-party/shadcn/shadcn/agents/openai.yaml",
+        "skills/third-party/shadcn/shadcn/assets/shadcn-small.png"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": "package.json",
+      "source": "mattpocock-skills",
+      "skills": [
+        "ask-matt",
+        "code-review",
+        "codebase-design",
+        "diagnosing-bugs",
+        "domain-modeling",
+        "grill-with-docs",
+        "implement-spec",
+        "implement",
+        "improve-codebase-architecture",
+        "pr",
+        "prototype",
+        "research",
+        "retro",
+        "setup-matt-pocock-skills",
+        "tdd",
+        "to-spec",
+        "to-tickets",
+        "triage",
+        "wayfinder",
+        "wizard",
+        "grill-me",
+        "grilling",
+        "handoff",
+        "teach",
+        "to-questionnaire",
+        "wait-what",
+        "writing-for-agents"
+      ],
+      "files": [
+        "skills/third-party/mattpocock-skills/engineering/ask-matt/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/code-review/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/codebase-design/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/diagnosing-bugs/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/domain-modeling/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/grill-with-docs/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/implement-spec/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/implement/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/improve-codebase-architecture/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/pr/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/prototype/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/research/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/retro/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/setup-matt-pocock-skills/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/tdd/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/to-spec/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/to-tickets/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/triage/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/wizard/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/grill-me/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/grilling/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/handoff/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/teach/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/to-questionnaire/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/wait-what/SKILL.md",
+        "skills/third-party/mattpocock-skills/productivity/writing-for-agents/SKILL.md"
+      ]
+    }
+  ],
+  "external": [
+    {
+      "consumer": "scripts/verify-upstream-sync.mjs",
+      "source": "mattpocock-skills",
+      "ref": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "files": [
+        "skills/engineering/tdd/SKILL.md",
+        "skills/productivity/teach/SKILL.md"
+      ],
+      "reason": "读取指定外部仓库的真实历史，在临时目录重建，不要求仓内副本。"
+    }
+  ],
+  "excluded": [
+    {
+      "path": "tests/skills/test-upstream-sync.mjs",
+      "reason": "临时仓库生成 fixture 与 aliased 样本，不读取发布副本。"
+    },
+    {
+      "path": ".agents/skills/upstream-skills/run-tests.mjs",
+      "reason": "临时生成 demo-upstream。"
+    },
+    {
+      "path": ".agents/skills/parking-mode/references/design.md",
+      "reason": "运行时明确不调用 Matt。自检动态选任一第三方名称作反例。"
+    },
+    {
+      "path": "skills/workflow/aes-prototype/references/diagram.md",
+      "reason": "记录移植出处，不在运行时加载 diagram-design。"
+    },
+    {
+      "path": "skills/workflow/aes-qa/references/business-acceptance.md",
+      "reason": "使用 playwright-cli 命令，不读取同名技能。"
+    },
+    {
+      "path": "skills/pub/github-trending-weekly/scripts/assert-browser.mjs",
+      "reason": "解析已安装的浏览器命令。"
+    },
+    {
+      "path": "skills/workflow/workflow-interview-web/scripts/run-browser-tests.mjs",
+      "reason": "解析 @playwright/cli 包。"
+    },
+    {
+      "path": "skills/workflow/parking-skill-creator/SKILL.md",
+      "reason": "可跳过的写作样例，不要求安装样例技能。"
+    },
+    {
+      "path": "skills/product/lixiang-product-grill/SKILL.md",
+      "reason": "推荐其他场景使用 grilling 类技能，当前流程不调用。"
+    },
+    {
+      "path": "skills/workflow/local-mr-squash/SKILL.md",
+      "reason": "调用方可选的额外审查，不指定上游实现。"
+    },
+    {
+      "path": ".agents/skills/verify-skill-installer/features/preview.md",
+      "reason": "预览样例由同目录上级的 run-tests.mjs 执行并声明。"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveDependency } from './scripts/resolve-dependency.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -21,16 +22,15 @@ check('入口的本地文档引用均可恢复', () => {
     assert.ok(existsSync(resolve(root, match[1])), match[1]);
   }
 });
-check('复用表中的matt依赖实际存在', () => {
-  let ancestor = root;
-  while (!existsSync(resolve(ancestor, 'skills/third-party/mattpocock-skills'))) {
-    const parent = dirname(ancestor);
-    assert.notEqual(parent, ancestor, '未找到matt-skills源码；请在技能源码仓运行分发检查');
-    ancestor = parent;
-  }
-  for (const match of routing.matchAll(/(?:engineering|productivity)\/[\w-]+\/SKILL\.md/g)) {
-    assert.ok(existsSync(resolve(ancestor, 'skills/third-party/mattpocock-skills', match[0])), match[0]);
-  }
+check('复用表与随技能分发的依赖声明一致', () => {
+  const manifest = JSON.parse(read('references/third-party-dependencies.json'));
+  const routes = routing.split(/\r?\n/).filter(line => line.startsWith('| ')).slice(2);
+  const names = routes.flatMap(line => [...line.split('|')[2].matchAll(/\x60([\w-]+)\x60/g)].map(m => m[1]));
+  assert.ok(names.length > 0);
+  assert.deepEqual(names.sort(), Object.keys(manifest.skills).sort());
+  assert.doesNotMatch(skill + routing, /skills[\\/]third-party/);
+  assert.throws(() => resolveDependency('undeclared', [root]), /Undeclared/);
+  assert.throws(() => resolveDependency('wayfinder', [root]), /unavailable/);
 });
 check('行为用例身份唯一且所有判据指向真实设计依据', () => {
   const { evals } = JSON.parse(read('output-evals.json'));

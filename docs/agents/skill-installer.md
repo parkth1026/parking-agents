@@ -21,6 +21,15 @@
    - 依赖完全隔离在 `apps/skill-manager/package.json`，严禁写入仓库根 `package.json`。
    - `server/server.mjs` 仅监听 `127.0.0.1`（交互首选端口 `18420`，占用自动回退；单实例状态写入 `~/.parking-agents/skill-manager-runtime.json`），强制校验 `Host` 头与 `X-Session-Token`，所有磁盘写操作与资源管理器定位（`POST /api/fs/reveal`）必须走登记白名单闭集。
 
+## 第三方依赖
+
+删除发布副本或升级来源前，先在仓库根目录核对 [依赖声明](../../config/third-party-dependencies.json)。按 `source` 查 `sources` 中的提交和标签。用 `kind` 区分运行时调用、测试读取和目录引用。测试的 `files` 列出实际读取或验证的文件。`external` 记录外部仓库演练，`excluded` 说明排除理由。
+
+1. 运行 `node scripts/check-third-party-deps.mjs --scan`。检查 `candidates` 中的新引用。命令名、测试样本和技能名可能相同。脚本能拦截未声明的 `skill:<安装名>` 与显式来源文件路径。人工核对自由文本和动态拼接的路径。
+2. 新增消费者时，在 `scripts/check-third-party-deps.mjs` 的 `buildDeclarations` 中补充读取依据和文件范围。调整 Story 的依赖时更新 [阶段表](../../skills/workflow/story-workflow/references/matt-routing.md)。
+3. 审核上游变更并更新锁文件后，运行 `node scripts/check-third-party-deps.mjs --write`。核对总表及 Story 随包声明的差异。随包声明只包含该技能需要的版本、安装名和文件哈希。
+4. 运行 `npm run check:third-party-deps` 和 `npm run test:third-party-deps`。校验命令只读。来源版本、文件内容、消费者或随包声明不一致时返回非零。`npm run check:upstream-sync` 包含此校验，`npm test` 包含隔离安装回归。
+
 ## 验证命令
 
 - 后端、策展完整性、前端类型与 Biome 静态检查：`npm run test:skill-manager`
