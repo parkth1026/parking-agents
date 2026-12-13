@@ -32,7 +32,10 @@ function run(args, expectSuccess = true) {
 
 function checkInstalled() {
   const resolved = realpathSync(installed);
-  assert.equal(resolved, realpathSync(source));
+  assert.notEqual(resolved, realpathSync(source));
+  const receipt = JSON.parse(readFileSync(join(installed, ".skill-receipt.json"), "utf8"));
+  assert.equal(receipt.name, subject);
+  assert.equal(receipt.source, "parking-agents:" + relative(root, source).replaceAll("\\", "/"));
   assert.deepEqual(readFileSync(join(installed, "SKILL.md")), readFileSync(join(source, "SKILL.md")));
   return resolved;
 }
@@ -46,7 +49,7 @@ try {
   mkdirSync(join(target, "external-example"), { recursive: true });
   const original = "---\nname: external-example\n---\nIndependent skill\n";
   writeFileSync(external, original);
-  const initial = readdirSync(target);
+  const initial = readdirSync(target).filter(name => name !== ".skill-install");
   const install = ["scripts/install-skills.mjs", "--target", "agents", "--skills"];
   proof.result = "FAIL";
   const preview = run([...install, subject, "--dry-run"]);
@@ -57,12 +60,12 @@ try {
   assert.equal(plannedName, subject);
   assert.ok(details.includes(relative(root, source).replaceAll("\\", "/")), "incorrect preview source");
   proof.observations.plannedCreation = created[1].trim();
-  proof.observations.afterPreview = readdirSync(target);
+  proof.observations.afterPreview = readdirSync(target).filter(name => name !== ".skill-install");
   assert.deepEqual(proof.observations.afterPreview, initial);
 
   run([...install, subject]);
   proof.observations.firstInstall = checkInstalled();
-  run([...install, subject]);
+  assert.match(run([...install, subject]), /复制字节 0/);
   proof.observations.repeatInstall = checkInstalled();
   const unknown = "missing-skill-for-installer-verification";
   run([...install, unknown], false);
@@ -72,7 +75,7 @@ try {
 
   // Remove the named install so it cannot hide a missing default install.
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
-  proof.observations.beforeDefault = readdirSync(target);
+  proof.observations.beforeDefault = readdirSync(target).filter(name => name !== ".skill-install");
   assert.deepEqual(proof.observations.beforeDefault, initial);
   assert.equal(readFileSync(external, "utf8"), original);
   run(["scripts/install-skills.mjs", "--target", "agents", "--set", "default"]);
@@ -92,16 +95,17 @@ try {
     ["react-doctor", ["react-doctor", "react-doctor"]],
   ];
   for (const [installName, segments] of thirdPartyChecks) {
-    assert.equal(
-      realpathSync(join(target, installName)),
-      realpathSync(join(root, "skills", "third-party", ...segments)),
-      `wrong link target for ${installName}`
-    );
+    const dir = join(target, installName);
+    const repo = join(root, "skills", "third-party", ...segments);
+    assert.notEqual(realpathSync(dir), realpathSync(repo));
+    assert.deepEqual(readFileSync(join(dir, "SKILL.md")), readFileSync(join(repo, "SKILL.md")));
+    const receipt = JSON.parse(readFileSync(join(dir, ".skill-receipt.json"), "utf8"));
+    assert.equal(receipt.source, "parking-agents:skills/third-party/" + segments.join("/"));
   }
   assert.ok(existsSync(join(target, "shadcn", "agents", "openai.yaml")), "shadcn openai.yaml normalization missing");
 
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
-  proof.observations.afterUninstall = readdirSync(target);
+  proof.observations.afterUninstall = readdirSync(target).filter(name => name !== ".skill-install");
   assert.deepEqual(proof.observations.afterUninstall, initial);
   assert.equal(readFileSync(external, "utf8"), original);
   proof.result = "PASS";

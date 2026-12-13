@@ -15,6 +15,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { userHome } from "../../../scripts/agent-registry.mjs";
+import { readCopyDiff, applyCopyAction } from "./copy-ops.mjs";
 import {
   applyAgentSkills,
   buildSnapshot,
@@ -260,8 +261,14 @@ export function createApp({ token, getPort }) {
         res.end(icon.bytes);
         return;
       }
+      if (route === "POST /api/copy/diff") return sendJson(res, 200, readCopyDiff(await readBody(req)));
+      if (route === "POST /api/copy/action") return sendJson(res, 200, applyCopyAction(await readBody(req)));
       if (route === "POST /api/skills/plan") return sendJson(res, 200, planAgentSkills(await readBody(req)));
-      if (route === "POST /api/skills/apply") return sendJson(res, 200, applyAgentSkills(await readBody(req)));
+      if (route === "POST /api/skills/apply") {
+        const body = await readBody(req);
+        if (body.dryRun !== true && !body.previews) return sendJson(res, 409, { error: "请先预览安装计划" });
+        return sendJson(res, 200, applyAgentSkills(body));
+      }
       if (route === "POST /api/issues/fix") return sendJson(res, 200, fixDirectoryIssue(await readBody(req)));
       if (route === "POST /api/history/restore") return sendJson(res, 200, restoreHistoryEntry(await readBody(req)));
       if (route === "POST /api/fs/reveal") return sendJson(res, 200, revealInFileManager(await readBody(req)));

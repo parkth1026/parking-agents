@@ -95,6 +95,7 @@ export function App() {
     async (issue: DirectoryIssue) => {
       await api.fixIssue({
         kind: issue.kind,
+        preview: issue.preview,
         locationId: issue.locationId,
         skillName: issue.skillName,
       });

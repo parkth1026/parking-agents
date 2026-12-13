@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import os from "node:os";
 import net from "node:net";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -812,10 +813,8 @@ async function main() {
 	process.exit(result.ok === false ? 1 : 0);
 }
 
-const isMain =
-	process.argv[1] &&
-	path.resolve(process.argv[1]).toLowerCase() ===
-		path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")).toLowerCase();
+const isMain = import.meta.main ??
+	(process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href);
 
 if (isMain) {
 	main().catch((err) => {

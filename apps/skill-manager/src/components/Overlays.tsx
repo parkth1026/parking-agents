@@ -12,6 +12,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { api } from "~/api";
+import { copyLabels } from "~/model";
+import { CopyDetails } from "~/components/CopyDetails";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
@@ -473,8 +475,10 @@ export function PlanSheet({
     try {
       const res = await api.applySkills({
         ...applyParams,
+        previews: preview?.previews,
         onlyKeys: onlyKeys ?? applyParams.onlyKeys,
       });
+      setFrozenTargets(res.targets);
       setExecByKey((prev) => {
         const next: Record<string, TargetExecOutcome> = { ...(prev ?? {}) };
         for (const t of res.targets) {
@@ -609,7 +613,7 @@ export function PlanSheet({
               <AlertDescription>
                 {dupRisks.map((r) => (
                   <div key={r.agentName}>
-                    <b>{r.agentName}</b> 同时读取 {r.displays.join(" 与 ")}；为确保 Claude Code 独立可用，两处均需保留链接。
+                    <b>{r.agentName}</b> 同时读取 {r.displays.join(" 与 ")}；为确保 Claude Code 独立可用，两处均需保留副本。
                   </div>
                 ))}
               </AlertDescription>
@@ -619,9 +623,9 @@ export function PlanSheet({
           {outsideTargets.length > 0 && planReq.verb === "uninstall" && (
             <Alert variant="info">
               <InfoIcon className="size-4" />
-              <AlertTitle>同步清理未勾选目标上的历史本仓链接</AlertTitle>
+              <AlertTitle>同步清理未勾选目标上的历史本仓副本</AlertTitle>
               <AlertDescription>
-                在当前未选的 {outsideTargets.map((t) => t.display).join("、")} 中也检测到指向本仓的同名链接，将一并移除以防残留。
+                在当前未选的 {outsideTargets.map((t) => t.display).join("、")} 中也检测到指向本仓的同名副本，将一并移除以防残留。
               </AlertDescription>
             </Alert>
           )}
@@ -629,7 +633,7 @@ export function PlanSheet({
           {shownTargets.length === 0 && !loadingPlan && (
             <div className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-4 text-xs text-muted-foreground">
               {planReq.verb === "uninstall"
-                ? "所有已登记目录中均未发现指向本仓的待卸载链接。"
+                ? "所有已登记目录中均未发现指向本仓的待卸载副本。"
                 : "未推导出任何写入目标，请先勾选至少 1 个目标 Agent。"}
             </div>
           )}
@@ -699,7 +703,7 @@ export function PlanSheet({
 
                 {isUninstall && t.shared && sharedReaderNames.length > 0 && isCheckedForUninstall && (
                   <div className="text-[11px] text-[#b45309]">
-                    移除此共享目录链接将同时从共用它的宿主消失：{sharedReaderNames.join("、")}
+                    移除此共享目录副本将同时从共用它的宿主消失：{sharedReaderNames.join("、")}
                   </div>
                 )}
                 {t.demandedBy.length > 0 && (
@@ -719,18 +723,19 @@ export function PlanSheet({
                 )}
 
                 <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                  {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建链接</ToneBadge>}
-                  {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 修复重链</ToneBadge>}
+                  {t.skipped.map(item => <p key={item.name} className="break-all text-amber-800 text-xs">{item.name} · {copyLabels[item.reason] ?? item.reason}</p>)}
+                  {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
+                  {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新副本</ToneBadge>}
                   {t.removed.length > 0 && (
                     <ToneBadge tone="warn">
-                      -{t.removed.length} 移除本仓链接（{t.removed.slice(0, 4).join(", ")}
+                      -{t.removed.length} 移除本仓副本（{t.removed.slice(0, 4).join(", ")}
                       {t.removed.length > 4 ? "…" : ""}）
                     </ToneBadge>
                   )}
                   {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 保持现状</ToneBadge>}
                   {t.skippedConflict.length > 0 && (
                     <ToneBadge tone="bad">
-                      ! {t.skippedConflict.length} 同名外来跳过（{t.skippedConflict.slice(0, 3).join(", ")}
+                      ! {t.skippedConflict.length} 受保护，跳过（{t.skippedConflict.slice(0, 3).join(", ")}
                       {t.skippedConflict.length > 3 ? "…" : ""}）
                     </ToneBadge>
                   )}
@@ -827,7 +832,7 @@ const SUMMARY_SOURCE_LABELS: Record<string, string> = {
 };
 
 function describeTargetRowState(row: PerTargetSkillState): [string, string] {
-  if (row.st === "ok") return ["dot dot-ok", "已链接本仓"];
+  if (row.st === "ok") return ["dot dot-ok", "已安装本仓副本"];
   if (row.conflict) {
     return [
       "dot dot-bad",
@@ -874,7 +879,7 @@ export function SkillDetailSheet({
   const groupId = skill.suiteId ?? skill.bizCategoryId ?? "maturity";
   const scopeLabel = resolveSkillScope(snapshot.catalog, skill);
   const actionableIssues = status.issues.filter(
-    (i) => i.kind === "conflict-takeover" || i.kind === "duplicate-remove",
+    (i) => i.preview,
   );
   const canInstall = status.state !== "installed" || status.broken;
   const canUninstall = isSkillRemovable(status);
@@ -890,12 +895,13 @@ export function SkillDetailSheet({
         );
         if (owner) agentsForCall = [owner.id];
       }
-      await api.applySkills({
+      const response = await api.applySkills({
         verb,
         agents: agentsForCall,
         skills: [skill.name],
         onlyKeys: [locationKey],
       });
+      if (response.targets.some(t => t.skipped.length || !t.ok)) setFixError("副本受保护，请核对状态");
       await onRefresh();
     } catch (err) {
       setFixError((err as Error).message);
@@ -939,6 +945,7 @@ export function SkillDetailSheet({
         </SheetHeader>
 
         <div className="flex-1 overflow-auto p-4 flex flex-col gap-4 text-sm">
+          <CopyDetails copies={status.copies} refresh={onRefresh} />
           {fixError && (
             <Alert variant="error">
               <AlertTriangleIcon className="size-4" />
@@ -1097,7 +1104,7 @@ export function SkillDetailSheet({
                       codeClassName="truncate"
                     />
                   </div>
-                  <span className="shrink-0">范围外已有链接</span>
+                  <span className="shrink-0">范围外已有副本</span>
                   <Button
                     size="xs"
                     variant="ghost"
@@ -1144,7 +1151,7 @@ export function SkillDetailSheet({
             {status.foreignReaders.length > 0 && (
               <p className="text-xs text-[#b45309]">
                 <span>读到外来非本仓版本：</span>
-                {formatAgentNames(status.foreignReaders, model.agentById)}（安装本仓前需先备份接管）
+                {formatAgentNames(status.foreignReaders, model.agentById)}（未接管，保留当前目录）
               </p>
             )}
             <p className="text-[11px] text-[#9c9890]">按目录读取规则推导，目录存在不等于运行时已加载。</p>
@@ -1230,7 +1237,7 @@ export function CliPreviewDialog({
         <DialogHeader>
           <DialogTitle>命令行快速安装器 (CLI)</DialogTitle>
           <DialogDescription>
-            CLI 专注快速安装且与本管理台共享同一套 Agent 路由推导与物理目录去重规则；界面管理台负责可视化浏览、冲突接管与回滚。
+            CLI 专注快速安装且与本管理台共享同一套 Agent 路由推导与物理目录去重规则；界面管理台负责可视化浏览、差异核对与回滚。
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-3 text-xs">

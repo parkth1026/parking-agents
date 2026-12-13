@@ -1,26 +1,4 @@
 #!/usr/bin/env node
-/**
- * Unified uninstaller entry: remove every link in a user-level skills
- * directory that points into this repo's skills/ tree — whatever installed it,
- * including historical deprecated/in-progress links.
- *
- *   node scripts/uninstall-skills.mjs                    interactive TUI
- *                                                        (plain menu when not
- *                                                        a terminal)
- *   node scripts/uninstall-skills.mjs --target all       non-interactive
- *                                                        (default target =
- *                                                        agents + claude +
- *                                                        workbuddy/gemini if
- *                                                        detected)
- *   node scripts/uninstall-skills.mjs --target claude --dry-run
- *   node scripts/uninstall-skills.mjs --target gemini --dry-run
- *
- * Foreign links (lark-*), real directories, and loose files are never touched;
- * skills-backup-* folders next to the target are reported, never deleted.
- * Any argument switches to pure non-interactive mode. Exit codes: 0 ok,
- * 1 failure, 2 usage error.
- */
-
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
 import {
@@ -105,7 +83,7 @@ async function interactive() {
 
 async function interactiveTui() {
   clack.intro("parking-agents 技能卸载器");
-  clack.log.info("只删指向本仓 skills/ 的链接，lark-* 等外来项不动。");
+  clack.log.info("只删回执有效且未修改的本仓副本，lark-* 等外来项不动。");
   const defaultKeys = resolveTargetKeys(null);
   const target = await clack.select({
     message: "卸载目标",
@@ -130,7 +108,7 @@ async function interactiveTui() {
   }
   const targetRequest = target === "default" ? null : target;
   const targetKeys = resolveTargetKeys(targetRequest);
-  clack.note(`将删除 ${keysLabel(targetKeys)} 里所有指向本仓 skills/ 的链接（外来项不动）。`, "卸载计划");
+  clack.note(`将删除 ${keysLabel(targetKeys)} 里所有回执有效且未修改的本仓副本（外来项不动）。`, "卸载计划");
   const confirmed = await clack.confirm({ message: "确认执行?", initialValue: true });
   if (clack.isCancel(confirmed) || !confirmed) {
     clack.cancel("已取消，未做任何改动。");
@@ -142,7 +120,7 @@ async function interactiveTui() {
 }
 
 async function interactivePlain() {
-  console.log("parking-agents 技能卸载器（只删指向本仓 skills/ 的链接，lark-* 等外来项不动）\n");
+  console.log("parking-agents 技能卸载器（只删回执有效且未修改的本仓副本，lark-* 等外来项不动）\n");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   // Queue every line, even ones arriving before a prompt is shown (piped
   // stdin delivers all lines at once; rl.question would drop them).
@@ -188,7 +166,7 @@ async function interactivePlain() {
       answer === "0" ? null
         : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "gemini", "6": "all" }[answer];
     const targetKeys = resolveTargetKeys(target);
-    console.log(`\n即将删除 ${keysLabel(targetKeys)} 里所有指向本仓 skills/ 的链接（外来项不动）。`);
+    console.log(`\n即将删除 ${keysLabel(targetKeys)} 里所有回执有效且未修改的本仓副本（外来项不动）。`);
     process.stdout.write("确认执行? [Y/n]: ");
     const confirm = (await nextLine()).trim().toLowerCase();
     if (confirm === "n" || confirm === "no") {

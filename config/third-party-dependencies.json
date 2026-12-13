@@ -141,6 +141,19 @@
       ]
     },
     {
+      "kind": "test",
+      "consumer": "tests/skills/test-installed-entries.mjs",
+      "source": "mattpocock-skills",
+      "skills": [
+        "wayfinder"
+      ],
+      "files": [
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/SKILL.md",
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/LICENSE",
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/agents/openai.yaml"
+      ]
+    },
+    {
       "kind": "runtime",
       "consumer": "skills/workflow/aes-issue-worker/SKILL.md",
       "source": "mattpocock-skills",

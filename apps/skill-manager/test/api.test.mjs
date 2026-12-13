@@ -1,3 +1,4 @@
+import { readCopyDiff, applyCopyAction } from "../server/copy-ops.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -38,6 +39,7 @@ import {
 } from "../server/server.mjs";
 
 function withEnv(patch, fn) {
+  patch = { CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined, ...patch };
   const saved = {};
   for (const [k, v] of Object.entries(patch)) {
     saved[k] = process.env[k];
@@ -364,7 +366,7 @@ test("routing & api safety: 拦截路径穿越/非法参数、apply dryRun 零�
   }
 });
 
-test("fix & restore safety: 错指本仓技能识别与重链、非法修复拒绝、部分恢复冲突原子拦截", () => {
+test("fix & restore safety: 错指本仓技能识别与保护、非法修复拒绝、部分恢复冲突原子拦截", () => {
   const root = mkdtempSync(join(tmpdir(), "sm-fix-restore-"));
   const backupDir = join(root, "backups");
   try {
@@ -389,13 +391,10 @@ test("fix & restore safety: 错指本仓技能识别与重链、非法修复拒�
         const shadcnRow = scanBefore.entries.find((e) => e.name === "shadcn");
         assert.equal(shadcnRow?.status, "broken-link", "指向错误本仓技能目录的同名入口必须归类为 broken-link");
 
-        // 修复 broken-link 后应重新指向真正的 shadcn 目录
-        const fixedWrong = fixDirectoryIssue({ kind: "broken-link", locationId: "shared", skillName: "shadcn" });
-        assert.equal(fixedWrong.ok, true);
-        const scanAfter = scanSkillDir(sharedDir);
-        assert.equal(scanAfter.entries.find((e) => e.name === "shadcn")?.status, "repo-link");
+        assert.throws(() => fixDirectoryIssue({ kind: "broken-link", locationId: "shared", skillName: "shadcn" }),
+          (err) => err.status === 400);
+        assert.equal(lstatSync(wrongTargetLink).isSymbolicLink(), true);
 
-        // 2. 对正常 repo-link 调用 broken-link / conflict-takeover / duplicate-remove 均应 400 拒绝
         assert.throws(
           () => fixDirectoryIssue({ kind: "broken-link", locationId: "shared", skillName: "shadcn" }),
           (err) => err.status === 400,
@@ -431,8 +430,8 @@ test("fix & restore safety: 错指本仓技能识别与重链、非法修复拒�
         rmSync(foreignBlocker, { recursive: true, force: true });
         const restoredOk = restoreHistoryEntry({ historyId: uninst.historyEntry.id });
         assert.equal(restoredOk.ok, true);
-        assert.equal(lstatSync(join(sharedDir, "ceo-copilot")).isSymbolicLink(), true);
-        assert.equal(lstatSync(join(claudeDir, "ceo-copilot")).isSymbolicLink(), true);
+        assert.equal(lstatSync(join(sharedDir, "ceo-copilot")).isSymbolicLink(), false);
+        assert.equal(lstatSync(join(claudeDir, "ceo-copilot")).isSymbolicLink(), false);
       },
     );
   } finally {
@@ -749,5 +748,47 @@ test("runtime lockfile & /api/health: 记录单实例存活状态、拒绝非法
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("copy: 拒绝过期预览和越界读取，仅允许显式备份后单项替换", () => {
+  const home = mkdtempSync(join(tmpdir(), "sm-copy-"));
+  try {
+    withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(home, "backups") }, () => {
+      const name = "ceo-copilot";
+      const req = { agents: ["codex"], skills: [name] };
+      const target = join(home, ".agents", "skills", name);
+      const file = join(target, "SKILL.md");
+      const initial = planAgentSkills(req);
+      const installed = applyAgentSkills({ ...req, previews: initial.previews });
+      assert.deepEqual(installed.targets[0].created, [name]);
+      const original = readFileSync(file);
+      const removal = { ...req, verb: "uninstall", onlyKeys: [initial.targets[0].key] };
+      const plan = planAgentSkills(removal);
+      writeFileSync(file, "preserve");
+      const blocked = applyAgentSkills({ ...removal, previews: plan.previews });
+      assert.deepEqual(blocked.targets[0].skippedConflict, [name]);
+      assert.match(blocked.targets[0].skipped[0].reason, /预览/);
+      assert.equal(removeFromLocation({ location: "shared", names: [name] }).failures.length, 1);
+      const copy = () => buildSnapshot().locations.find(l => l.id === "shared").copies.find(c => c.name === name);
+      const { state, preview } = copy();
+      assert.equal(state, "local-changed");
+      const ref = { name, locationId: "shared", preview };
+      assert.throws(() => readCopyDiff({ ...ref, path: "../SKILL.md" }), { status: 409 });
+      assert.throws(() => readCopyDiff({ ...ref, path: ".skill-receipt.json" }), { status: 409 });
+      const diff = readCopyDiff({ ...ref, path: "SKILL.md" });
+      assert.equal(diff.base.text, undefined);
+      assert.equal(diff.local.text, "preserve");
+      assert.equal(diff.source.text, original.toString());
+      assert.throws(() => applyCopyAction({ ...ref, action: "replace" }), { status: 409 });
+      writeFileSync(file, "newer edit");
+      assert.throws(() => applyCopyAction({ ...ref, action: "replace", confirm: name }), { status: 409 });
+      const result = applyCopyAction({ ...ref, preview: copy().preview, action: "replace", confirm: name });
+      assert.equal(readFileSync(join(result.backup, "SKILL.md"), "utf8"), "newer edit");
+      assert.deepEqual(readFileSync(file), original);
+      assert.equal(copy().state, "synced");
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

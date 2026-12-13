@@ -108,11 +108,16 @@ export function buildDeclarations(read) {
   for (const name of names) bundle.skills[name] = { installName: name, files: byName.get(name).files };
   const storyTest = 'tests/skills/test-third-party-deps.mjs';
   requireFact(text(storyTest).includes('resolve-dependency.mjs'), 'Missing dependency test in ' + storyTest);
-  const resources = names.flatMap(name => {
-    const { dir, files } = byName.get(name);
-    return Object.keys(files).filter(file => file !== 'SKILL.md').map(file => dir + '/' + file);
-  });
-  add('test', storyTest, matt, names, resources);
+  const entryTest = 'tests/skills/test-installed-entries.mjs';
+  const wayfinder = byName.get('wayfinder');
+  requireFact(wayfinder && text(entryTest).includes(wayfinder.dir.slice('skills/'.length)), 'Missing wayfinder test: ' + entryTest);
+  for (const [consumer, skills] of [[storyTest, names], [entryTest, ['wayfinder']]]) {
+    const resources = skills.flatMap(name => {
+      const { dir, files } = byName.get(name);
+      return Object.keys(files).filter(file => file !== 'SKILL.md').map(file => dir + '/' + file);
+    });
+    add('test', consumer, matt, skills, resources);
+  }
 
   const worker = 'skills/workflow/aes-issue-worker/SKILL.md';
   const board = 'skills/workflow/aes-worktree-board/SKILL.md';

@@ -8,7 +8,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "f6df07d8e6ac0669a49975a32d78bae840e12aaa91c00ca9ad4b4c643b507c55",
       "files": {
         "skills/third-party/mattpocock-skills/UPSTREAM.md": "e068b37f81b3dea107e66e8bcf6466fba5d8860a24ee8a041a19ac3d056c0a91",
@@ -209,7 +209,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "dcacbf2b95dd52389d71649a4eecbb55012a44aef09095ecee65327b7e871571",
       "files": {
         "skills/third-party/ui-ux-pro-max-skill/UPSTREAM.md": "58223e6789b5a47ac605e593b6b351370947402893a64bb42a4e9e06df5d4c99",
@@ -739,7 +739,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "2e2e6890d4898c63366dc49979a4fa8389c725b5acf22867707b2cc11f6d9cf4",
       "files": {
         "skills/third-party/nuwa-skill/UPSTREAM.md": "58c93c2946b0f576085d8f38f1a30df139b35202869e66cfa9f29be23e439c40",
@@ -784,7 +784,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "e737fb6030f2f0645b9ce70e73119b92e3264dc60d892a6a84c47d0a94363bed",
       "files": {
         "skills/third-party/diagram-design/UPSTREAM.md": "e76a52b2c441295c45b044c97d52f7484c553da744e9ff9f0c49106d7fcfe530",
@@ -1477,7 +1477,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "734ace32a07e6f756febc1828b824cd214697502478ba4121074c41a9ba89d12",
       "files": {
         "skills/third-party/unslop/UPSTREAM.md": "0cc24df5132f0de60cf030cc2c43f41665b04985c621654e7e85032471702333",
@@ -1526,7 +1526,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "a6526a0652353636808b7cc10e0e5bd4004ace497e474db15b1ae238b19fbdac",
       "files": {
         "skills/third-party/guizang-ppt-skill/UPSTREAM.md": "1f58c49da822962cd564a18a838112fc1f178c1237f2cd5d1bfe798c177648ae",
@@ -1601,7 +1601,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "4436d122bd8d87259bede288f19e1a6115e6a4fbda38d417b123510d4095d422",
       "files": {
         "skills/third-party/playwright-cli/UPSTREAM.md": "ace27bb01e11b37cbefe2b1b10103fa2ad4b04d006318a31af23c53900d2c87c",
@@ -1638,7 +1638,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "8a6a1f57b811ade0a1439ad8e6eaa8b2a0d4e8a30aea849bcb9881762d2a043d",
       "files": {
         "skills/third-party/shadcn/UPSTREAM.md": "1d3e0914954f7d35ab423428af3754c86c15ab1899b03ffbeece9b59f33e2634",
@@ -1697,7 +1697,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "ee1c79117c17260258e9f9220ae4d3915098352ad085cdee589244f7687d6a68",
       "files": {
         "skills/third-party/modern-web-guidance/UPSTREAM.md": "b83297527c18d68bb934968032d1337a43a69afb0402adeeb9c882219bcb696e",
@@ -2144,7 +2144,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "7b10eeb18426f955237031144b132b4ddae0cc3f03d071999b375bc969d808f6",
       "files": {
         "skills/third-party/humanizer-zh/UPSTREAM.md": "95ac562c4b39c83dfe1b2405dbfe420620738093b3457f3af55c5b6faf063b27",
@@ -2161,7 +2161,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "e032a5fcbc21eef6c88fcd8774208ef448e327bd9d3d286396a125bae1f427a5",
       "files": {
         "skills/third-party/gh/UPSTREAM.md": "a9e3deb10a7c1a58a0288cc5f364def889f6a4b2db26bb6bf0a7cde364d0e033",
@@ -2178,7 +2178,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "97f07d0f53f31ee3bfed5623ebe7f05aab4a235735bcba12bad68edf8c8ce7e2",
       "files": {
         "skills/third-party/drawio-mcp/UPSTREAM.md": "9929c9fbf9681e44df61cdd4348705c21ef9eb272f700356910d204349a3fc7d",
@@ -2199,7 +2199,7 @@
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
-      "generatorHash": "8aa0cb51fe9764b3e106f21676b456009d5ec797fd06cc199ec11ee38d9fafa3",
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
       "configHash": "3a302093b01fa35d7fdeb77c785f0ccd0b33bf5fa7c00cb842c7f92b24e38c8c",
       "files": {
         "skills/third-party/react-doctor/UPSTREAM.md": "027481dae624038ff17cc7a6f97852fc418831998514b7af8f6358513a669a57",

@@ -142,6 +142,7 @@
         "fix-codex-project",
         "fix-dots",
         "rdm-cli",
+        "uu-cli",
         "windows-ssh-link"
       ]
     },
@@ -150,11 +151,9 @@
       "title": "写作、知识与情报",
       "blurb": "中文去 AI 腔、Karpathy 知识库、飞书纪要修正与技术周报",
       "skills": [
-        "anti-ai-writing-kit-zh",
         "humanizer-zh",
         "karpathy-llm-wiki",
         "lark-meeting-refine",
-        "ai-vip-tweet-archive",
         "embodied-hot-daily",
         "github-trending-weekly"
       ]
@@ -184,7 +183,6 @@
       "playwright-cli",
       "gh",
       "simplify",
-      "anti-ai-writing-kit-zh",
       "lark-meeting-refine"
     ]
   },
@@ -199,16 +197,9 @@
     "aes-qa": {
       "summary": "AES 闭环独立验证角色，逐轮实测并出具绑定提交的验收报告"
     },
-    "ai-vip-tweet-archive": {
-      "summary": "定期归档 9 位硅谷 AI 领袖动态并整理中文要点",
-      "icon": "newspaper"
-    },
     "ambitious": {
       "summary": "按高度、深度、广度三种野心重写普通任务，产出更高水准方案",
       "icon": "sparkles"
-    },
-    "anti-ai-writing-kit-zh": {
-      "icon": "pen-tool"
     },
     "b2b-product-review": {
       "icon": "shield-alert"

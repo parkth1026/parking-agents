@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Unified CLI installer entry: junction skills from this repo's skills/ tree into
+ * Unified CLI installer entry: copy skills from this repo's skills/ tree into
  * user-level skill directories.
  *
  *   node scripts/install-skills.mjs                                          interactive TUI / plain menu
  *   node scripts/install-skills.mjs --agents codex,zcode,claude --skills a,b routed by Agent (deduped)
- *   node scripts/install-skills.mjs --uninstall --skills a,b                 cross-location repo-link removal
+ *   node scripts/install-skills.mjs --uninstall --skills a,b                 cross-location managed removal
  *   node scripts/install-skills.mjs --target all --set default               legacy target mode (compatible)
  *   node scripts/install-skills.mjs --target agents --set progress --dry-run
  *   node scripts/install-skills.mjs --skills ceo-copilot --dry-run
@@ -76,11 +76,11 @@ function usage() {
 当前机器：${detectNote}。
 
   --agents <id,id,...>          按目标 Agent 路由推导并物理去重写入目录（如 codex,zcode,claude）
-  --uninstall                   与 --skills 搭配：跨所有已登记目录移除指定本仓技能链接（不动外来目录）
+  --uninstall                   与 --skills 搭配：跨所有已登记目录移除指定本仓技能副本（不动外来目录）
   --target agents|claude|workbuddy|gemini|both|all|<PATH>
                                 按物理目标安装（兼容既有脚本；缺省等价于已检测默认目标）
   --set default|progress|all    套档（默认 default；deprecated/in-progress 默认不装；
-                                 整档安装会收走套装外的本仓旧链接）
+                                 整档安装会收走套装外的未修改的本仓副本）
   --only <分类>                 只装某个顶层分类（绕过套档排除，外科手术式不做套装外清除）
   --skills a,b,c                只装（或配合 --uninstall 卸载）指定技能
   --dry-run                     只预览计划，不改动磁盘
@@ -260,16 +260,17 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
     });
     const prefix = dryRun ? "[DRY-RUN] " : "";
     if (res.targets.length === 0) {
-      console.log(`${prefix}未在任何已登记目录发现所选技能的本仓链接（外来与手工安装目录未改动）。`);
+      console.log(`${prefix}未在任何已登记目录发现所选技能的本仓副本（外来与手工安装目录未改动）。`);
       return false;
     }
     let failed = false;
     for (const t of res.targets) {
+      for (const row of t.skipped) console.warn(row.name, row.reason);
       if (!t.ok) {
         failed = true;
         console.error(`✗ ${t.display}: ${t.error}`);
       } else {
-        console.log(`${prefix}已从 ${t.display} 移除 ${t.removed.length} 条本仓链接：${t.removed.join(", ")}`);
+        console.log(`${prefix}已从 ${t.display} 移除 ${t.removed.length} 条本仓副本：${t.removed.join(", ")}`);
       }
     }
     console.log("（外来与手工安装目录未改动）");
@@ -295,11 +296,12 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
       continue;
     }
     const parts = [];
-    if (t.created.length) parts.push(`+${t.created.length} ${dryRun ? "将建立链接" : "新建链接"}`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 修复链接`);
+    if (t.created.length) parts.push(`+${t.created.length} ${dryRun ? "将建立副本" : "新建副本"}`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新副本`);
     if (t.kept.length) parts.push(`${t.kept.length} 已存在保持`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
-    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 同名外来内容跳过 (${t.skippedConflict.join(", ")})`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护项跳过 (${t.skippedConflict.join(", ")})`);
+    for (const row of t.skipped) console.warn(row.name, row.reason);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
   }
   return failed;
@@ -392,11 +394,11 @@ async function interactiveTui() {
 
   const planLines = preview.targets.map((t) => {
     const parts = [];
-    if (t.created.length) parts.push(`+${t.created.length} 新建链接`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 修复链接`);
+    if (t.created.length) parts.push(`+${t.created.length} 新建副本`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新副本`);
     if (t.kept.length) parts.push(`${t.kept.length} 已存在跳过`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
-    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 同名外来内容跳过（${t.skippedConflict.join(", ")}）`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护项跳过（${t.skippedConflict.join(", ")}）`);
     return `  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`;
   });
   clack.note(planLines.join("\n"), `写入计划（物理路径去重后共 ${preview.targets.length} 处）`);
@@ -406,6 +408,7 @@ async function interactiveTui() {
 
   const t0 = Date.now();
   const applied = executeRoutedSkillPlan({
+    previews: preview.previews,
     verb,
     agents: pickedAgents,
     skills: selectedSkills,
@@ -423,7 +426,7 @@ async function interactiveTui() {
   }
 
   console.log(
-    `✔ 已完成 ${applied.targets.length} 个物理位置的链接安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项同名外来目录未覆盖` : ""}）`,
+    `✔ 已完成 ${applied.targets.length} 个物理位置的副本安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项受保护的安装` : ""}）`,
   );
 
   const openUi = await clack.confirm({
@@ -523,7 +526,7 @@ async function interactivePlain() {
     const chosenSet = scopeAnswer === "3" ? "progress" : scopeAnswer === "4" ? "all" : "default";
     const countLabel = isRecommended ? catalog.recommended.skills.length : setCount(chosenSet);
 
-    console.log(`\n即将把 ${countLabel} 个技能链接到 ${resolvedTargets.map((t) => t.display).join(" + ")}。`);
+    console.log(`\n即将把 ${countLabel} 个技能复制到 ${resolvedTargets.map((t) => t.display).join(" + ")}。`);
     process.stdout.write("确认执行? [Y/n]: ");
     const rawConfirm = await nextLine();
     if (rawConfirm === null) {

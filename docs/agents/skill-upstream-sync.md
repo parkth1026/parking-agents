@@ -98,7 +98,7 @@ node scripts/verify-upstream-sync.mjs --mattpocock-skills-root 'G:\GIT\AI_WorkFl
 
 原版内容、静态引用与安装验证和技能行为验证分开报告。同步只保证产物与锁定版本一致、静态引用可解析，不代表技能在各宿主上的行为已验收。
 
-本仓不收录 pstack，需要时使用 pstack-orca。今后收录第三方技能，优先用指向第三方仓库的链接安装，不在本仓保存副本。
+本仓不收录 pstack。需要时使用 pstack-orca。安装本仓管理的第三方技能时，安装器按锁文件核对发布产物，再复制到宿主技能目录。详见[安装器说明](skill-installer.md)。
 
 ## 失败恢复
 

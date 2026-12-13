@@ -8,9 +8,12 @@
  * Run: node --test tests/skills/test-skill-install-copy.mjs
  */
 
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { statSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, beforeEach, describe, test } from "node:test";
@@ -162,7 +165,10 @@ describe("AC-2 lifecycle in an isolated host table", () => {
     const skill = makeSkill("cli");
     const t = hosts.hostA;
     assert.equal(runCli(["install", "--target", t, "--skill-dir", skill.dir]).status, 0);
+    assert.equal(installSkill({ targetRoot: t, skill: makeSkill("another") }).action, "installed");
     const st = JSON.parse(runCli(["status", "--target", t, "--skill-dir", skill.dir, "--json"]).stdout);
+    assert.deepEqual(st.map(r => r.name), ["cli"]);
+    assert.deepEqual(JSON.parse(runCli(["status", "--target", t, "--name", "cli", "--json"]).stdout).map(r => r.name), ["cli"]);
     assert.equal(st[0].kind, "managed");
     assert.deepEqual(st[0].states, []);
     writeFileSync(join(skill.dir, "SKILL.md"), "cli v2");
@@ -225,7 +231,12 @@ describe("AC-3 scenarios", () => {
     rmSync(join(installedDir("hostA", "unknown"), "references", "a.md"));
     assert.deepEqual(stateOf("hostA", skill).states, [DRIFT.MISSING]);
     assert.equal(uninstallSkill({ hosts, host: "hostA", name: skill.name }).action, "blocked");
-    assert.equal(installSkill({ hosts, host: "hostA", skill }).action, "repaired");
+    for (const mode of ["install", "update"]) {
+      assert.equal(installSkill({ hosts, host: "hostA", skill, mode }).action, "blocked");
+      assert.equal(existsSync(join(hosts.hostA, skill.name, "references/a.md")), false);
+    }
+    assert.equal(installSkill({ hosts, host: "hostA", skill, mode: "repair" }).action, "repaired");
+    assert.equal(readFileSync(join(hosts.hostA, skill.name, "references/a.md"), "utf8"), "alpha\n");
     writeFileSync(join(installedDir("hostA", "unknown"), "notes.txt"), "mine");
     assert.deepEqual(stateOf("hostA", skill).states, [DRIFT.UNKNOWN_FILES]);
     assert.equal(planInstall({ targetRoot: hosts.hostA, skill }).action, "blocked");
@@ -484,4 +495,337 @@ describe("AC-3 scenarios", () => {
     assert.deepEqual(stateOf("hostA", skill).states, [DRIFT.SOURCE_UNREACHABLE]);
     assert.deepEqual(status({ hosts, host: "hostA" }).find((r) => r.name === "fresh").states, [DRIFT.SOURCE_UNREACHABLE], "no resolver -> unreachable");
   });
+});
+
+describe("copy scope and preview (#262)", () => {
+  function evidence(dir) {
+    return scanTree(dir, { strict: false }).files.map(({ path }) => {
+      const file = join(dir, path);
+      const { ino, mtimeNs } = statSync(file, { bigint: true });
+      return { path, ino, mtimeNs, bytes: readFileSync(file) };
+    });
+  }
+
+  test("manual reconciliation refreshes only the receipt, with independent host states", () => {
+    const skill = makeSkill("align", { "run.mjs": "v1" });
+    const opts = { targetRoot: hosts.hostA, skill };
+    for (const targetRoot of Object.values(hosts)) installSkill({ targetRoot, skill });
+    const dir = installedDir("hostA", skill.name);
+    const receipt = readFileSync(join(dir, RECEIPT_FILE));
+    writeTree(dir, { "run.mjs": "local", "build/mine.tmp": "private" });
+    let st = stateOf("hostA", skill);
+    assert.equal(st.state, "local-changed");
+    assert.deepEqual(st.localChanges.added, ["build/mine.tmp"]);
+    assert.equal(st.installDir, dir);
+    assert.equal(st.sourceDir, skill.dir);
+    writeTree(skill.dir, { "run.mjs": "other" });
+    st = stateOf("hostA", skill);
+    assert.equal(st.state, "both-changed");
+    assert.deepEqual(st.sourceChanges.modified, ["run.mjs"]);
+    assert.equal(stateOf("hostB", skill).state, "source-changed");
+    assert.equal(installSkill({ ...opts, mode: "refresh" }).action, "blocked");
+    writeTree(skill.dir, { "run.mjs": "local", "build/mine.tmp": "private" });
+    const plan = planInstall({ ...opts, mode: "refresh" });
+    assert.equal(plan.status.state, "receipt-pending");
+    assert.equal(plan.action, "refresh");
+    assert.equal(installSkill({ ...opts, mode: "update" }).action, "blocked");
+    assert.deepEqual(readFileSync(join(dir, RECEIPT_FILE)), receipt);
+    const before = evidence(dir);
+    const result = installSkill({ ...opts, mode: "refresh", expectedPreview: plan.preview });
+    assert.equal(result.receiptOnly, true);
+    assert.deepEqual(evidence(dir), before);
+    assert.notDeepEqual(readFileSync(join(dir, RECEIPT_FILE)), receipt);
+    assert.equal(stateOf("hostA", skill).state, "synced");
+    assert.equal(stateOf("hostB", skill).state, "source-changed");
+  });
+
+  test("stale source, installed files, receipt and identity all invalidate previews", () => {
+    const skill = makeSkill();
+    const opts = { skill, targetRoot: hosts.hostA };
+    installSkill(opts);
+    const dir = installedDir("hostA", skill.name);
+    writeTree(skill.dir, { "run.mjs": "v2" });
+    for (const change of [
+      () => writeTree(skill.dir, { "run.mjs": "v3" }),
+      () => writeTree(dir, { "local.txt": "keep" }),
+      () => writeTree(dir, { [RECEIPT_FILE]: JSON.stringify({ ...readReceipt(dir), sourceRef: "changed" }) }),
+      () => { skill.rulesHash = "new"; },
+    ]) {
+      const expectedPreview = planInstall({ ...opts, force: true }).preview;
+      change();
+      const result = installSkill({ ...opts, force: true, expectedPreview });
+      assert.equal(result.action, "blocked");
+      assert.match(result.reasons[0], /preview/);
+      assert.equal(uninstallSkill({ ...opts, name: skill.name, expectedPreview }).action, "blocked");
+      assert.equal(existsSync(join(dir, "run.mjs")), false);
+    }
+    writeTree(skill.dir, { "local.txt": "keep" });
+    writeTree(dir, { "run.mjs": "v3" });
+    const expectedPreview = stateOf("hostA", skill).preview;
+    writeTree(skill.dir, { "another": "other" });
+    assert.equal(installSkill({ ...opts, mode: "refresh", expectedPreview }).action, "blocked");
+    assert.equal(stateOf("hostA", skill).state, "both-changed");
+  });
+
+  test("absent history needs evidence, delegated and mismatched sources cannot write", () => {
+    const skill = makeSkill();
+    const opts = { skill, targetRoot: hosts.hostA };
+    assert.equal(stateOf("hostA", skill).previousInstall, null);
+    installSkill(opts);
+    const imposter = { ...skill, source: "local:different" };
+    assert.equal(stateOf("hostA", imposter).state, "source-mismatch");
+    assert.equal(uninstallSkill({ ...opts, name: skill.name, skill: imposter }).action, "blocked");
+    rmSync(installedDir("hostA", skill.name), { recursive: true });
+    const st = stateOf("hostA", skill);
+    assert.equal(st.state, "install-missing");
+    assert.equal(st.previousInstall.op, "install");
+    assert.deepEqual(st.allowedActions, ["restore"]);
+    for (const force of [true, false]) assert.equal(installSkill({ ...opts, force }).action, "blocked");
+    assert.equal(installSkill({ ...opts, mode: "restore", expectedPreview: st.preview }).action, "installed");
+    assert.equal(uninstallSkill({ ...opts, name: skill.name }).action, "uninstalled");
+    assert.equal(stateOf("hostA", skill).state, "absent");
+    skill.delegated = { manager: "external", entry: "command" };
+    assert.equal(stateOf("hostA", skill).state, "delegated");
+    assert.equal(installSkill(opts).action, "blocked");
+  });
+
+  test("Git publishes tracked working bytes, admits selected new files and skips ignored files", () => {
+    const dir = join(srcRoot, "skills/tools/sample");
+    writeTree(dir, { "SKILL.md": "test", "bin/ssh-link.exe": "binary", "run.mjs": "base" });
+    writeTree(srcRoot, { ".gitignore": "build/\n*.bak\n" });
+    const git = (...args) => {
+      const env = { ...process.env, HOME: sandbox, USERPROFILE: sandbox, GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: join(sandbox, "empty-config"), GIT_CEILING_DIRECTORIES: sandbox };
+      for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key];
+      const r = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+        "-c", "core.hooksPath=" + join(sandbox, "hooks"), ...args], { cwd: srcRoot, env, encoding: "utf8", windowsHide: true });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    const skill = resolveSkillDir(dir, { root: srcRoot });
+    const opts = { targetRoot: hosts.hostA, skill };
+    writeTree(dir, { "build/tmp.bin": "ignore", "old.bak": "ignore", "new.mjs": "dep", "run.mjs": "working" });
+    const plan = planInstall(opts);
+    assert.deepEqual(plan.status.publication.untracked, ["new.mjs"]);
+    assert.deepEqual(plan.status.publication.dirty, ["run.mjs"]);
+    assert.equal(installSkill(opts).action, "blocked");
+    skill.includeUntracked = ["new.mjs"];
+    writeTree(dir, { "prototype.mjs": "discard" });
+    skill.excludeUntracked = ["prototype.mjs"];
+    assert.equal(installSkill(opts).action, "installed");
+    const dest = installedDir("hostA", skill.name);
+    assert.deepEqual(readReceipt(dest).files.map(f => f.path), ["SKILL.md", "bin/ssh-link.exe", "new.mjs", "run.mjs"]);
+    assert.equal(readFileSync(join(dest, "run.mjs"), "utf8"), "working");
+    delete skill.includeUntracked;
+    delete skill.excludeUntracked;
+    assert.deepEqual(readReceipt(dest).excluded, ["prototype.mjs"]);
+    assert.equal(stateOf("hostA", skill).state, "synced");
+    writeTree(dir, { "another.mjs": "new unapproved" });
+    assert.deepEqual(stateOf("hostA", skill).publication.pending, ["another.mjs"]);
+    assert.equal(installSkill({ ...opts, mode: "update" }).action, "blocked");
+    rmSync(join(dir, "another.mjs"));
+    writeTree(srcRoot, { "unrelated": "other" });
+    git("add", "unrelated");
+    git("commit", "-qm", "unrelated");
+    const st = stateOf("hostA", skill);
+    assert.equal(st.state, "synced");
+    assert.notEqual(st.publication.sourceRef, st.receipt.sourceRef);
+    writeTree(dest, { "build/tmp.bin": "protect" });
+    assert.equal(installSkill(opts).action, "blocked");
+    assert.deepEqual(stateOf("hostA", skill).unknown, ["build/tmp.bin"]);
+  });
+
+  test("non-Git distribution fails closed without a complete, safe file list", () => {
+    const dir = join(srcRoot, "skills/tools/dist");
+    writeTree(dir, { "SKILL.md": "pkg", "build/cache": "ignored" });
+    const skill = resolveSkillDir(dir, { root: srcRoot });
+    const opts = { targetRoot: hosts.hostA, skill };
+    assert.equal(installSkill(opts).action, "blocked");
+    const manifest = paths => writeTree(srcRoot, { "config/skill-manifest.json": JSON.stringify({ "skills/tools/dist": paths }) });
+    manifest(["SKILL.md"]);
+    assert.equal(installSkill(opts).action, "installed");
+    assert.equal(readReceipt(installedDir("hostA", "dist")).files.length, 1);
+    for (const path of ["missing", "../outside", "SKILL.md", "C:/bad"]) {
+      manifest(["SKILL.md", path]);
+      assert.equal(installSkill({ ...opts, force: true }).action, "blocked");
+      assert.equal(stateOf("hostA", skill).state, "unavailable");
+    }
+  });
+
+  test("locked third-party files compare actual bytes independently of rules and commit", () => {
+    const rel = "skills/third-party/vendor/demo";
+    const dir = join(srcRoot, rel);
+    writeTree(dir, { "SKILL.md": "one", "extra": "unmanaged" });
+    const lock = (commit, configHash, tag = null) => writeTree(srcRoot, { "config/upstream-skills.lock.json": JSON.stringify({
+      sources: { vendor: { commit, configHash, tag, generatorHash: "generator", files: {
+        [rel + "/SKILL.md"]: createHash("sha256").update(readFileSync(join(dir, "SKILL.md"))).digest("hex")
+      } } },
+    }) });
+    lock("c1", "r1");
+    const skill = resolveSkillDir(dir, { root: srcRoot });
+    const opts = { targetRoot: hosts.hostA, skill };
+    assert.equal(installSkill(opts).action, "installed");
+    const dest = installedDir("hostA", skill.name);
+    assert.equal(existsSync(join(dest, "extra")), false);
+    const before = evidence(dest);
+    for (const pair of [["c2", "r1"], ["c2", "r2"], ["c2", "r2", "v2"], ["c2", "r2", null]]) {
+      lock(...pair);
+      const st = stateOf("hostA", skill);
+      assert.equal(st.state, "version-changed");
+      assert.equal(st.sourceChanged, false);
+      assert.equal(installSkill({ ...opts, mode: "update" }).receiptOnly, true);
+      assert.equal(readReceipt(dest).tag ?? null, pair[2] ?? null);
+      assert.equal(stateOf("hostA", skill).state, "synced");
+      assert.deepEqual(evidence(dest), before);
+    }
+    assert.equal(JSON.parse(readFileSync(join(hosts.hostA, STATE_DIR, "log.jsonl"), "utf8").trim().split("\n").at(-1)).op, "refresh");
+    writeTree(dir, { "SKILL.md": "two" });
+    assert.equal(installSkill(opts).action, "blocked");
+    assert.match(stateOf("hostA", skill).publication.error, /lock/);
+    lock("c2", "r2");
+    const st = stateOf("hostA", skill);
+    assert.equal(st.state, "source-changed");
+    assert.equal(st.versionChanged, false);
+    assert.equal(installSkill(opts).action, "updated");
+    assert.equal(readFileSync(join(dest, "SKILL.md"), "utf8"), "two");
+  });
+});
+
+test("one source read per file across targets per refresh, writes recheck independently", t => {
+  const skill = makeSkill("shared", { "run.mjs": "abc" });
+  for (const targetRoot of Object.values(hosts)) installSkill({ targetRoot, skill });
+  const expected = scanTree(skill.dir).files;
+  const reads = [];
+  const read = fs.readFileSync;
+  const spy = t.mock.method(fs, "readFileSync", (file, ...args) => {
+    const bytes = read(file, ...args);
+    if (String(file).startsWith(skill.dir)) reads.push([file, bytes.length]);
+    return bytes;
+  });
+  syncBuiltinESMExports();
+  try {
+    const cache = new Map();
+    const opts = { targetRoot: hosts.hostA, skill, cache };
+    for (const targetRoot of Object.values(hosts)) status({ targetRoot, skills: [skill], cache });
+    const plan = planInstall(opts);
+    assert.deepEqual(reads.sort(), expected.map(f => [join(skill.dir, f.path), f.size]).sort());
+    writeTree(skill.dir, { "run.mjs": "new" });
+    assert.equal(installSkill({ ...opts, expectedPreview: plan.preview }).action, "blocked");
+    assert.equal(readFileSync(join(hosts.hostA, skill.name, "run.mjs"), "utf8"), "abc");
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a target nested in the source never creates installer state", () => {
+  const skill = makeSkill();
+  const targetRoot = join(skill.dir, "nested");
+  assert.equal(planInstall({ targetRoot, skill }).action, "blocked");
+  assert.equal(installSkill({ targetRoot, skill }).action, "blocked");
+  assert.equal(existsSync(targetRoot), false);
+});
+
+describe("link migration", () => {
+  test("migration verification requires the original link backup even after a resumed swap", () => {
+    const home = join(srcRoot, "home");
+    const env = { ...process.env, PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: "" };
+    for (const { root } of SKILL_LOCATIONS) {
+      for (const key of [...(root?.envVars ?? []), ...(root?.envFileVars ?? [])]) env[key] = "";
+    }
+    const target = join(home, ".agents", "skills");
+    mkdirSync(target, { recursive: true });
+    const source = resolve(dirname(script), "../skills/pub/clone-to-worktree");
+    symlinkSync(source, join(target, "clone-to-worktree"), process.platform === "win32" ? "junction" : "dir");
+    const file = join(srcRoot, "plan.json");
+    function run(cmd, expected = 0, extra = {}) {
+      const result = spawnSync(process.execPath, [join(dirname(script), "migrate-skill-links.mjs"), cmd, file], {
+        env: { ...env, ...extra }, encoding: "utf8", windowsHide: true,
+      });
+      assert.equal(result.status, expected, result.stdout + result.stderr);
+      return result.stdout;
+    }
+    run("plan");
+    assert.equal(JSON.parse(readFileSync(file)).rows.length, 1);
+    run("apply", 86, { SKILL_INSTALL_COPY_CRASH_AT: "after-swap" });
+    run("apply");
+    const backupDir = join(dirname(target), ".skills-previous-links");
+    const backup = join(backupDir, readdirSync(backupDir)[0]);
+    assert.equal(fs.realpathSync(backup), fs.realpathSync(source));
+    assert.equal(JSON.parse(run("verify")).verified, 1);
+    fs.renameSync(backup, backup + ".moved");
+    assert.equal(JSON.parse(run("verify", 1)).verified, 0);
+    fs.renameSync(backup + ".moved", backup);
+    run("apply");
+    const records = readFileSync(file + ".jsonl", "utf8").trim().split("\n");
+    assert.equal(records.length, 1);
+    assert.equal(JSON.parse(records[0]).backup, backup);
+  });
+
+  const mode = "migrate";
+  function fixture() {
+    const skill = makeSkill("verified");
+    const targetRoot = hosts.hostA;
+    mkdirSync(targetRoot, { recursive: true });
+    const dir = join(targetRoot, skill.name);
+    symlinkSync(skill.dir, dir, process.platform === "win32" ? "junction" : "dir");
+    const plan = planInstall({ targetRoot, skill, mode });
+    assert.equal(plan.action, "migrate");
+    return { dir, opts: { targetRoot, skill, mode, expectedPreview: plan.preview } };
+  }
+
+  test("stale link, foreign target, changed source, and occupied entry stay intact", t => {
+    const { dir, opts } = fixture();
+    const src = join(opts.skill.dir, "SKILL.md");
+    const original = readFileSync(src);
+    writeFileSync(src, "changed");
+    assert.equal(installSkill(opts).action, "blocked");
+    writeFileSync(src, original);
+    const rename = fs.renameSync;
+    const spy = t.mock.method(fs, "renameSync", (from, to) => {
+      if (from === dir) throw Object.assign(Error("locked"), { code: "EBUSY" });
+      return rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(installSkill(opts).action, "deferred");
+      assert.ok(fs.lstatSync(dir).isSymbolicLink());
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    fs.unlinkSync(dir);
+    const foreign = makeSkill("unrelated");
+    symlinkSync(foreign.dir, dir, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(planInstall(opts).action, "blocked");
+    assert.equal(installSkill(opts).action, "blocked");
+    assert.equal(fs.realpathSync(dir), fs.realpathSync(foreign.dir));
+    assert.deepEqual(readFileSync(src), original);
+  });
+
+  for (const crash of ["after-journal", "after-backup", "after-swap", "after-log"]) {
+    test("restart after " + crash, () => {
+      const { dir, opts } = fixture();
+      const proc = spawnSync(process.execPath, ["--input-type=module", "-e",
+        'import {installSkill} from "./scripts/skill-install-copy.mjs";installSkill(' + JSON.stringify(opts) + ')'],
+        { cwd: resolve(dirname(script), ".."), encoding: "utf8", windowsHide: true,
+          env: { ...process.env, SKILL_INSTALL_COPY_CRASH_AT: crash } });
+      assert.equal(proc.status, 86, proc.stderr);
+      assert.deepEqual(recover(opts).pending, []);
+      if (crash === "after-journal") {
+        assert.equal(fs.lstatSync(dir).isSymbolicLink(), true);
+        const res = installSkill(opts);
+        assert.equal(res.action, "migrated");
+        assert.ok(fs.lstatSync(res.backup).isSymbolicLink());
+      }
+      assert.equal(fs.lstatSync(dir).isDirectory(), true);
+      assert.equal(stateOf("hostA", opts.skill).state, "synced");
+      assert.equal(installSkill(opts).action, "blocked");
+      writeFileSync(join(opts.skill.dir, "SKILL.md"), "after");
+      assert.equal(stateOf("hostA", opts.skill).state, "source-changed");
+      assert.notEqual(readFileSync(join(dir, "SKILL.md"), "utf8"), "after");
+    });
+  }
 });

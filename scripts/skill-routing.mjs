@@ -3,16 +3,14 @@
  * 与 scripts/skill-links.mjs 保持独立，确保 upstream-sync 的 generatorHash 零漂移。
  */
 
+import { copyBatch } from "./skill-install-batch.mjs";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
-  rmSync,
   statSync,
-  symlinkSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import {
@@ -100,10 +98,6 @@ export function expectedRepoInstallName(skillDir) {
     }
   }
   return basename(skillDir);
-}
-
-export function createDirLink(desiredDir, linkPath) {
-  symlinkSync(desiredDir, linkPath, process.platform === "win32" ? "junction" : "dir");
 }
 
 export const isHostMetadata = (name) => name.startsWith(".") || name.startsWith("_");
@@ -335,18 +329,6 @@ function projectReaders(readers) {
   }));
 }
 
-function readRepoLinkTarget(entryPath) {
-  let lst = null;
-  try {
-    lst = lstatSync(entryPath);
-  } catch {
-    return null;
-  }
-  if (!lst.isSymbolicLink()) return null;
-  const absTarget = readResolvedLinkTarget(entryPath);
-  return isPathUnderRepoSources(absTarget, repoSources) ? absTarget : null;
-}
-
 function computeCliEquivalent({ verb, agents, skills, set, hasOnlyKeys }) {
   const args = ["node scripts/install-skills.mjs"];
   if (verb === "uninstall") {
@@ -364,13 +346,6 @@ function computeCliEquivalent({ verb, agents, skills, set, hasOnlyKeys }) {
   };
 }
 
-/**
- * 按 Agent 路由生成预览计划或实际执行（支持 install / uninstall / sync-set）。
- * 不变量：
- *   1. 同一物理路径（按平台 normalizedKey）最多执行 1 次；
- *   2. 安装遇到同名外来真实目录或指向仓外的有效链接时绝不覆盖，记入 skippedConflict；
- *   3. 卸载跨所有已登记目录清理指向本仓 skills/ 的链接（含未选目标上的历史本仓链接），绝不触碰外来真实目录。
- */
 export function executeRoutedSkillPlan({
   verb = "install",
   agents = [],
@@ -378,6 +353,7 @@ export function executeRoutedSkillPlan({
   set = "default",
   dryRun = false,
   onlyKeys = null,
+  previews,
   home = userHome(),
 } = {}) {
   if (!["install", "uninstall", "sync-set"].includes(verb)) {
@@ -432,198 +408,36 @@ export function executeRoutedSkillPlan({
     ? new Set(onlyKeys.map((k) => normalizeLocationKey(k)))
     : null;
 
-  if (verb === "uninstall") {
-    const selectedTargets = agents?.length ? deriveWriteTargets(agents, home) : [];
-    const selectedKeySet = new Set(selectedTargets.map((t) => t.key));
-    const selectedByKey = new Map(selectedTargets.map((t) => [t.key, t]));
-    const allLocs = resolveAllUniqueLocations(home);
-
-    const targets = [];
-    const removedLinksForRestore = [];
-
-    for (const loc of allLocs) {
-      if (onlyKeySet && !onlyKeySet.has(loc.key)) continue;
-      if (!existsSync(loc.path)) continue;
-      const resolvedLocDir = resolve(loc.path);
-
-      const toRemove = [];
-      let dirError = null;
-      try {
-        for (const name of selectedSkillNames) {
-          const entryPath = join(loc.path, name);
-          if (dirname(resolve(entryPath)) !== resolvedLocDir) {
-            throw badRequest(`非法技能名称: ${name}`);
-          }
-          const absTarget = readRepoLinkTarget(entryPath);
-          if (absTarget) toRemove.push({ name, entryPath, absTarget });
-        }
-      } catch (err) {
-        if (err.status === 400) throw err;
-        dirError = err.message;
-      }
-
-      if (toRemove.length === 0 && !dirError) continue;
-
-      const removed = [];
-      if (!dirError) {
-        for (const item of toRemove) {
-          try {
-            if (!dryRun) rmSync(item.entryPath);
-            removed.push(item.name);
-            removedLinksForRestore.push({
-              locationId: loc.locationIds[0],
-              locationPath: loc.path,
-              skillName: item.name,
-              targetDir: item.absTarget,
-            });
-          } catch (err) {
-            dirError = err.message;
-            break;
-          }
-        }
-      }
-
-      const selTarget = selectedByKey.get(loc.key);
-      const readers = projectReaders(selTarget?.readers ?? resolveLocationReaders(loc.key, home));
-      targets.push({
-        key: loc.key,
-        locationIds: loc.locationIds,
-        path: loc.path,
-        display: loc.display,
-        viaEnv: loc.viaEnv,
-        shared: loc.shared,
-        outsideSelected: !selectedKeySet.has(loc.key),
-        demandedBy: selTarget?.demandedBy ?? [],
-        readers,
-        created: [],
-        repaired: [],
-        kept: [],
-        skippedConflict: [],
-        removed,
-        ok: !dirError,
-        error: dirError,
-      });
-    }
-
-    return {
-      verb,
-      dryRun,
-      skills: selectedSkillNames,
-      targets,
-      duplicateRisks: [],
-      cliEquivalent: computeCliEquivalent({
-        verb,
-        agents,
-        skills: selectedSkillNames,
-        set,
-        hasOnlyKeys: Boolean(onlyKeySet),
-      }),
-      _restoreLinks: removedLinksForRestore,
-    };
-  }
-
-  if (!Array.isArray(agents) || agents.length === 0) {
-    throw badRequest("agents 必须是非空数组");
-  }
-  const derivedTargets = deriveWriteTargets(agents, home);
-  const selectedSet = new Set(selectedSkillNames);
-
-  const targets = [];
-  for (const t of derivedTargets) {
+  if (verb !== "uninstall" && !agents?.length) throw badRequest("agents 必须是非空数组");
+  if (onlyKeys != null && (!Array.isArray(onlyKeys) || !onlyKeys.length || onlyKeys.some(k => typeof k !== "string")))
+    throw badRequest("onlyKeys 必须包含所选目录");
+  const derived = agents?.length ? deriveWriteTargets(agents, home) : [];
+  const byKey = new Map(derived.map(t => [t.key, t]));
+  const locations = verb === "uninstall" ? resolveAllUniqueLocations(home) : derived;
+  const targets = [], restore = [], cache = new Map();
+  for (const t of locations) {
     if (onlyKeySet && !onlyKeySet.has(t.key)) continue;
-    const created = [];
-    const repaired = [];
-    const kept = [];
-    const skippedConflict = [];
-    const removed = [];
-    let ok = true;
-    let error = null;
-
-    try {
-      if (!dryRun) mkdirSync(t.path, { recursive: true });
-      for (const name of selectedSkillNames) {
-        const skill = repoSkillByName.get(name);
-        if (!skill) continue;
-        const entryPath = join(t.path, name);
-        let lst = null;
-        try {
-          lst = lstatSync(entryPath);
-        } catch {
-          lst = null;
-        }
-
-        if (!lst) {
-          if (!dryRun) createDirLink(skill.dir, entryPath);
-          created.push(name);
-        } else if (lst.isSymbolicLink()) {
-          const absTarget = readResolvedLinkTarget(entryPath);
-          if (normalizePathForCompare(absTarget) === skill.normDir) {
-            kept.push(name);
-          } else if (!existsSync(absTarget) || isPathUnderRepoSources(absTarget, repoSources)) {
-            if (!dryRun) {
-              rmSync(entryPath);
-              createDirLink(skill.dir, entryPath);
-            }
-            repaired.push(name);
-          } else {
-            skippedConflict.push(name);
-          }
-        } else {
-          skippedConflict.push(name);
-        }
-      }
-
-      if (verb === "sync-set" && existsSync(t.path)) {
-        for (const entry of readdirSync(t.path, { withFileTypes: true })) {
-          if (selectedSet.has(entry.name) || isHostMetadata(entry.name)) continue;
-          const entryPath = join(t.path, entry.name);
-          if (readRepoLinkTarget(entryPath)) {
-            if (!dryRun) rmSync(entryPath);
-            removed.push(entry.name);
-          }
-        }
-      }
-    } catch (err) {
-      ok = false;
-      error = err.message;
-    }
-
+    if (verb === "uninstall" && !existsSync(t.path)) continue;
+    const demand = byKey.get(t.key);
+    const { restore: items, ...rows } = copyBatch({
+      all: allRepoSkills, target: t.path, selected: selectedSkillNames, verb, dryRun, cache,
+      expected: !dryRun && previews !== undefined ? previews?.[t.key] ?? {} : undefined,
+    });
+    if (verb === "uninstall" && !rows.removed.length && !rows.failures.length && !rows.skipped.length) continue;
+    restore.push(...items.map(item => ({ ...item, locationId: t.locationIds[0] })));
     targets.push({
-      key: t.key,
-      locationIds: t.locationIds,
-      path: t.path,
-      display: t.display,
-      viaEnv: t.viaEnv,
-      shared: t.shared,
-      outsideSelected: false,
-      demandedBy: t.demandedBy,
-      readers: projectReaders(t.readers),
-      created,
-      repaired,
-      kept,
-      skippedConflict,
-      removed,
-      ok,
-      error,
+      key: t.key, locationIds: t.locationIds, path: t.path, display: t.display, viaEnv: t.viaEnv,
+      shared: t.shared, outsideSelected: !demand, demandedBy: demand?.demandedBy ?? [],
+      readers: projectReaders(demand?.readers ?? resolveLocationReaders(t.key, home)),
+      ...rows, ok: !rows.failures.length, error: rows.failures.join(", ") || null,
     });
   }
-
   return {
-    verb,
-    set: verb === "sync-set" ? set : null,
-    dryRun,
-    skills: selectedSkillNames,
-    targets,
-    duplicateRisks: detectDuplicateReadRisks(derivedTargets, agents, home).map((r) => ({
-      agentId: r.agentId,
-      locationIds: r.locationIds,
-    })),
-    cliEquivalent: computeCliEquivalent({
-      verb,
-      agents,
-      skills: selectedSkillNames,
-      set,
-      hasOnlyKeys: Boolean(onlyKeySet),
-    }),
+    verb, set: verb === "sync-set" ? set : null, dryRun, skills: selectedSkillNames, targets,
+    previews: Object.fromEntries(targets.map(t => [t.key, t.previews])),
+    duplicateRisks: verb === "uninstall" ? [] : detectDuplicateReadRisks(derived, agents, home)
+      .map(({ agentId, locationIds }) => ({ agentId, locationIds })),
+    cliEquivalent: computeCliEquivalent({ verb, agents, skills: selectedSkillNames, set, hasOnlyKeys: Boolean(onlyKeySet) }),
+    _restoreCopies: restore,
   };
 }

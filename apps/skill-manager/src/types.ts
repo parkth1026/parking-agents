@@ -8,6 +8,7 @@ export type EntryKind =
   | "loose-file";
 
 export type EntryStatus =
+  | "managed"
   | "repo-link"
   | "broken-link"
   | "foreign-dir"
@@ -28,7 +29,32 @@ export interface SkillEntry {
   error?: string;
 }
 
+export type CopyRef = { locationId: string; name: string; preview: string };
+export type FileInfo = { size: number; sha256: string; text?: string };
+export type FileDiff = { path: string; base?: FileInfo; source: FileInfo | null; local: FileInfo | null };
+export interface SkillCopy {
+  name: string;
+  state: string;
+  sourceDir?: string;
+  installDir: string;
+  readers: string[];
+  preview: string;
+  allowedActions: string[];
+  installedAt?: string;
+  installedRef?: string;
+  sourceRef?: string;
+  versionChanged: boolean;
+  tag?: string;
+  rules?: string;
+  installedRules?: string;
+  dirty?: string[];
+  reason?: string;
+  unknown: string[];
+  changes: { path: string; local?: string; source?: string }[];
+}
+
 export interface SkillLocation {
+  copies: SkillCopy[];
   id: string;
   aliases?: string[];
   label: string;
@@ -194,12 +220,14 @@ export interface PlanTargetResult {
   repaired: string[];
   kept: string[];
   skippedConflict: string[];
+  skipped: { name: string; reason: string }[];
   removed: string[];
   ok: boolean;
   error: string | null;
 }
 
 export interface PlanResponse {
+  previews: Record<string, Record<string, string>>;
   verb: PlanVerb;
   set?: string | null;
   dryRun: boolean;

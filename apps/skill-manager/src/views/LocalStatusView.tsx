@@ -42,87 +42,62 @@ function formatUpstreamWriteComparison(agent: AgentInfo): { label: string; misma
 }
 
 function IssuesOverviewCard({
-  snapshot,
   model,
   issues,
   onFixIssue,
 }: {
-  snapshot: Snapshot;
   model: WorkspaceModel;
   issues: DirectoryIssue[];
   onFixIssue: (issue: DirectoryIssue) => Promise<void>;
 }) {
   const [fixingId, setFixingId] = useState<string | null>(null);
-  const [batchLabel, setBatchLabel] = useState<string | null>(null);
+  const [removingDuplicates, setRemovingDuplicates] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
   const [fixNotice, setFixNotice] = useState<string | null>(null);
-  const brokenIssues = issues.filter((i) => i.kind === "broken-link");
-  const dupIssues = issues.filter((i) => i.kind === "duplicate-remove");
-  const brokenCount = brokenIssues.length;
+  const dupIssues = issues.filter((i) => i.kind === "duplicate-remove" && i.preview);
   const dupCount = dupIssues.length;
 
-  const runBatchFix = (batch: DirectoryIssue[], label: string) => {
-    if (batch.length === 0) return;
+  const removeDuplicates = async () => {
     setFixError(null);
     setFixNotice(null);
-    setBatchLabel(label);
+    setRemovingDuplicates(true);
     let doneCount = 0;
-    let aborted = false;
-    void batch
-      .reduce(async (chain, iss) => {
-        await chain;
-        if (aborted) return;
+    try {
+      for (const iss of dupIssues) {
         setFixingId(iss.id);
         try {
           await onFixIssue(iss);
-          doneCount += 1;
         } catch (err) {
-          aborted = true;
-          setFixError(`已处理 ${doneCount}/${batch.length} 项，后续失败（${iss.locationDisplay}/${iss.skillName}）：${(err as Error).message}`);
+          setFixError(`已移除 ${doneCount}/${dupCount} 项。在 ${iss.locationDisplay}/${iss.skillName} 停止。${(err as Error).message}`);
+          return;
         }
-      }, Promise.resolve())
-      .finally(() => {
-        setFixingId(null);
-        setBatchLabel(null);
-        if (!aborted && doneCount > 0) {
-          setFixNotice(`已完成「${label}」：共处理 ${doneCount} 项（涉及备份的条目均可在「历史」页一键恢复）。`);
-        }
-      });
+        doneCount++;
+      }
+      setFixNotice(`已移除 ${doneCount} 个重复副本。可在「历史」页查看卸载记录。`);
+    } finally {
+      setFixingId(null);
+      setRemovingDuplicates(false);
+    }
   };
 
   return (
     <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0 overflow-hidden">
       <CardHeader className="px-5 py-4 border-b border-[#eae8e2]">
-        <CardTitle className="text-[15px]">目录问题与三色风险分级修复</CardTitle>
+        <CardTitle className="text-[15px]">目录问题与重复副本</CardTitle>
         <CardDescription className="text-xs">
-          坏链接（琥珀）直接重链/清理；重复加载（蓝）先备份再移除私有副本；同名冲突（红）涉及外来真实目录接管，需逐项确认。所有备份均可在「历史」一键恢复。
+          保留坏链接与外来目录。仅可移除与共享副本一致的受管重复安装。
         </CardDescription>
-        {(brokenCount > 0 || dupCount > 0) && (
+        {dupCount > 0 && (
           <CardAction>
-            <div className="flex items-center gap-2 flex-wrap">
-              {brokenCount > 0 && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={fixingId !== null}
-                  onClick={() => runBatchFix(brokenIssues, "修复全部坏链接")}
-                >
-                  {batchLabel === "修复全部坏链接" ? <Spinner className="size-3" /> : null}
-                  一键修复全部坏链接 ({brokenCount})
-                </Button>
-              )}
-              {dupCount > 0 && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={fixingId !== null}
-                  onClick={() => runBatchFix(dupIssues, "备份并去重全部重复加载")}
-                >
-                  {batchLabel === "备份并去重全部重复加载" ? <Spinner className="size-3" /> : null}
-                  一键备份去重 ({dupCount})
-                </Button>
-              )}
-            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={fixingId !== null}
+              onClick={removeDuplicates}
+            >
+              {removingDuplicates ? <Spinner className="size-3" /> : null}
+              移除受管重复副本 ({dupCount})
+            </Button>
           </CardAction>
         )}
       </CardHeader>
@@ -192,12 +167,8 @@ function IssuesOverviewCard({
                     <TableCell className="whitespace-normal align-top text-right">
                       <Button
                         size="xs"
-                        variant={iss.kind === "conflict-takeover" ? "outline" : "default"}
-                        className={cn(
-                          iss.kind === "conflict-takeover" &&
-                            "border-[#e5a4a0] text-[#b42318] hover:bg-[#fef2f2]",
-                        )}
-                        disabled={fixingId !== null}
+                        variant="outline"
+                        disabled={!iss.preview || fixingId !== null}
                         onClick={async () => {
                           setFixingId(iss.id);
                           setFixError(null);
@@ -213,7 +184,7 @@ function IssuesOverviewCard({
                         }}
                       >
                         {fixingId === iss.id ? <Spinner className="size-3" /> : null}
-                        {iss.fixLabel}
+                        {iss.preview ? iss.fixLabel : "仅查看"}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -223,18 +194,8 @@ function IssuesOverviewCard({
             </Table>
           </CardContent>
           <CardFooter className="bg-[#faf9f6] border-t border-[#eae8e2] px-5 py-3 text-xs text-muted-foreground flex justify-between flex-wrap gap-2">
-            <span className="inline-flex items-center gap-1 flex-wrap">
-              <span>所有备份文件统一存放在</span>
-              <LocalPath
-                display={snapshot.backupDisplay ?? "~/.parking-agents/backups"}
-                copyPath={snapshot.backupRoot ?? joinNativePath(snapshot.home, ".parking-agents/backups")}
-                reveal={{ kind: "backup-root" }}
-              />
-              <span>，可在「历史」页一键还原。</span>
-            </span>
-            <span>
-              低风险：{brokenCount} 项坏链接 · 中高风险：{issues.length - brokenCount} 项需备份目录
-            </span>
+            <span>移除前会重新核对两处副本。共享目录中的文件保持原样。</span>
+            <span>可移除 {dupCount} 项 · 仅查看 {issues.length - dupCount} 项</span>
           </CardFooter>
         </>
       )}
@@ -449,14 +410,15 @@ function LocationsOverviewCard({
     setDirError(null);
     setDirNotice(null);
     try {
-      await api.applySkills({
+      const res = await api.applySkills({
         verb: "uninstall",
         agents: [],
         skills: skillNames,
         onlyKeys: [locKey],
       });
       setConfirmClearKey(null);
-      setDirNotice(`已从 ${locDisplay} 移除 ${skillNames.length} 条本仓技能链接（外来目录未动，可在「历史」一键恢复）。`);
+      setDirNotice(locDisplay + " · 移除 " + (res.targets[0]?.removed.length ?? 0) + " 项。"
+        + res.targets.flatMap(t => t.skipped.map(item => `${item.name} · ${item.reason}`)).join("，"));
       await onRefresh();
     } catch (err) {
       setDirError((err as Error).message);
@@ -470,7 +432,7 @@ function LocationsOverviewCard({
       <CardHeader className="px-5 py-4 border-b border-[#eae8e2]">
         <CardTitle className="text-[15px]">物理技能目录清单（按平台路径归一化去重）</CardTitle>
         <CardDescription className="text-xs">
-          支持按目录展开查看已安装的本仓技能、单独移除或清空某个停用宿主目录的本仓链接（绝不触碰外来真实目录）。
+          支持按目录展开查看已安装的本仓技能、单独移除或清空某个停用宿主目录的本仓副本（绝不触碰外来真实目录）。
         </CardDescription>
         <CardAction>
           <label className="flex items-center gap-1.5 text-xs text-[#5c5a55] cursor-pointer">
@@ -519,7 +481,7 @@ function LocationsOverviewCard({
               let foreignCount = 0;
               let brokenCount = 0;
               for (const e of loc.entries) {
-                if (e.status === "repo-link") repoNames.push(e.name);
+                if (e.status === "managed") repoNames.push(e.name);
                 else if (e.status === "foreign-dir" || e.status === "foreign-link") foreignCount += 1;
                 else if (e.status === "broken-link") brokenCount += 1;
               }
@@ -680,7 +642,7 @@ export function LocalStatusView({
         <div>
           <h1 className="hero-title">本机状态与目录路由</h1>
           <p className="page-sub mt-1">
-            核查本机 18 个编程 Agent 的读取路径与实际写入推导决策，安全修复坏链接、重复加载与同名外来冲突。
+            查看 {snapshot.agents.length} 个编程 Agent 的读取路径和安装位置，核对坏链接、重复加载与同名冲突。
           </p>
         </div>
       </div>
@@ -697,7 +659,7 @@ export function LocalStatusView({
           <div className="text-xs text-muted-foreground">
             {model.issues.length === 0
               ? "无坏链接、重复加载或同名冲突"
-              : "支持先备份至 ~/.parking-agents/backups 再安全修复"}
+              : "仅可移除两处均已同步的受管重复副本"}
           </div>
         </Card>
 
@@ -738,7 +700,7 @@ export function LocalStatusView({
         </TabsList>
 
         <TabsContent value="issues">
-          <IssuesOverviewCard snapshot={snapshot} model={model} issues={model.issues} onFixIssue={onFixIssue} />
+          <IssuesOverviewCard model={model} issues={model.issues} onFixIssue={onFixIssue} />
         </TabsContent>
 
         <TabsContent value="agents">

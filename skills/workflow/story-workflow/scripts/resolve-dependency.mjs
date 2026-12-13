@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const manifest = new URL('../references/third-party-dependencies.json', import.meta.url);
@@ -36,7 +36,8 @@ export function resolveDependency(name, roots) {
   throw new Error(source + '@' + commit + '/' + name + ' unavailable: ' + errors.join(', '));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const isMain = import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href);
+if (isMain) {
   try {
     console.log(JSON.stringify(resolveDependency(process.argv[2], process.argv.slice(3))));
   } catch (error) {

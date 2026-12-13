@@ -1,4 +1,6 @@
 import type {
+  CopyRef,
+  FileDiff,
   FixIssueResponse,
   IssueFixKind,
   PlanResponse,
@@ -82,15 +84,22 @@ export const api = {
   state: () => call<Snapshot>("GET", "/api/state"),
   planSkills: (body: { verb: PlanVerb; agents: string[]; skills?: string[]; set?: string }) =>
     call<PlanResponse>("POST", "/api/skills/plan", body),
-  applySkills: (body: {
+  diff: (body: CopyRef & { path: string }) => call<FileDiff>("POST", "/api/copy/diff", body),
+  changeCopy: (body: CopyRef & { action: string; confirm?: string }) =>
+    call<{ action: string; backup?: string; receiptOnly?: boolean }>("POST", "/api/copy/action", body),
+  applySkills: async (body: {
+    previews?: PlanResponse["previews"];
     verb: PlanVerb;
     agents: string[];
     skills?: string[];
     set?: string;
     dryRun?: boolean;
     onlyKeys?: string[];
-  }) => call<PlanResponse>("POST", "/api/skills/apply", body),
-  fixIssue: (body: { kind: IssueFixKind; locationId: string; skillName: string }) =>
+  }) => {
+    const previews = body.previews ?? (await api.planSkills(body)).previews;
+    return call<PlanResponse>("POST", "/api/skills/apply", { ...body, previews });
+  },
+  fixIssue: (body: { kind: IssueFixKind; preview?: string; locationId: string; skillName: string }) =>
     call<FixIssueResponse>("POST", "/api/issues/fix", body),
   restoreHistory: (historyId: string) =>
     call<RestoreHistoryResponse>("POST", "/api/history/restore", { historyId }),

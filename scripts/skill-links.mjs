@@ -1,81 +1,8 @@
-#!/usr/bin/env node
-/**
- * Core library shared by scripts/install-skills.mjs and
- * scripts/uninstall-skills.mjs: discovery over the skills/ tree, junction
- * management, and the per-name decision table at the target directory.
- *
- * The skills/ tree is the single install source. Categories are its top-level
- * directories (deprecated, in-progress, life, matt-skills, pub, ue, workflow);
- * a directory anywhere in the tree holding a SKILL.md is a skill, and
- * installable sets are expressed as category exclusions:
- *
- *   default  excludes deprecated + in-progress
- *   progress excludes deprecated
- *   all      excludes nothing
- *
- * Results are flattened by name into the target root, because Claude Code /
- * Codex scan skills/ only one level deep. Each skill becomes a directory
- * junction (Windows, no admin rights needed; POSIX degrades to a plain
- * symlink). The agent then reads the working tree directly, so installed
- * copies can never drift from the repo.
- *
- * Per-name decision at the target:
- *   missing                      -> create junction (target dir itself is
- *                                   created too if it does not exist)
- *   link to the desired source   -> keep (idempotent)
- *   link anywhere else           -> repoint to the desired source
- *   real directory/file          -> moved into a sibling skills-backup-<ts>/
- *                                   folder (same volume, instant rename),
- *                                   then junctioned
- *
- * Selection, in precedence order:
- *   only / skillNames  explicit choice, BYPASSES set exclusion — surgical:
- *                      only the chosen names are created/repointed/converted,
- *                      every other entry (repo-owned links included) is left
- *                      untouched, so `--only <cat>` / `--skills a,b` are safe
- *                      to run for real against a fully populated target
- *   excludeCategories  set exclusion (see SETS); ignored when only/skillNames
- *
- * Out-of-set sweep — enabled ONLY on whole-set runs (no only, no skillNames):
- * after the managed names, a junction whose target lives under the skills/
- * root but whose name is NOT in the selected set is removed — switching from
- * the `all` set back to `default` must take the old deprecated/in-progress
- * links away again. Explicit selections never sweep.
- *
- * Health pass over entries NOT owned by this repo — the target doubles as a
- * checkup that clears illegal content and reports the rest:
- *   link whose target is gone    -> removed (dead junction: the skill would
- *                                   silently never load in any agent)
- *   dir without SKILL.md, loose
- *   file, link to a file         -> reported as an anomaly, left untouched
- *   healthy foreign skill/link   -> untouched (e.g. lark-* installed elsewhere)
- *
- * The reverse operation, uninstallSkills(), removes exactly what this repo
- * ever put in: links whose target lives under the skills/ root, including
- * links installed by historical versions of the installer (deprecated and
- * in-progress links included). Real directories, loose files, and links
- * pointing anywhere else (lark-* chains, other repos) are never touched, and
- * skills-backup-* folders are only reported, never deleted.
- *
- * Every path is derived from this file's location and os.homedir(); nothing
- * is hardcoded, so the repo stays portable across machines and drives.
- */
-
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyBatch } from "./skill-install-batch.mjs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -139,16 +66,6 @@ export function resolveTargetKeys(requested) {
   return keys;
 }
 
-/**
- * Entries a host keeps inside its skills dir for its own bookkeeping
- * (WorkBuddy's _bm_*.json / .disable_*.json migration markers, Claude Code's
- * .trash). Never installed over, never removed, never reported as anomalies.
- */
-function isHostMetadata(name) {
-  return name.startsWith(".") || name.startsWith("_");
-}
-
-/** A directory holding SKILL.md is a skill; never descend past one. */
 /** The `name:` a SKILL.md declares, unquoted. */
 export const declaredName = (text) => text.match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "");
 
@@ -188,45 +105,11 @@ export function discoverRepoSkills() {
   return repoSources.flatMap((source) => discoverSkills(source));
 }
 
-/** Compare junction targets across Windows/POSIX spelling differences. */
-export function normalizeLinkTarget(p) {
-  return p
-    .replace(/^\\\\\?\\/, "") // \\?\ prefix
-    .replace(/^\\\?\?\\/, "") // \??\ prefix used by some mklink junctions
-    .replace(/\//g, "\\")
-    .replace(/\\+$/, "")
-    .toLowerCase();
-}
-
-/** Resolve a link's stored target to a comparable absolute path. */
-function linkTargetAbsolute(linkPath, current) {
-  return isAbsolute(current) ? current : resolve(dirname(linkPath), current);
-}
-
-function timestamp() {
-  const t = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
-  return `${t.slice(0, 8)}-${t.slice(8)}`;
-}
-
-/**
- * Install the selected skills into `target` (created if missing), then run
- * the health pass (dead links, anomalies).
- *
- * Selection, in precedence order:
- *   only / skillNames  explicit choice, BYPASSES set exclusion — surgical:
- *                      only the chosen names are created/repointed/converted
- *                      and NO out-of-set sweep happens; repo-owned but
- *                      unselected links are left untouched
- *   excludeCategories  set exclusion (see SETS); whole-set runs additionally
- *                      sweep repo-owned links that fell out of the set
- *
- * Returns { created, kept, repointed, converted, removed, outOfSet, anomalies,
- *           foreign, failures }.
- */
 export function installSkills({
   sources = repoSources,
   target,
-  labelBase,
+  labelBase = repoRoot,
+  cache,
   dryRun = false,
   only,
   skillNames,
@@ -296,230 +179,30 @@ export function installSkills({
     }
   }
 
-  if (!dryRun) mkdirSync(target, { recursive: true });
+  const all = only || skillNames ? [...byName.values()] : discovered.flat();
+  const result = copyBatch({ all, target, dryRun, selected: byName.keys(), cache,
+    verb: only || skillNames ? "install" : "sync-set" });
+  const lines = result.created.map(name => name + "  <-  " + relative(labelBase, byName.get(name).dir));
+  console.log("created (" + lines.length + "):\n" + lines.map(line => "  " + line).join("\n"));
+  report(result, dryRun);
+  return result;
+}
 
-  const display = (dir) => (labelBase ? relative(labelBase, dir) : dir);
-  const created = [];
-  const kept = [];
-  const repointed = [];
-  const converted = [];
-  const failures = [];
-  let backupDir = null;
-
-  for (const [name, skill] of [...byName.entries()].sort()) {
-    const link = join(target, name);
-    const desired = skill.dir;
-    try {
-      let st = null;
-      try {
-        st = lstatSync(link);
-      } catch {
-        // missing entry — created below
-      }
-
-      if (!st) {
-        if (!dryRun) symlinkSync(desired, link, "junction");
-        created.push(`${name}  <-  ${display(desired)}`);
-      } else if (st.isSymbolicLink()) {
-        const current = readlinkSync(link);
-        if (normalizeLinkTarget(current) === normalizeLinkTarget(desired)) {
-          kept.push(name);
-        } else {
-          if (!dryRun) {
-            rmSync(link);
-            symlinkSync(desired, link, "junction");
-          }
-          repointed.push(`${name}\n    旧: ${current}\n    新: ${desired}`);
-        }
-      } else {
-        // Real copy shadowing a repo skill: move it aside, then junction.
-        if (!dryRun) {
-          backupDir ??= join(dirname(target), `skills-backup-${timestamp()}`);
-          mkdirSync(backupDir, { recursive: true });
-          let dest = join(backupDir, name);
-          for (let i = 2; existsSync(dest); i++) dest = join(backupDir, `${name}-${i}`);
-          renameSync(link, dest);
-          symlinkSync(desired, link, "junction");
-        }
-        converted.push(`${name}  (real copy backed up, now <-  ${display(desired)})`);
-      }
-    } catch (err) {
-      failures.push(`${name}: ${err.message}`);
-    }
-  }
-
-  // --- out-of-set sweep + health pass over remaining entries ------------------
-  // Whole-set runs (no only/skillNames) sweep: repo-owned junctions whose name
-  // is not in this run's selection are removed, so a set downgrade takes stale
-  // deprecated/in-progress links away. Explicit selections are surgical —
-  // repo-owned but unselected links are skipped entirely (no delete, no
-  // anomaly) and land in the untouched/foreign report. Dead foreign links are
-  // unambiguous garbage (the skill silently never loads); real directories and
-  // files are never deleted here — only reported.
-  const sweepOutOfSet = selectedNames === null; // null = whole-set run
-  const ownedRoots = sources.map((s) => normalizeLinkTarget(s));
-  const isRepoOwned = (abs) => {
-    const normalized = normalizeLinkTarget(abs);
-    return ownedRoots.some((r) => normalized.startsWith(r + "\\"));
-  };
-
-  const removed = [];
-  const removedNames = new Set();
-  const outOfSet = [];
-  const anomalies = [];
-  const targetEntries = existsSync(target) ? readdirSync(target, { withFileTypes: true }) : [];
-  for (const entry of targetEntries) {
-    if (byName.has(entry.name)) continue; // managed above
-    if (isHostMetadata(entry.name)) continue; // host bookkeeping (_bm_*.json, .trash) — invisible to us
-    const entryPath = join(target, entry.name);
-    try {
-      const st = lstatSync(entryPath);
-      if (st.isSymbolicLink()) {
-        const current = readlinkSync(entryPath);
-        const abs = linkTargetAbsolute(entryPath, current);
-        if (!existsSync(abs)) {
-          if (!dryRun) rmSync(entryPath);
-          removedNames.add(entry.name);
-          removed.push(`${entry.name}  ->  ${current}  (target missing)`);
-        } else if (isRepoOwned(abs)) {
-          if (!sweepOutOfSet) continue; // surgical run: repo-owned, unselected — untouched
-          if (!dryRun) rmSync(entryPath);
-          removedNames.add(entry.name);
-          outOfSet.push(`${entry.name}  ->  ${current}  (out of set)`);
-        } else if (!statSync(abs).isDirectory()) {
-          anomalies.push(`${entry.name}: link target is a file, not a directory (${current})`);
-        }
-      } else if (st.isDirectory()) {
-        if (!existsSync(join(entryPath, "SKILL.md"))) {
-          anomalies.push(`${entry.name}: directory has no SKILL.md — will never load as a skill`);
-        }
-      } else {
-        anomalies.push(`${entry.name}: loose file in skills directory`);
-      }
-    } catch (err) {
-      anomalies.push(`${entry.name}: could not inspect (${err.message})`);
-    }
-  }
-
-  const foreign = (existsSync(target) ? readdirSync(target, { withFileTypes: true }) : [])
-    .filter((e) => !byName.has(e.name) && !removedNames.has(e.name) && !isHostMetadata(e.name))
-    .map((e) => e.name);
-
-  const section = (title, rows) => {
-    if (rows.length === 0) return;
-    console.log(`\n${title} (${rows.length}):`);
-    for (const row of rows) console.log(`  ${row}`);
-  };
-
-  if (dryRun) console.log("DRY RUN — nothing was changed\n");
-  console.log(`Target: ${target}`);
-  console.log(`Sources: ${sources.join(", ")}`);
-  section("created", created);
-  section("kept (already correct)", kept);
-  section("repointed", repointed);
-  section("converted (real copy -> backup + junction)", converted);
-  section("removed (out of set)", outOfSet);
-  section("removed (dead links)", removed);
-  section("anomalies (reported, not touched)", anomalies);
-  console.log(`\nForeign entries left untouched (${foreign.length}): ${foreign.join(", ") || "none"}`);
-  for (const c of clashes) console.warn(`warning: name clash — ${c}`);
-  console.log(
-    `\nSummary: ${created.length} created, ${kept.length} kept, ${repointed.length} repointed, ` +
-      `${converted.length} converted, ${outOfSet.length} out-of-set removed, ${removed.length} dead links removed, ${foreign.length} untouched` +
-      (anomalies.length ? `, ${anomalies.length} anomalies reported` : "") +
-      (failures.length ? `, ${failures.length} FAILED` : "")
-  );
-  for (const f of failures) console.error(`  ✗ ${f}`);
-
-  return { created, kept, repointed, converted, removed, outOfSet, anomalies, foreign, failures };
+function report(result, dryRun) {
+  for (const { name, reason } of result.skipped) console.warn("跳过 " + name + " · " + reason);
+  for (const failure of result.failures) console.error(failure);
+  console.log(dryRun ? "预览" : "执行", "更新", result.repaired.join(", "), "保留", result.kept.length,
+    "移除", result.removed.join(", "), "复制字节", result.bytesCopied);
 }
 
 function selectionFailure(message) {
-  console.error(`ERROR: ${message}`);
-  return {
-    created: [],
-    kept: [],
-    repointed: [],
-    converted: [],
-    removed: [],
-    outOfSet: [],
-    anomalies: [],
-    foreign: [],
-    failures: [message],
-  };
+  console.error("ERROR: " + message);
+  return { created: [], kept: [], repaired: [], removed: [], skipped: [], failures: [message] };
 }
 
-/**
- * Remove exactly what this repo ever put into `target`: links whose target
- * lives under one of `sources` — regardless of category, so links installed
- * by historical runs (deprecated, in-progress) go too. Real directories,
- * loose files, and links pointing anywhere else (lark-* chains, other repos)
- * are never touched, and skills-backup-* folders next to the target are
- * reported but kept.
- * Returns { removed, remaining, backups, failures }.
- */
-export function uninstallSkills({ sources = repoSources, target, dryRun = false }) {
-  const removed = [];
-  const removedNames = new Set();
-  const failures = [];
-
-  if (!existsSync(target)) {
-    console.log(`Target: ${target}\nNothing to uninstall — target does not exist.`);
-    return { removed, remaining: [], backups: [], failures };
-  }
-
-  const ownedRoots = sources.map((s) => normalizeLinkTarget(s));
-
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
-    if (isHostMetadata(entry.name)) continue; // host bookkeeping — never ours
-    const entryPath = join(target, entry.name);
-    try {
-      if (!lstatSync(entryPath).isSymbolicLink()) continue; // never touch real entries
-      const current = readlinkSync(entryPath);
-      const abs = linkTargetAbsolute(entryPath, current);
-      const normalized = normalizeLinkTarget(abs);
-      if (!ownedRoots.some((r) => normalized.startsWith(r + "\\"))) continue; // not ours
-      if (!dryRun) rmSync(entryPath);
-      removedNames.add(entry.name);
-      removed.push(`${entry.name}  ->  ${current}`);
-    } catch (err) {
-      failures.push(`${entry.name}: ${err.message}`);
-    }
-  }
-
-  const remaining = readdirSync(target, { withFileTypes: true })
-    .filter((e) => !removedNames.has(e.name) && !isHostMetadata(e.name))
-    .map((e) => e.name);
-
-  const backups = readdirSync(dirname(target)).filter((n) => /^skills-backup-/.test(n));
-
-  const section = (title, rows) => {
-    if (rows.length === 0) return;
-    console.log(`\n${title} (${rows.length}):`);
-    for (const row of rows) console.log(`  ${row}`);
-  };
-
-  if (dryRun) console.log("DRY RUN — nothing was changed\n");
-  console.log(`Target: ${target}`);
-  console.log(`Sources: ${sources.join(", ")}`);
-  if (removed.length > 0) {
-    section("removed", removed);
-  } else {
-    console.log("\nNothing owned by this repo found — no links point into the sources.");
-  }
-  console.log(`\nEntries left untouched (${remaining.length}): ${remaining.join(", ") || "none"}`);
-  if (backups.length > 0) {
-    console.log(
-      `\nBackup folders kept (restore from or delete them manually): ` +
-        backups.map((b) => join(dirname(target), b)).join(", ")
-    );
-  }
-  console.log(
-    `\nSummary: ${removed.length} removed, ${remaining.length} untouched` +
-      (backups.length ? `, ${backups.length} backup folder(s) kept` : "") +
-      (failures.length ? `, ${failures.length} FAILED` : "")
-  );
-  for (const f of failures) console.error(`  ✗ ${f}`);
-
-  return { removed, remaining, backups, failures };
+export function uninstallSkills({ sources = repoSources, target, dryRun = false, cache }) {
+  const all = sources.flatMap(source => discoverSkills(source));
+  const result = copyBatch({ target, all, selected: all.map(s => s.name), verb: "uninstall", dryRun, cache });
+  report(result, dryRun);
+  return result;
 }

@@ -10,7 +10,7 @@
     "uninstall:skills": "node scripts/uninstall-skills.mjs --target both",
     "skill-manager": "node scripts/skill-manager.mjs",
     "test:skill-manager": "node --test apps/skill-manager/test/*.test.mjs",
-    "test:skill-install-copy": "node --test tests/skills/test-skill-install-copy.mjs",
+    "test:skill-install-copy": "node --test tests/skills/test-skill-install-copy.mjs && node tests/skills/test-installed-entries.mjs",
     "check:third-party-deps": "node scripts/check-third-party-deps.mjs",
     "test:third-party-deps": "node --test tests/skills/test-third-party-deps.mjs && node skills/workflow/story-workflow/run-tests.mjs",
     "evals": "node scripts/run-evals.mjs",

@@ -50,7 +50,7 @@ export function HistoryView({
         <div>
           <h1 className="hero-title">历史与恢复</h1>
           <p className="page-sub mt-1">
-            记录每次安装、卸载、目录修复与指令保存；卸载与外来内容备份接管支持一键真实回滚。
+            查看安装、卸载和指令保存记录。恢复已卸载的技能前，管理器会核对安装位置和仓库内容。
           </p>
         </div>
       </div>

@@ -72,7 +72,10 @@ test('original paths stay valid, aliases install separately, and second apply is
   const installed = path.join(f.workspace, 'isolated-install');
   const result = installSkills({ sources: [path.join(f.workspace, 'skills')], target: installed });
   assert.deepEqual(result.failures, []);
-  assert.equal(fs.realpathSync(path.join(installed, 'alt-tdd')), fs.realpathSync(path.join(target, 'tdd')));
+  const copy = path.join(installed, 'alt-tdd');
+  assert.notEqual(fs.realpathSync(copy), fs.realpathSync(path.join(target, 'tdd')));
+  assert.deepEqual(fs.readFileSync(path.join(copy, 'SKILL.md')), fs.readFileSync(path.join(target, 'tdd/SKILL.md')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(copy, '.skill-receipt.json'), 'utf8')).name, 'alt-tdd');
   assert.deepEqual(f.plan().changes, []); assert.equal(f.apply(f.plan()).changed, 0);
   assert.equal(checkSource({ ...f, sourceId: 'fixture' }).indexChecked, false);
   assert.deepEqual(checkSource({ ...f, sourceId: 'fixture' }).failures, []);

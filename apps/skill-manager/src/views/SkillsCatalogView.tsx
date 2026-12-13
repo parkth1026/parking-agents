@@ -40,6 +40,7 @@ import { cn } from "~/lib/utils";
 import {
   getSkillIssueTag,
   isFormalSkill,
+  copyLabels,
   isSkillInstallable,
   isSkillRemovable,
   resolveSkillScope,
@@ -184,7 +185,7 @@ const SkillRow = memo(function SkillRow({
             type="button"
             className="row-quick-btn border-[#fecaca] text-[#c83e37]"
             onClick={() => onOpenName(skill.name)}
-            title="目标目录已有同名外来技能，点击查看并安全接管"
+            title="目标目录已有同名外来技能，点击查看路径"
           >
             同名冲突
           </button>
@@ -806,6 +807,7 @@ export function SkillsCatalogView({
 }) {
   const [query, setQuery] = useState("");
   const [viewTab, setViewTab] = useState<string>("all");
+  const [drift, setDrift] = useState("");
   const [originFilter, setOriginFilter] = useState<"all" | "own" | "third">("all");
   const [onlyIssue, setOnlyIssue] = useState(false);
   const [showNonFormal, setShowNonFormal] = useState(false);
@@ -847,6 +849,7 @@ export function SkillsCatalogView({
   );
 
   const activeFilterCount =
+    (drift ? 1 : 0) +
     (originFilter === "all" ? 0 : 1) +
     (onlyIssue ? 1 : 0) +
     (showNonFormal ? 1 : 0) +
@@ -871,11 +874,12 @@ export function SkillsCatalogView({
       if (viewTab === "installed" && st.state === "none") continue;
       if (originFilter === "own" && !sk.isOwn) continue;
       if (originFilter === "third" && sk.isOwn) continue;
+      if (drift && !st.copies.some(c => c.state === drift)) continue;
       if (onlyIssue && !st.issue) continue;
       matched.add(sk.name);
     }
     return matched;
-  }, [snapshot.repo.skills, model.statusByName, normalizedQuery, viewTab, originFilter, onlyIssue]);
+  }, [snapshot.repo.skills, model.statusByName, normalizedQuery, viewTab, originFilter, onlyIssue, drift]);
 
   const sortByQueryRelevance = useCallback(
     (names: string[]) => {
@@ -910,6 +914,7 @@ export function SkillsCatalogView({
           return false;
         }
         if (onlyIssue && !suite.skills.some((n) => model.statusByName[n]?.issue)) return false;
+        if (drift) return false;
         if (!normalizedQuery) return true;
         return (
           (suite.title + suite.blurb + suite.origin).toLowerCase().includes(normalizedQuery) ||
@@ -920,6 +925,7 @@ export function SkillsCatalogView({
       snapshot.catalog.suites,
       viewTab,
       recSuiteIdSet,
+      drift,
       originFilter,
       onlyIssue,
       normalizedQuery,
@@ -943,7 +949,7 @@ export function SkillsCatalogView({
 
   const suiteSearchHits = useMemo(
     () =>
-      normalizedQuery
+      normalizedQuery || drift
         ? snapshot.catalog.suites
             .map((suite) => ({
               suite,
@@ -951,11 +957,12 @@ export function SkillsCatalogView({
             }))
             .filter((x) => x.names.length > 0)
         : [],
-    [normalizedQuery, snapshot.catalog.suites, matchedSkillSet, sortByQueryRelevance],
+    [normalizedQuery, drift, snapshot.catalog.suites, matchedSkillSet, sortByQueryRelevance],
   );
 
   const fullScopeNames = useMemo(() => {
     const names = new Set<string>();
+    for (const hit of suiteSearchHits) for (const name of hit.names) names.add(name);
     for (const suite of visibleSuites) {
       for (const n of suite.skills) {
         if (matchedSkillSet.has(n)) names.add(n);
@@ -972,7 +979,7 @@ export function SkillsCatalogView({
       }
     }
     return [...names];
-  }, [visibleSuites, visibleCategories, showNonFormal, maturityGroups, matchedSkillSet]);
+  }, [suiteSearchHits, visibleSuites, visibleCategories, showNonFormal, maturityGroups, matchedSkillSet]);
 
   const startRecommendedSelection = () => {
     setBatchMode(true);
@@ -1090,6 +1097,11 @@ export function SkillsCatalogView({
             </TabsList>
           </Tabs>
 
+          <select aria-label="副本状态" className="rounded-lg border border-[#dedbd3] px-2 py-1.5 bg-white text-xs"
+            value={drift} onChange={event => setDrift(event.target.value)}>
+            <option value="">全部副本状态</option>
+            {Object.entries(copyLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
           <Popover>
             <PopoverTrigger
               render={<button type="button" className="filter-icon-btn" aria-label="筛选条件" />}
@@ -1150,6 +1162,7 @@ export function SkillsCatalogView({
                   variant="ghost"
                   className="w-full"
                   onClick={() => {
+                    setDrift("");
                     setOriginFilter("all");
                     setOnlyIssue(false);
                     setShowNonFormal(false);
@@ -1262,7 +1275,7 @@ export function SkillsCatalogView({
             <AlertTriangleIcon className="size-4 text-[#c83e37] shrink-0" />
             <div className="min-w-0 flex-1 text-[#57544f]">
               检测到 <b className="text-[#1a1918]">{model.issues.length}</b>{" "}
-              项本机目录异常（坏链接 / 重复加载 / 同名冲突），可在「本机状态」中逐项安全修复。
+              项本机目录异常（坏链接、重复加载或同名冲突），可在「本机状态」中查看详情。
             </div>
             <Button
               size="xs"
@@ -1270,7 +1283,7 @@ export function SkillsCatalogView({
               className="rounded-lg bg-white shrink-0"
               onClick={onNavigateStatus}
             >
-              查看并修复
+              查看目录问题
             </Button>
           </div>
         )}

@@ -178,6 +178,10 @@ export function removeSkillEntries({ target, names, dryRun = false }) {
     const entryPath = join(target, name);
     try {
       const st = lstatSync(entryPath);
+      if (st.isDirectory() && lstatSync(join(entryPath, ".skill-receipt.json"), { throwIfNoEntry: false })) {
+        failures.push(`${name} 需要通过受管卸载核对回执`);
+        continue;
+      }
       if (st.isSymbolicLink()) {
         if (!dryRun) rmSync(entryPath);
         removed.push({ name, action: "unlinked" });

@@ -1,6 +1,6 @@
 # parking-agents
 
-> 个人自用的跨平台 skill 开发与发布仓库。`skills/` 单树分类、junction 即时生效，`.agents/skills/` 是新技能孵化位。
+> 个人自用的跨平台 skill 开发与发布仓库。`skills/` 单树分类、复制安装并核对本地改动，`.agents/skills/` 是新技能孵化位。
 
 ## 目录结构
 
@@ -17,7 +17,7 @@ CLAUDE.md / GEMINI.md    # 指令文件（@-include AGENTS.md；hooks/session-st
 GLOSSARY.md              # 领域术语表（单一上下文，决策记录在 docs/adr/，见 docs/agents/domain.md）
 CHANGELOG.md             # 面向使用者的可感知变化记录
 
-install-skills.cmd       # 双击进安装菜单（junction 本机技能目录，见下节）
+install-skills.cmd       # 双击进安装菜单（复制到本机技能目录，见下节）
 uninstall-skills.cmd     # 双击进卸载菜单（全清指向本仓 skills/ 的链接）
 scripts/                 # skill-links.mjs 安装核心库 + install/uninstall 入口 + 版本锁步 + evals + vendor/（冻结的 clack TUI bundle）
 hooks/                   # SessionStart 注入器（注入 AGENTS.md；Claude Code / Cursor / Copilot CLI 共用）
@@ -41,7 +41,7 @@ gemini-extension.json    # Gemini CLI 扩展清单
 
 ## 安装
 
-### 本机一键安装（junction 安装器）
+### 本机一键安装（复制安装）
 
 给**自己机器上的 agent** 用：双击仓库根的 `install-skills.cmd`（Windows）或 `install-skills.command`（macOS；git clone 直接可双击，zip 下载需先 `chmod +x`）进交互安装——真终端里是方向键 TUI（↑↓ 选择、回车取高亮推荐项：**默认目标 + default 档**、Ctrl-C 取消），管道/CI/哑终端自动回退纯文本菜单（每步回车=默认）。命令行等价：
 
@@ -61,15 +61,15 @@ npm run skill-manager            # 等价于 node scripts/skill-manager.mjs 或 
 ```
 
 首次启动会自动在 `apps/skill-manager/` 下安装前端依赖并构建，随后启动只监听 `127.0.0.1` 的本地服务（带会话令牌与 Host 校验）并打开浏览器。界面支持：
-- **技能矩阵**：覆盖本机已装的 14 个主流 Agent + 共享 `~/.agents`（显示本仓链接 / 外来技能 / 经共享生效 / 多目录重复 / 坏链接），支持单格安装/移除（含外来技能，真实目录移到 `skills-backup-<ts>/` 可恢复）以及按套档预览并批量同步；
+- **技能列表**显示各宿主安装情况。按副本状态筛选，展开查看仓库、已安装版本和文件差异。可逐项处理本地改动，或批量预览安装、更新和卸载。
 - **System Prompt 编辑**：统一查看和编辑各 Agent 用户级指令文件（`CLAUDE.md`、`AGENTS.md`、`AGENTS.override.md`、`GEMINI.md`、`copilot-instructions.md`、`SYSTEM.md` 等），保存前自动备份到 `~/.parking-agents/backups/prompts/`，保留原文件 BOM/CRLF，外部修改时 409 拦截不覆盖；
-- **Agent 与目录体检**：展示每个 Agent 的路径核实状态（已核实 / 仅本机观察 / 未核实）与一键清理坏链接。
+- **目录检查**显示宿主读取位置、重复加载、失效链接和未接管的同名技能。
 
-每个技能一条 junction 指向 `skills/<分类>/<名字>/`，agent 直读工作区、永不漂移；**整档安装**（菜单或 `--set`）会把套装外的本仓旧链接一并收走（从 all 档切回 default 档时 deprecated/in-progress 链接自动清除），`--only` / `--skills` 则是外科手术式选择、只动选中项。已存在的真实目录先挪进 `skills-backup-<ts>/`；每次安装附带体检：清死链、报告异常项，lark-* 等外来链接不动，WorkBuddy 的 `_bm_*.json`、Claude 的 `.trash` 等宿主自管文件不报不碰。POSIX 下退化为普通 symlink。
+每个安装位置保存独立副本和回执。仓库变动后重新扫描，选中技能并预览更新。修改安装副本不会自动回写仓库。需要保留的改动请手工带回源码。两边完全一致时，只刷新回执即可。
 
-> **WorkBuddy 注意**：WorkBuddy 扫描器是否跟随 junction 未经官方文档保证（本机实测可用）。若安装后技能未出现在 WorkBuddy 里，改用 `--skills` 明确装一个技能验证；写回风险（WorkBuddy 向技能目录写元数据会经 junction 落到本仓工作树）已知，遇到脏文件 `git checkout` 即可。
+整档同步会移除套装外未改动的受管副本。`--only` 和 `--skills` 只处理选中项。卸载用 `uninstall-skills.cmd`、`uninstall-skills.command` 或 `npm run uninstall:skills`。本地有改动或来源无法核实时，保留原目录。
 
-卸载：双击 `uninstall-skills.cmd`（Windows）/ `uninstall-skills.command`（macOS）或 `npm run uninstall:skills`，删除目标里**所有**指向本仓 `skills/` 的链接（含历史上装的 deprecated/in-progress），外来项与真实目录不动，目标选择语义与安装器一致。
+旧安装请按[迁移步骤](docs/agents/skill-installer.md)核对联接和来源。普通安装不会覆盖旧链接、外来目录或宿主自管文件。
 
 ### 平台插件安装
 
@@ -132,7 +132,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 
 #### ❌ VS Code Copilot（不适配）
 
-它没有 session-start hook，无法满足自动注入的硬性要求。且 `skills/` 已改为三分类两层布局，不再能靠单条 junction 满足「扁平一层」的发现要求 —— 如确需使用，参考 `scripts/install-skills.mjs` 的扁平化规则逐技能挂接。原因见 [docs/porting-to-a-new-harness.md](./docs/porting-to-a-new-harness.md) 附录 B。
+它没有 session-start hook，无法满足自动注入的硬性要求。如需手动配置技能，参考 `scripts/install-skills.mjs` 的规则，将每个技能单独复制到宿主技能目录。原因见 [docs/porting-to-a-new-harness.md](./docs/porting-to-a-new-harness.md) 附录 B。
 
 ## 跨平台是怎么做到的
 

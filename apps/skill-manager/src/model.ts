@@ -5,6 +5,7 @@ import type {
   IssueFixKind,
   RepoSkill,
   SkillEntry,
+  SkillCopy,
   SkillLocation,
   Snapshot,
 } from "./types";
@@ -38,6 +39,7 @@ export interface DirectoryIssue {
   locationDisplay: string;
   locationKey: string;
   fixLabel: string;
+  preview?: string;
   detail: string;
 }
 
@@ -53,6 +55,7 @@ export interface PerTargetSkillState {
 export interface SkillComputedStatus {
   name: string;
   per: PerTargetSkillState[];
+  copies: (SkillCopy & { locationId: string; display: string })[];
   ok: number;
   total: number;
   state: "installed" | "partial" | "none";
@@ -95,13 +98,22 @@ export interface WorkspaceModel {
 
 export type BadgeTone = "ok" | "warn" | "rec" | "info" | "bad" | "muted" | "dashed";
 
+export const copyLabels: Record<string, string> = {
+  "both-changed": "两边都有改动", "local-changed": "本地有改动", "source-mismatch": "来源不符",
+  unavailable: "无法核对", "install-missing": "安装目录缺失", "source-changed": "仓库有变化",
+  "receipt-pending": "回执待更新", "version-changed": "版本记录变化", foreign: "未接管", synced: "已同步",
+};
+
 export function getSkillIssueTag(
   status: SkillComputedStatus | undefined,
   compact = false,
 ): [string, BadgeTone] | null {
   if (!status) return null;
+  const drift = Object.keys(copyLabels).find(k => k !== "synced" && status.copies.some(c => c.state === k));
+  if (drift && drift !== "foreign") return [copyLabels[drift] ?? drift, drift === "source-changed" ? "info" : "warn"];
   if (status.broken) return ["坏链接", "warn"];
   if (status.conflict) return [compact ? "冲突" : "同名冲突", "bad"];
+  if (drift) return [copyLabels[drift] ?? drift, "muted"];
   if (status.dup) return [compact ? "重复" : "重复加载", "info"];
   return null;
 }
@@ -115,7 +127,7 @@ export function isFormalSkill(skill: RepoSkill | undefined): boolean {
 }
 
 export function isSkillInstallable(status: SkillComputedStatus | undefined): boolean {
-  return status?.state !== "installed";
+  return status?.state !== "installed" || status.copies.some(c => c.state === "source-changed");
 }
 
 export function isSkillRemovable(status: SkillComputedStatus | undefined): boolean {
@@ -266,13 +278,13 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
   const targetKeySet = new Set(targets.map((t) => t.key));
 
   const isFreshInstall = !uniqueLocations.some((loc) =>
-    loc.entries.some((e) => e.status === "repo-link"),
+    loc.entries.some((e) => e.status === "managed"),
   );
 
   const sharedLoc = locById.get("shared");
   const sharedValidNames = new Set(
     (sharedLoc?.entries ?? [])
-      .filter((e) => e.status === "repo-link" || e.status === "foreign-dir" || e.status === "foreign-link")
+      .filter((e) => e.status === "managed" || e.status === "foreign-dir" || e.status === "foreign-link")
       .map((e) => e.name),
   );
   const sharedWriterPrivateKeys = new Map<string, string[]>();
@@ -301,7 +313,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
     for (const entry of loc.entries) {
       const inRepo = skillByName.has(entry.name);
       const isValidSkill =
-        entry.status === "repo-link" || entry.status === "foreign-dir" || entry.status === "foreign-link";
+        entry.status === "managed" || entry.status === "foreign-dir" || entry.status === "foreign-link";
 
       if (entry.status === "broken-link") {
         pushIssue({
@@ -313,14 +325,8 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
           locationId: loc.id,
           locationDisplay: loc.display,
           locationKey: loc.normalizedKey,
-          fixLabel: inRepo ? "重新链接" : "清理坏链接",
-          detail: inRepo
-            ? entry.expectedName
-              ? `当前链接指向本仓另一技能 ${entry.expectedName}，可自动重新指向同名技能。`
-              : "指向的旧路径已不存在或缺少 SKILL.md，本仓仍有同名技能，可自动重新指向当前仓库。"
-            : entry.isRepoTarget
-              ? "指向本仓已移除的旧技能目录，建议清理失效链接。"
-              : "指向的外部路径已不存在或缺少 SKILL.md，建议清理失效链接。",
+          fixLabel: "保留原入口",
+          detail: "链接目标失效或与名称不符，请核对实际路径。",
         });
         if (!inRepo && entry.isRepoTarget) {
           otherSources.push({
@@ -348,7 +354,10 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
           locationId: loc.id,
           locationDisplay: loc.display,
           locationKey: loc.normalizedKey,
-          fixLabel: entry.status === "repo-link" ? "移除私有重复链接" : "备份后移除私有副本",
+          preview: sharedLoc?.copies.some(c => c.name === entry.name && c.state === "synced")
+            ? loc.copies.find(c => c.name === entry.name && c.state === "synced")?.preview
+            : undefined,
+          fixLabel: "移除重复副本",
           detail: `${privHostNames!.join("、")} 同时读取私有目录与共享目录，会重复加载两份同名技能。`,
         });
       }
@@ -364,7 +373,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
           locationId: loc.id,
           locationDisplay: loc.display,
           locationKey: loc.normalizedKey,
-          fixLabel: "备份后由本仓接管",
+          fixLabel: "保留原目录",
           detail: `${entry.status === "foreign-dir" ? "外来手工目录" : "外来外部链接"}，本仓安装在此位置自动跳过不覆盖。`,
         });
       }
@@ -393,7 +402,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
   for (const name of allNames) {
     const per: PerTargetSkillState[] = targets.map((t) => {
       const entry = entryMapByKey.get(t.key)?.get(name) ?? null;
-      const st = entry?.status === "repo-link" ? "ok" : entry?.status === "broken-link" ? "broken" : null;
+      const st = entry?.status === "managed" ? "ok" : entry?.status === "broken-link" ? "broken" : null;
       const conflict = entry?.status === "foreign-dir" || entry?.status === "foreign-link";
       return {
         key: t.key,
@@ -425,7 +434,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       if (!entry) continue;
       const unconditionalReaders = unconditionalReaderIdsByKey.get(loc.normalizedKey) ?? [];
 
-      if (entry.status === "repo-link") {
+      if (entry.status === "managed") {
         for (const id of unconditionalReaders) repoReaderIds.add(id);
         if (!targetKeySet.has(loc.normalizedKey)) {
           elsewhere.push({ key: loc.normalizedKey, locationId: loc.id, display: loc.display });
@@ -443,7 +452,10 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       }
     }
 
+    const copies = uniqueLocations.flatMap(loc => loc.copies
+      .filter(c => c.name === name).map(c => ({ ...c, locationId: loc.id, display: loc.display })));
     statusByName[name] = {
+      copies,
       name,
       per,
       ok,
@@ -452,7 +464,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       broken,
       conflict,
       dup,
-      issue: broken || conflict || dup,
+      issue: broken || conflict || dup || copies.some(c => c.state !== "synced"),
       orphan: !skillByName.has(name),
       elsewhere,
       extraForeign,

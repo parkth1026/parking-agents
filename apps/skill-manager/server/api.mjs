@@ -1,3 +1,5 @@
+import { inspect, installSkill, planInstall, resolveSkillDir, uninstallSkill } from "../../../scripts/skill-install-copy.mjs";
+import { scanCopies } from "./copy-ops.mjs";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -6,12 +8,10 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -39,14 +39,10 @@ import {
 } from "../../../scripts/agent-registry.mjs";
 import {
   buildEnrichedCatalogAndSkills,
-  createDirLink,
   executeRoutedSkillPlan,
-  expectedRepoInstallName,
   isHostMetadata,
-  isPathUnderRepoSources,
   isValidSkillEntryName,
   normalizePathForCompare,
-  readResolvedLinkTarget,
   resolveSingleSkillIconFile,
 } from "../../../scripts/skill-routing.mjs";
 import { movePathSafe, removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
@@ -204,12 +200,14 @@ export function buildSnapshot() {
   const defaultAgents = deriveDefaultAgentIdsFromDetections(detectedIds);
   const defaultAgentSet = new Set(defaultAgents);
 
+  const cache = new Map();
   const scanByKey = new Map();
   const locations = SKILL_LOCATIONS.map((loc) => {
     const info = resolveLocationInfo(loc, home);
     let scan = scanByKey.get(info.normalizedKey);
     if (!scan) {
       scan = scanSkillDir(info.path, { sources: repoSources, metaCache });
+      scan.copies = scan.exists ? scanCopies(info.path, scan.entries, skills, cache) : [];
       scanByKey.set(info.normalizedKey, scan);
     }
     return {
@@ -346,7 +344,7 @@ function captureLogs(fn) {
 }
 
 export function planAgentSkills(payload = {}) {
-  const { _restoreLinks: _omit, ...plan } = executeRoutedSkillPlan({
+  const { _restoreCopies: _omit, ...plan } = executeRoutedSkillPlan({
     ...payload,
     dryRun: true,
     home: userHome(),
@@ -361,7 +359,7 @@ export function applyAgentSkills(payload = {}) {
   if (payload?.dryRun === true) {
     return { ...planAgentSkills(payload), historyEntry: null };
   }
-  const { _restoreLinks, ...result } = executeRoutedSkillPlan({
+  const { _restoreCopies, ...result } = executeRoutedSkillPlan({
     ...payload,
     dryRun: false,
     home: userHome(),
@@ -374,11 +372,11 @@ export function applyAgentSkills(payload = {}) {
     const removedCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
     historyEntry = appendHistoryEntry({
       verb: "uninstall",
-      summary: `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 条本仓链接`,
-      restorable: Array.isArray(_restoreLinks) && _restoreLinks.length > 0,
+      summary: `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 个本仓副本`,
+      restorable: Array.isArray(_restoreCopies) && _restoreCopies.length > 0,
       restorePayload:
-        Array.isArray(_restoreLinks) && _restoreLinks.length > 0
-          ? { type: "uninstall-links", links: _restoreLinks }
+        Array.isArray(_restoreCopies) && _restoreCopies.length > 0
+          ? { type: "uninstall-copies", copies: _restoreCopies }
           : null,
     });
   } else {
@@ -387,9 +385,9 @@ export function applyAgentSkills(payload = {}) {
     const sweptCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
     const label = result.verb === "sync-set" ? `按 ${result.set} 档整档同步` : `安装 ${result.skills.length} 个技能`;
     const extras = [
-      `+${createdCount} 链接`,
+      `+${createdCount} 副本`,
       ...(sweptCount ? [`清理套档外 ${sweptCount} 项`] : []),
-      ...(skippedCount ? [`${skippedCount} 外来跳过`] : []),
+      ...(skippedCount ? [`${skippedCount} 项受保护`] : []),
       ...(badTargets.length ? [`${badTargets.length} 位置失败`] : []),
     ].join("，");
     historyEntry = appendHistoryEntry({
@@ -408,239 +406,24 @@ function validateSkillEntryName(skillName) {
   }
 }
 
-function backupSkillEntry(entryPath, locId, skillName) {
-  const dir = join(backupRoot(), "skills", locId);
-  const backupPath = uniqueBackupPath(dir, `${timestamp()}-${skillName}`);
-  movePathSafe(entryPath, backupPath);
-  return backupPath;
-}
-
-/**
- * 安全修复单项目录异常：
- *   - broken-link:       坏链接重新链接（本仓仍存在该技能）或清理坏链接
- *   - duplicate-remove:  私有目录重复副本先备份再移除（若原本是链接则记录原目标并解链）
- *   - conflict-takeover: 同名外来真实目录先完整移入备份目录，再建立本仓链接（一键可恢复）
- */
-export function fixDirectoryIssue({ kind, locationId, skillName } = {}) {
-  const home = userHome();
-  const loc = locationById(locationId);
-  const locInfo = resolveLocationInfo(loc, home);
+export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {}) {
   validateSkillEntryName(skillName);
-
-  const entryPath = join(locInfo.path, skillName);
-  let lst = null;
-  try {
-    lst = lstatSync(entryPath);
-  } catch {
-    throw httpError(404, `目标条目不存在: ${locInfo.display}/${skillName}`, "not_found");
-  }
-
-  if (kind === "duplicate-remove") {
-    const sharedLocPath = resolveLocationPath("shared", home);
-    const ownerAgent = AGENTS.find((a) => a.ownLocationId === locInfo.id);
-    let sharedHasEntry = false;
-    try {
-      lstatSync(join(sharedLocPath, skillName));
-      sharedHasEntry = true;
-    } catch {
-      sharedHasEntry = false;
-    }
-    if (locInfo.id === "shared" || !ownerAgent || ownerAgent.writeMode !== "shared" || !sharedHasEntry) {
-      throw httpError(
-        400,
-        `${locInfo.display}/${skillName} 当前不构成共享与私有目录重复加载，拒绝按重复副本移除`,
-        "bad_request",
-      );
-    }
-
-    if (lst.isSymbolicLink()) {
-      const absTarget = readResolvedLinkTarget(entryPath);
-      rmSync(entryPath);
-      const historyEntry = appendHistoryEntry({
-        verb: "fix",
-        summary: `重复加载 · ${skillName} @ ${locInfo.display}（已移除私有目录重复链接）`,
-        restorable: true,
-        restorePayload: {
-          type: "restore-link",
-          locationId: locInfo.id,
-          locationPath: locInfo.path,
-          display: locInfo.display,
-          skillName,
-          targetDir: absTarget,
-        },
-      });
-      return {
-        ok: true,
-        kind,
-        locationId: locInfo.id,
-        skillName,
-        backupPath: null,
-        linkedTarget: null,
-        historyEntry,
-      };
-    }
-
-    const backupPath = backupSkillEntry(entryPath, locInfo.id, skillName);
-    const historyEntry = appendHistoryEntry({
-      verb: "fix",
-      summary: `重复加载 · ${skillName} @ ${locInfo.display}（已备份私有副本至备份目录并去重）`,
-      restorable: true,
-      restorePayload: {
-        type: "restore-backup-dir",
-        locationId: locInfo.id,
-        locationPath: locInfo.path,
-        display: locInfo.display,
-        skillName,
-        backupPath,
-        replacedWithRepoLink: false,
-        expectedLinkTarget: null,
-      },
-    });
-    return {
-      ok: true,
-      kind,
-      locationId: locInfo.id,
-      skillName,
-      backupPath,
-      linkedTarget: null,
-      historyEntry,
-    };
-  }
-
-  const repoSkill = discoverRepoSkills().find((s) => s.name === skillName) ?? null;
-
-  if (kind === "broken-link") {
-    if (!lst.isSymbolicLink()) {
-      throw httpError(400, `${locInfo.display}/${skillName} 不是符号链接，拒绝按坏链接处理`, "bad_request");
-    }
-    const rawTarget = readlinkSync(entryPath);
-    const absTarget = readResolvedLinkTarget(entryPath);
-    const targetSt = statSync(absTarget, { throwIfNoEntry: false });
-    const hasMd = Boolean(targetSt?.isDirectory() && existsSync(join(absTarget, "SKILL.md")));
-    const isRepo = isPathUnderRepoSources(absTarget, repoSources);
-    const isMismatchedRepo = isRepo && hasMd && expectedRepoInstallName(absTarget) !== skillName;
-    if (hasMd && !isMismatchedRepo) {
-      throw httpError(400, `${locInfo.display}/${skillName} 并非失效或错指链接，拒绝按坏链接清理`, "bad_request");
-    }
-
-    rmSync(entryPath);
-    let linkedTarget = null;
-    if (repoSkill) {
-      try {
-        createDirLink(repoSkill.dir, entryPath);
-        linkedTarget = repoSkill.dir;
-      } catch (err) {
-        try {
-          symlinkSync(rawTarget, entryPath, process.platform === "win32" ? "junction" : "dir");
-        } catch {
-        }
-        throw err;
-      }
-    }
-    const historyEntry = appendHistoryEntry({
-      verb: "fix",
-      summary: `坏链接 · ${skillName} @ ${locInfo.display}（${linkedTarget ? "已重新链接至本仓" : "已清理失效链接"}）`,
-      restorable: false,
-    });
-    return {
-      ok: true,
-      kind,
-      locationId: locInfo.id,
-      skillName,
-      backupPath: null,
-      linkedTarget,
-      historyEntry,
-    };
-  }
-
-  if (kind === "conflict-takeover") {
-    if (!repoSkill) {
-      throw httpError(400, `本仓不存在技能 ${skillName}，无法接管`, "bad_request");
-    }
-    if (lst.isSymbolicLink()) {
-      const absTarget = readResolvedLinkTarget(entryPath);
-      const targetSt = statSync(absTarget, { throwIfNoEntry: false });
-      const hasMd = Boolean(targetSt?.isDirectory() && existsSync(join(absTarget, "SKILL.md")));
-      if (!hasMd || isPathUnderRepoSources(absTarget, repoSources)) {
-        throw httpError(
-          400,
-          `${locInfo.display}/${skillName} 不是外来技能冲突条目，拒绝按冲突接管处理`,
-          "bad_request",
-        );
-      }
-    } else if (!lst.isDirectory() || !existsSync(join(entryPath, "SKILL.md"))) {
-      throw httpError(
-        400,
-        `${locInfo.display}/${skillName} 不是含 SKILL.md 的外来技能目录，拒绝按冲突接管处理`,
-        "bad_request",
-      );
-    }
-
-    const backupPath = backupSkillEntry(entryPath, locInfo.id, skillName);
-    try {
-      createDirLink(repoSkill.dir, entryPath);
-    } catch (linkErr) {
-      let rolledBack = false;
-      try {
-        if (!existsSync(entryPath) && existsSync(backupPath)) {
-          movePathSafe(backupPath, entryPath);
-          rolledBack = true;
-        }
-      } catch {
-        rolledBack = false;
-      }
-      if (!rolledBack) {
-        const failHistory = appendHistoryEntry({
-          verb: "fix",
-          summary: `同名冲突接管失败 · ${skillName} @ ${locInfo.display}（原目录已备份至 ${backupPath}，可一键恢复）`,
-          restorable: true,
-          restorePayload: {
-            type: "restore-backup-dir",
-            locationId: locInfo.id,
-            locationPath: locInfo.path,
-            display: locInfo.display,
-            skillName,
-            backupPath,
-            replacedWithRepoLink: false,
-            expectedLinkTarget: null,
-          },
-        });
-        throw httpError(
-          linkErr.status ?? 500,
-          `建立本仓链接失败（${linkErr.message}）；原目录已保留在备份位置 ${backupPath}，可在「历史」页一键恢复。`,
-          linkErr.code ?? "link_failed",
-          { backupPath, historyEntry: failHistory },
-        );
-      }
-      throw linkErr;
-    }
-
-    const historyEntry = appendHistoryEntry({
-      verb: "fix",
-      summary: `同名冲突 · ${skillName} @ ${locInfo.display}（已备份外来目录并切换至本仓链接）`,
-      restorable: true,
-      restorePayload: {
-        type: "restore-backup-dir",
-        locationId: locInfo.id,
-        locationPath: locInfo.path,
-        display: locInfo.display,
-        skillName,
-        backupPath,
-        replacedWithRepoLink: true,
-        expectedLinkTarget: repoSkill.dir,
-      },
-    });
-    return {
-      ok: true,
-      kind,
-      locationId: locInfo.id,
-      skillName,
-      backupPath,
-      linkedTarget: repoSkill.dir,
-      historyEntry,
-    };
-  }
-  throw httpError(400, `未知修复类型: ${kind}`, "bad_request");
+  const loc = resolveLocationInfo(locationById(locationId), userHome());
+  const owner = AGENTS.find(a => a.ownLocationId === loc.id);
+  const repo = discoverRepoSkills().find(s => s.name === skillName);
+  if (kind !== "duplicate-remove" || loc.shared || owner?.writeMode !== "shared" || !repo)
+    throw httpError(400, "仅可移除与共享副本一致的受管重复安装，其他条目请先核对路径", "bad_request");
+  const skill = resolveSkillDir(repo.dir, { name: skillName });
+  const shared = resolveLocationPath("shared");
+  const cache = new Map();
+  const st = inspect(loc.path, skillName, skill, cache);
+  if (normalizePathForCompare(shared) === normalizePathForCompare(loc.path) ||
+      st.state !== "synced" || st.preview !== preview || inspect(shared, skillName, skill, cache).state !== "synced")
+    throw httpError(409, "预览已变化或两处副本未同步", "conflict");
+  const result = applyAgentSkills({ verb: "uninstall", agents: [], skills: [skillName], onlyKeys: [loc.normalizedKey],
+    previews: { [loc.normalizedKey]: { [skillName]: `uninstall/${preview}` } } });
+  if (!result.targets[0]?.removed.length) throw httpError(409, "副本受保护", "conflict");
+  return { ok: true, kind, locationId, skillName, historyEntry: result.historyEntry };
 }
 
 export function restoreHistoryEntry({ historyId } = {}) {
@@ -660,121 +443,41 @@ export function restoreHistoryEntry({ historyId } = {}) {
   const payload = entry.restorePayload;
   let detail = "";
 
-  if (payload.type === "restore-backup-dir") {
-    if (!existsSync(payload.backupPath)) {
-      throw httpError(404, `备份目录已不存在: ${payload.backupPath}`, "not_found");
-    }
-    const targetEntry = join(payload.locationPath, payload.skillName);
-    let currentLst = null;
+  if (payload.type === "uninstall-copies") {
+    const repo = discoverRepoSkills();
+    const cache = new Map();
+    const jobs = payload.copies.map(item => {
+      const targetRoot = resolveLocationPath(locationById(item.locationId));
+      const src = repo.find(s => s.name === item.skillName);
+      if (!src || targetRoot !== item.locationPath || src.dir !== item.targetDir)
+        throw httpError(409, "安装位置或来源已变化", "restore_conflict");
+      const skill = resolveSkillDir(src.dir, { name: src.name, includeUntracked: item.included, excludeUntracked: item.excluded });
+      const plan = planInstall({ targetRoot, skill, cache });
+      if (plan.action !== "install" || plan.artifact !== item.artifact)
+        throw httpError(409, "来源已变化或安装位置已被占用", "restore_conflict");
+      return { targetRoot, skill, expectedPreview: plan.preview };
+    });
+    const done = [];
     try {
-      currentLst = lstatSync(targetEntry);
-    } catch {
-      currentLst = null;
-    }
-
-    if (payload.replacedWithRepoLink) {
-      if (currentLst) {
-        if (!currentLst.isSymbolicLink()) {
-          throw httpError(
-            409,
-            "目标位置当前状态与备份记录不一致（已被替换为非链接真实目录），为防覆盖最新修改已中止自动恢复。",
-            "restore_conflict",
-          );
-        }
-        const curAbs = readResolvedLinkTarget(targetEntry);
-        if (
-          payload.expectedLinkTarget &&
-          normalizePathForCompare(curAbs) !== normalizePathForCompare(payload.expectedLinkTarget)
-        ) {
-          throw httpError(
-            409,
-            "目标位置当前链接指向已变更，为防覆盖后续修改已中止自动恢复。",
-            "restore_conflict",
-          );
-        }
-        rmSync(targetEntry);
-      }
-      movePathSafe(payload.backupPath, targetEntry);
-      detail = `已从备份目录恢复 ${payload.display}/${payload.skillName} 原目录并移除本仓替代链接`;
-    } else {
-      if (currentLst) {
-        throw httpError(
-          409,
-          "目标位置已存在同名条目，为防覆盖最新修改已中止自动恢复。",
-          "restore_conflict",
-        );
-      }
-      movePathSafe(payload.backupPath, targetEntry);
-      detail = `已从备份目录恢复 ${payload.display}/${payload.skillName}`;
-    }
-  } else if (payload.type === "restore-link") {
-    const targetEntry = join(payload.locationPath, payload.skillName);
-    let currentLst = null;
-    try {
-      currentLst = lstatSync(targetEntry);
-    } catch {
-      currentLst = null;
-    }
-    if (currentLst) {
-      throw httpError(409, "目标位置已存在同名条目，无法自动恢复旧链接", "restore_conflict");
-    }
-    if (!existsSync(payload.targetDir)) {
-      throw httpError(404, `原链接目标已不存在: ${payload.targetDir}`, "not_found");
-    }
-    mkdirSync(payload.locationPath, { recursive: true });
-    createDirLink(payload.targetDir, targetEntry);
-    detail = `已恢复 ${payload.display}/${payload.skillName} 链接`;
-  } else if (payload.type === "uninstall-links") {
-    const links = Array.isArray(payload.links) ? payload.links : [];
-    if (links.length === 0) {
-      throw httpError(409, "无可恢复的卸载链接记录", "restore_conflict");
-    }
-    const toCreate = [];
-    let alreadyRestoredCount = 0;
-    for (const item of links) {
-      if (!existsSync(item.targetDir)) {
-        throw httpError(404, `原技能源目录已不存在: ${item.targetDir}`, "not_found");
-      }
-      const targetEntry = join(item.locationPath, item.skillName);
-      let currentLst = null;
-      try {
-        currentLst = lstatSync(targetEntry);
-      } catch {
-        currentLst = null;
-      }
-      if (currentLst) {
-        if (
-          currentLst.isSymbolicLink() &&
-          normalizePathForCompare(readResolvedLinkTarget(targetEntry)) === normalizePathForCompare(item.targetDir)
-        ) {
-          alreadyRestoredCount += 1;
-          continue;
-        }
-        throw httpError(
-          409,
-          `目标位置 ${displayHomePath(targetEntry)} 已被后续修改占用，为防部分恢复导致状态不一致已中止自动恢复`,
-          "restore_conflict",
-        );
-      }
-      toCreate.push({ locationPath: item.locationPath, targetEntry, targetDir: item.targetDir });
-    }
-    const createdEntries = [];
-    try {
-      for (const item of toCreate) {
-        mkdirSync(item.locationPath, { recursive: true });
-        createDirLink(item.targetDir, item.targetEntry);
-        createdEntries.push(item.targetEntry);
+      for (const job of jobs) {
+        const result = installSkill(job);
+        if (result.action !== "installed") throw httpError(409, result.reasons.join(", "), "restore_conflict");
+        done.push(job);
       }
     } catch (err) {
-      for (const createdPath of createdEntries) {
-        try {
-          rmSync(createdPath);
-        } catch {
-        }
-      }
+      for (const { targetRoot, skill } of done) uninstallSkill({ targetRoot, skill, name: skill.name });
       throw err;
     }
-    detail = `已重新建立 ${createdEntries.length + alreadyRestoredCount} 条被卸载的本仓技能链接`;
+    detail = `已恢复 ${done.length} 个安装副本`;
+  } else if (payload.type === "restore-backup-dir") {
+    validateSkillEntryName(payload.skillName);
+    const root = resolveLocationPath(locationById(payload.locationId));
+    const target = join(root, payload.skillName);
+    if (root !== payload.locationPath || lstatExists(target) ||
+        dirname(payload.backupPath) !== join(backupRoot(), "skills", payload.locationId))
+      throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict");
+    movePathSafe(payload.backupPath, target);
+    detail = `已恢复 ${payload.skillName}`;
   } else if (payload.type === "restore-prompt") {
     if (!existsSync(payload.backupPath)) {
       throw httpError(404, `指令备份文件已不存在: ${payload.backupPath}`, "not_found");
