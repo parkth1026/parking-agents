@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { recordCliLocator } from "./agent-registry.mjs";
 import { repoRoot } from "./skill-links.mjs";
 
 const appDir = join(repoRoot, "apps", "skill-manager");
@@ -111,6 +112,8 @@ if (cli.rebuild || builtAt === 0 || sourcesAt > builtAt) npm("run", "build");
 if (cli.buildOnly) {
   process.exit(0);
 }
+
+recordCliLocator({ repoRoot });
 
 const { DEFAULT_MANAGER_PORT, openBrowser, probeLiveManagerInstance, startServer } = await import(
   pathToFileURL(join(appDir, "server", "server.mjs")).href

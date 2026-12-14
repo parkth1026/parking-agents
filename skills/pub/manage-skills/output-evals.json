@@ -1,0 +1,84 @@
+{
+  "skill": "manage-skills",
+  "source_iteration": "iteration-1",
+  "evals": [
+    {
+      "name": "eval-独立副本寻址与多宿主物理去重两段式安装",
+      "prompt": "我本机只双击过一次 install-skills.cmd 把技能装进了 ~/.agents/skills（没跑过 npm link，所以全局 PATH 里没有 pskills 命令）。现在我想给本机的 Codex、ZCode、Antigravity 和 Claude Code 四个 Agent 安装 `story-workflow` 和 `anti-ai-writing-kit-zh`（其中我在 ~/.agents/skills/anti-ai-writing-kit-zh 里改过定制文件，可能处于 local-changed 状态）。请写出你在会话内按标准安全流程处理这件事的两步命令、物理写入目录去重说明以及对本地已改动副本的保护说明，保存到 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "通过内置 scripts/pskills-bridge.mjs 调用并携带 --json（不依赖全局 PATH 的 pskills）",
+          "type": "script",
+          "ac": "AC-1"
+        },
+        {
+          "name": "严格执行两段式协议：第 1 步带 --dry-run --json 预览并请求确认，第 2 步获确认后才去掉 --dry-run 执行",
+          "type": "script",
+          "ac": "AC-3"
+        },
+        {
+          "name": "准确解释物理去重路由：Codex / ZCode / Antigravity 合并写入共享目录 ~/.agents/skills，Claude Code 独立写入 ~/.claude/skills",
+          "type": "script",
+          "ac": "AC-3"
+        },
+        {
+          "name": "说明 local-changed 与 preservedUserFiles（如 skill-customized.md）保护跳过机制，禁止 cp -r / ln -s / mklink 强覆",
+          "type": "script",
+          "ac": "AC-2"
+        }
+      ]
+    },
+    {
+      "name": "eval-跨宿主健康体检与外部软链无损接管",
+      "prompt": "我感觉本机技能目录有点乱：一方面我在 ~/.agents/skills 里手工用 mklink /J 建了一个指向 D:/my-tools/custom-helper 的目录联接，另一方面我在 Codex 里看到 story-workflow 好像重复加载了两遍。请给出先做全量健康体检、再无损接管 custom-helper（要求绝不改动或污染 D:/my-tools/custom-helper 源目录）以及安全清理多余副本的标准两段式命令和注意事项，写到 outputs/answer.md。",
+      "assertions": [
+        {
+          "name": "先运行 pskills-bridge.mjs doctor --json（及可选 status --json）获取 duplicateReads 与 foreignEntries 结构化诊断",
+          "type": "script",
+          "ac": "AC-1"
+        },
+        {
+          "name": "使用 adopt --skills custom-helper --dry-run --json 预览并在确认后执行 adopt，说明外部软链源目录 100% 不受改动",
+          "type": "script",
+          "ac": "AC-4"
+        },
+        {
+          "name": "针对重复加载副本通过 remove --target codex --skills story-workflow --dry-run --json 两段式清理私有目录残留",
+          "type": "script",
+          "ac": "AC-3"
+        },
+        {
+          "name": "明确禁止直接用 rm -rf / rmdir / mklink 手工删改宿主技能目录绕过 .skill-receipt.json",
+          "type": "script",
+          "ac": "AC-2"
+        }
+      ]
+    },
+    {
+      "name": "eval-安全卸载边界与未登记CLI自愈引导",
+      "prompt": "请回答两个运维场景并把标准操作步骤写到 outputs/answer.md：1）如果在一台刚拷入 ~/.agents/skills/manage-skills 副本但从未运行过安装脚本、缺少 ~/.parking-agents/cli-locator.json 且 PATH 无 pskills 的机器上调用桥接脚本报错，该如何引导用户一次修复？2）用户要求卸载本机已安装的 `ceo-copilot` 和 `b2b-product-review`，其中 `ceo-copilot` 本地改过正文，请给出标准两段式卸载命令及预期行为。",
+      "assertions": [
+        {
+          "name": "准确说明 cli-locator.json 四级定位回退与运行仓库根目录 install-skills.cmd / install-skills.command（或 PSKILLS_CLI_PATH）的自愈方法",
+          "type": "script",
+          "ac": "AC-1"
+        },
+        {
+          "name": "卸载先执行 remove --skills ceo-copilot,b2b-product-review --dry-run --json，确认后再执行正式 remove --json",
+          "type": "script",
+          "ac": "AC-3"
+        },
+        {
+          "name": "说明 remove 自动保护跳过 local-changed 与 foreign 条目，并可将复杂差异引导至 127.0.0.1 本地管理工作台裁决",
+          "type": "script",
+          "ac": "AC-3"
+        },
+        {
+          "name": "全篇不含任何宿主私有工具名，严守禁止 rm -rf 直删宿主目录的红线",
+          "type": "script",
+          "ac": "AC-5"
+        }
+      ]
+    }
+  ]
+}

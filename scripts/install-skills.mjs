@@ -35,6 +35,7 @@ import {
   detectAgent,
   findAgent,
   normalizeLocationKey,
+  recordCliLocator,
   resolveDefaultAgentIds,
   resolveLocationInfo,
   resolveLocationPath,
@@ -225,7 +226,9 @@ function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
       skillNames,
       excludeCategories: only || skillNames ? [] : SETS[set],
     });
-    return result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills });
+    const failed = result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills });
+    if (!dryRun && !failed) recordCliLocator({ repoRoot });
+    return failed;
   }
 
   const normalizedTarget = target === "antigravity" ? "gemini" : target;
@@ -249,6 +252,7 @@ function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
     });
     if (result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills })) failed = true;
   }
+  if (!dryRun && !failed) recordCliLocator({ repoRoot });
   return failed;
 }
 

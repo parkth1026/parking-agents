@@ -25,6 +25,7 @@ import {
   detectDuplicateReadRisks,
   findAgent,
   normalizeLocationKey,
+  recordCliLocator,
   resolveAllUniqueLocations,
   resolveLocationReaders,
   stripWinDevicePrefix,
@@ -432,6 +433,9 @@ export function executeRoutedSkillPlan({
       readers: projectReaders(demand?.readers ?? resolveLocationReaders(t.key, home)),
       ...rows, ok: !rows.failures.length, error: rows.failures.join(", ") || null,
     });
+  }
+  if (!dryRun && targets.every((t) => t.ok)) {
+    recordCliLocator({ repoRoot, home });
   }
   return {
     verb, set: verb === "sync-set" ? set : null, dryRun, skills: selectedSkillNames, targets,

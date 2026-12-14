@@ -1,0 +1,114 @@
+---
+name: manage-skills
+description: 本机编程 Agent 技能（Skills）环境体检、冲突排查与按宿主去重装卸技能（底层调用内置 scripts/pskills-bridge.mjs 与 pskills 结构化 CLI）。当用户要求查看本机装了哪些技能、检查 Claude Code / Codex / Cursor / Antigravity / OpenCode / WorkBuddy 等宿主的技能安装状态、排查技能重复加载或断链与本地修改漂移、给指定 Agent 安装或更新技能、无损接管存量手工目录或软链为受管副本、卸载已安装技能，或打开本机技能图形管理工作台时使用。不用于从零编写与评测新技能（交由 parking-skill-creator），也不用于拉取第三方上游技能仓库（交由 upstream-skills）。
+---
+
+# 本机技能体检与安全编排（`manage-skills`）
+
+通过本技能内置的零依赖桥接脚本 [scripts/pskills-bridge.mjs](scripts/pskills-bridge.mjs) 调用本仓 `pskills` 结构化 CLI，在当前会话内完成跨宿主技能健康诊断、按 Agent 物理路径去重安装、存量外来条目无损接管与受管副本安全卸载。系统设计与验收依据见 [references/design.md](references/design.md)。
+
+## 统一入口与定位机制
+
+所有命令统一通过本 `SKILL.md` 所在目录下的 `scripts/pskills-bridge.mjs` 执行，并始终传入 `--json` 获取 `schemaVersion: 1` 的结构化输出（将下方示例中的 `<本技能目录>` 替换为本 `SKILL.md` 所在目录的真实绝对路径，例如全局安装后的 `$HOME/.agents/skills/manage-skills` 或仓库内的 `skills/pub/manage-skills`）：
+
+```sh
+node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
+```
+
+`pskills-bridge.mjs` 不依赖全局 `npm link`，按以下四级确定性优先级自动定位 `pskills`：
+1. 环境变量 `PSKILLS_CLI_PATH`（显式覆盖时优先）；
+2. 相对路径 `../../../../scripts/pskills.mjs`（在 `parking-agents` 仓库树内直接运行时命中）；
+3. `~/.parking-agents/cli-locator.json` 中的 `cliPath`（每次执行 `install-skills`、`pskills` 或启动图形管理台时自动刷新，供复制到 `~/.agents/skills/manage-skills` 的独立副本寻址）；
+4. 系统 `PATH` 中的全局 `pskills` 可执行文件。
+
+若桥接脚本返回 `PSKILLS_CLI_NOT_FOUND`，提示用户在 `parking-agents` 仓库根目录运行一次 `install-skills.cmd`（Windows）或 `./install-skills.command`（macOS）完成 CLI 位置登记。
+
+## 两条安全铁律
+
+### 1. 禁止绕过回执内核直改宿主技能目录
+
+宿主技能目录（`~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.cursor/skills`、`~/.workbuddy/skills`、`~/.gemini/config/skills` 等）中的每个受管副本都依赖 `.skill-receipt.json` 记录来源标识、逐文件 SHA-256 摘要与 `.skill-install/` 事务日志。
+
+严禁对上述宿主技能目录手写 `ln -s`、`mklink`、PowerShell `New-Item -ItemType Junction` 或 `SymbolicLink`、`cp -r`、`rm -rf` 等裸文件系统命令：
+- 手工建链或直拷不会生成 `.skill-receipt.json`，会被 `doctor` 判为未受管外来项（`foreign`），且可能引发同一宿主跨目录重复加载；
+- 手工删除软链或目录容易误伤外部源码仓库，也会绕过本地未提交修改（`local-changed`）与用户保留定制文件（`preservedUserFiles`）保护。
+
+### 2. 严格两段式变更协议（先预览解释，确认后再写入）
+
+- **第 1 步（只读诊断 / 干跑预览，零磁盘改动）**：
+  - 纯查询与排障直接运行只读命令：`doctor --json`、`status --json` 或 `list --json`。
+  - 涉及安装、更新、接管或卸载时，先运行带 `--dry-run --json` 的预览命令（`install ... --dry-run --json`、`adopt ... --dry-run --json`、`remove ... --dry-run --json`）。
+  - 根据返回的 JSON 向用户清晰说明三项信息，随后等待用户确认：
+    1. **目标物理目录**：实际将发生写入或删除的物理路径（`targets[].display` 与 `targets[].path`）。
+    2. **共享与私有目录去重路由**：读取 `~/.agents/skills` 共享目录的宿主（Codex、Cursor、GitHub Copilot CLI、OpenCode、Pi、Gemini CLI、Antigravity、ZCode、Kimi Code、Grok Build）自动合并写入 `~/.agents/skills` 单一副本，不往各自私有目录双写；仅读取专属目录的宿主（如 Claude Code `~/.claude/skills`、WorkBuddy `~/.workbuddy/skills`）单独写入。若 `duplicateRisks` 非空（例如同时勾选 Cursor 与 Claude Code 时，Cursor 会同时扫描 `~/.agents/skills` 与 `~/.claude/skills`），主动向用户点明该宿主行为。
+    3. **受保护与跳过项**：逐项说明因本地改动漂移（`local-changed`、`both-changed`）、用户定制保留文件（`preservedUserFiles`，如 `skill-customized.md`）或未接管外来目录/软链（`foreign` / `skippedConflict`）而跳过的技能名称与原因。
+- **第 2 步（用户确认后在批准范围内执行）**：
+  - 用户明确确认后，去掉 `--dry-run` 执行同一目标与技能范围的命令，并校验返回 JSON 的 `ok: true` 及实际变更列表（`created`、`repaired`、`kept`、`adopted`、`removed`）。
+  - 未获用户确认前，绝不把按名安装（`--skills`）擅自放大为整档同步（`--set default` 会清理套档外未改动的受管副本），也绝不擅自运行 `remove --all`。
+
+## 四类标准工作流
+
+### 1. 跨宿主健康体检与目录盘点（只读）
+
+```sh
+# 全量体检：检测跨目录重复加载(duplicateReads)、外来项/断链(foreignEntries)、本地漂移(driftedCopies)与退役副本(retiredCopies)
+node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
+
+# 查看本机已探测到的编程 Agent 与各技能目录受管计数（可加 --agents codex,claude 或 --skills <名称> 过滤）
+node "<本技能目录>/scripts/pskills-bridge.mjs" status --json
+
+# 列出仓库可用技能、套档(default / progress / all)与策展简介
+node "<本技能目录>/scripts/pskills-bridge.mjs" list --set default --json
+```
+
+注意：`doctor` 在发现任何异常项（`healthy: false`）时退出码为 `1`，其标准输出依然是完整的诊断 JSON——直接解析 `stdout` JSON 汇总问题清单与修复建议，不要把退出码 `1` 误判为脚本崩溃。
+
+### 2. 按目标 Agent 去重安装或更新技能（两段式）
+
+```sh
+# 第 1 步：干跑预览物理目标去重结果与冲突跳过项（零写盘）
+node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claude --skills story-workflow,simplify --dry-run --json
+
+# 第 2 步：用户确认后执行复制安装并写入 .skill-receipt.json
+node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claude --skills story-workflow,simplify --json
+```
+
+按分类或按套档同步同理（先加 `--dry-run --json` 预览，确认后去掉 `--dry-run`）：
+- `--only <分类>`：仅安装指定顶层分类（外科手术式选择，不清理其他已装技能）。
+- `--set default`：按正式全集整档同步，会自动移除套档外及已退役清单中**未发生本地改动**的受管副本；预览时若 `targets[].removed` 非空，务必在确认前向用户逐一列出将被收走的技能。
+
+### 3. 存量手工目录与外部软链无损接管（两段式）
+
+当 `doctor --json` 在 `foreignEntries` 中报告无回执真实目录（`dir`）或外部软链/目录联接（`link` 且 `broken: false`）时，用 `adopt` 原地转换为带 `local:` 回执的独立受管副本：
+
+```sh
+# 第 1 步：只读预览可接管条目、来源类型(foreign-dir / foreign-link)与阻断原因
+node "<本技能目录>/scripts/pskills-bridge.mjs" adopt --skills <技能名1>,<技能名2> --dry-run --json
+
+# 第 2 步：用户确认后执行无损接管（可加 --target shared 或 --target claude 限定目录）
+node "<本技能目录>/scripts/pskills-bridge.mjs" adopt --skills <技能名1>,<技能名2> --json
+```
+
+接管软链时，内核会将原软链移入同级 `.skills-adopted-links/` 备份并在宿主目录生成独立文件副本，**绝不修改或写入软链指向的外部源目录**。若条目为悬空断链（`broken: true`）或缺少合法 `SKILL.md`，`adopt` 会安全阻断并给出 `reasons`，请交由用户核实后再处理。
+
+### 4. 安全卸载受管技能副本（两段式）
+
+```sh
+# 第 1 步：干跑预览各已登记目录中将被移除的受管副本（自动跳过外来项与 local-changed 副本）
+node "<本技能目录>/scripts/pskills-bridge.mjs" remove --skills <技能名1>,<技能名2> --dry-run --json
+
+# 第 2 步：用户确认后执行移除（可加 --agents <a,b> 或 --target <locationId> 收窄清理范围）
+node "<本技能目录>/scripts/pskills-bridge.mjs" remove --skills <技能名1>,<技能名2> --json
+```
+
+## 漂移冲突裁决与图形管理工作台分流
+
+当副本处于以下状态时，常规 CLI 批量更新与卸载都会自动保护跳过，不应强行覆盖：
+
+| 副本状态 | 含义 | 标准处理建议 |
+| --- | --- | --- |
+| `local-changed` / `both-changed` | 本地已安装副本被用户或工具手工修改过（或仓库与本地同时变化） | 引导用户打开本地图形管理工作台逐文件查看文本差异：若修改已带回仓库源码且两边字节一致可「只刷新回执」；若确认放弃本地改动可执行「备份并替换」（自动保留 `config/skill-lifecycle.json` 登记的 `preservedUserFiles` 并生成历史快照） |
+| `foreign`（无回执或软链） | 非本仓安装器写入的外部目录或软链 | 若需纳入本机统一管理，按上方第 3 类工作流执行 `adopt --dry-run --json` 预览后无损接管；否则保持原样不动 |
+| `install-missing` | 事务日志记录曾受管安装，但目录被外部误删 | 重新对该技能执行两段式 `install --skills <名称>` 即可恢复受管副本 |
+
+如需为用户启动仅监听 `127.0.0.1`（带 `Host` 头与 `X-Session-Token` 鉴权）的本地图形管理工作台，在告知用户后执行 `node "<本技能目录>/scripts/pskills-bridge.mjs" ui`（或提示用户直接双击仓库根目录的 `manage-skills.cmd` / `manage-skills.command`）。

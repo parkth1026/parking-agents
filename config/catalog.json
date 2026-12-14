@@ -135,8 +135,9 @@
     {
       "id": "ops",
       "title": "本机与远程运维",
-      "blurb": "Codex / Dots 故障修复、RDM、百度网盘与跨平台 SSH 免密",
+      "blurb": "本机技能体检装卸、Codex / Dots 故障修复、RDM、百度网盘与跨平台 SSH 免密",
       "skills": [
+        "manage-skills",
         "fix-codex",
         "fix-codex-project",
         "fix-dots",
@@ -302,6 +303,10 @@
     "log-error-summary": {
       "summary": "统计构建与服务日志错误分布，输出同型归并频次表",
       "icon": "file-warning"
+    },
+    "manage-skills": {
+      "summary": "在会话内按两段式安全契约体检本机技能环境，并按宿主去重装卸或无损接管技能",
+      "icon": "layers"
     },
     "mindmap": {
       "icon": "git-fork"

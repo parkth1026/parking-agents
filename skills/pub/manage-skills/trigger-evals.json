@@ -1,0 +1,105 @@
+{
+  "skill": "manage-skills",
+  "queries": [
+    {
+      "id": "q1",
+      "text": "帮我看看我现在这台电脑上 Claude Code、Codex 和 Cursor 都装了哪些技能，有没有断链或者重复加载的冲突",
+      "should_trigger": true
+    },
+    {
+      "id": "q2",
+      "text": "我想把本仓的 story-workflow 和 simplify 安装给本机的 Codex、ZCode 和 Claude Code 用，先预览一下会写到哪几个物理目录",
+      "should_trigger": true
+    },
+    {
+      "id": "q3",
+      "text": "帮我跑一下本机技能目录的全面健康体检，看看 ~/.agents/skills 和 ~/.claude/skills 里有没有本地改过发生漂移或者已经退役的旧副本",
+      "should_trigger": true
+    },
+    {
+      "id": "q4",
+      "text": "我之前手工在 ~/.agents/skills 里软链了几个外部技能目录，现在想把它们无损接管成带回执的独立副本，同时别动我原来的外部源码目录",
+      "should_trigger": true
+    },
+    {
+      "id": "q5",
+      "text": "这台机器没跑过 npm link，用 $manage-skills 帮我查一下当前本机识别到了哪几个编程 Agent 以及各自技能目录的受管状态",
+      "should_trigger": true
+    },
+    {
+      "id": "q6",
+      "text": "帮我把已经安装在本机各个宿主目录里的 webgame-offline-mirror 技能安全卸载掉，如果我有本地修改过的副本先告诉我别硬删",
+      "should_trigger": true
+    },
+    {
+      "id": "q7",
+      "text": "为什么我在 Cursor 里看到同一个技能出现了两份？帮我诊断一下是哪几个技能目录重复读取导致的并给出清理方案",
+      "should_trigger": true
+    },
+    {
+      "id": "q8",
+      "text": "帮我列出当前技能库 default 档和 all 档分别包含哪些可安装的技能与分类，我想挑几个装到本机环境",
+      "should_trigger": true
+    },
+    {
+      "id": "q9",
+      "text": "我想对比一下本机已安装的技能副本里哪些处于 local-changed 状态，必要的话帮我看看怎么打开本地图形化的技能管理工作台处理差异",
+      "should_trigger": true
+    },
+    {
+      "id": "q10",
+      "text": "帮我给 Antigravity 和 OpenCode 安装 ceo-copilot 和 mindmap 两个技能，先确认一下会不会往它们的私有目录重复写两份",
+      "should_trigger": true
+    },
+    {
+      "id": "q11",
+      "text": "我想在 .agents/skills/ 下从零新建一个叫 pdf-invoice-parser 的自研中文技能，帮我初始化脚手架、写 design.md 并跑触发评测五件套",
+      "should_trigger": false
+    },
+    {
+      "id": "q12",
+      "text": "帮我检查 skills/third-party/ 下面收录的 mattpocock-skills 和 shadcn 上游 GitHub 仓库有没有新提交，有的话同步升级锁文件",
+      "should_trigger": false
+    },
+    {
+      "id": "q13",
+      "text": "我的 Codex 桌面端更新后内置 Browser 插件一直显示 unavailable，marketplace 路径好像还是旧盘符，帮我诊断修复 Codex 客户端",
+      "should_trigger": false
+    },
+    {
+      "id": "q14",
+      "text": "我在 Codex 桌面端切换账号之后，之前创建的本地项目分组和工作目录会话归属全看不见了，帮我生成恢复脚本",
+      "should_trigger": false
+    },
+    {
+      "id": "q15",
+      "text": "帮我给当前 React 前端项目用 shadcn CLI 添加 dialog 和 dropdown-menu 组件并检查 components.json 配置",
+      "should_trigger": false
+    },
+    {
+      "id": "q16",
+      "text": "帮我把 D:/repo-feature 这个独立的 git clone 原地转换成当前主仓库的 linked worktree 来节省磁盘空间",
+      "should_trigger": false
+    },
+    {
+      "id": "q17",
+      "text": "帮我按仓库编码规范与 Issue 验收条件双轴审查当前分支相比 main 的所有代码变更",
+      "should_trigger": false
+    },
+    {
+      "id": "q18",
+      "text": "帮我用 ssh-easy-link 给 10.66.8.220 那台 Windows 测试机配置 OpenSSH 免密公钥登录并收窄防火墙来源",
+      "should_trigger": false
+    },
+    {
+      "id": "q19",
+      "text": "我们团队的业务 Node.js CLI 工具准备发布到私有 npm 仓库，帮我看看 package.json 的 bin 字段和 files 发布白名单怎么写",
+      "should_trigger": false
+    },
+    {
+      "id": "q20",
+      "text": "帮我查一下本地 RDM 加密库里记录的那几台 Jenkins 构建机的 IP 和 22 端口开放状态",
+      "should_trigger": false
+    }
+  ]
+}

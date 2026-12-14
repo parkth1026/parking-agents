@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -1133,4 +1133,53 @@ export function resolveAllUniqueLocations(homeOrOptions, maybeOptions) {
     upsertUniqueLocation(byKey, resolveLocationInfo(loc, ctx.home, ctx));
   }
   return [...byKey.values()];
+}
+
+export function cliLocatorPath(home = userHome(), platform = process.platform) {
+  return pathOpsFor(platform, home).join(home, ".parking-agents", "cli-locator.json");
+}
+
+/**
+ * Best-effort recording of `<home>/.parking-agents/cli-locator.json` so installed copies of
+ * `manage-skills` (e.g. `~/.agents/skills/manage-skills/scripts/pskills-bridge.mjs`) can locate
+ * `scripts/pskills.mjs` even when `pskills` is not globally linked on `PATH`.
+ * Never throws in read-only or sandboxed environments.
+ */
+export function recordCliLocator({ repoRoot, home = userHome(), platform = process.platform } = {}) {
+  if (!repoRoot || !home) return null;
+  let tmp = null;
+  try {
+    const repoOps = pathOpsFor(platform, repoRoot);
+    const cliPath = repoOps.join(repoRoot, "scripts", "pskills.mjs");
+    if (!existsSync(cliPath)) return null;
+    const locatorFile = cliLocatorPath(home, platform);
+    const dir = pathOpsFor(platform, locatorFile).dirname(locatorFile);
+    mkdirSync(dir, { recursive: true });
+    const text = `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        repoRoot,
+        cliPath,
+        updatedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    )}\n`;
+    tmp = `${locatorFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, text, "utf8");
+    try {
+      renameSync(tmp, locatorFile);
+    } catch {
+      writeFileSync(locatorFile, text, "utf8");
+    }
+    return locatorFile;
+  } catch {
+    return null;
+  } finally {
+    if (tmp) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {}
+    }
+  }
 }

@@ -26,6 +26,7 @@ import {
   findAgent,
   findSkillLocation,
   normalizeLocationKey,
+  recordCliLocator,
   resolveAllUniqueLocations,
   resolveDefaultAgentIds,
   resolveLocationInfo,
@@ -367,6 +368,9 @@ export function runInstallCommand(
         }),
       );
     }
+    if (!dryRun && !failed) {
+      recordCliLocator({ repoRoot, home });
+    }
     return {
       schemaVersion: 1,
       ok: !failed,
@@ -398,6 +402,9 @@ export function runInstallCommand(
     return projectTargetRow(t);
   });
 
+  if (!dryRun && !failed) {
+    recordCliLocator({ repoRoot, home });
+  }
   return {
     schemaVersion: 1,
     ok: !failed,
@@ -505,6 +512,9 @@ export function runRemoveCommand(
     );
   }
 
+  if (!dryRun && !failed) {
+    recordCliLocator({ repoRoot, home });
+  }
   return {
     schemaVersion: 1,
     ok: !failed,
@@ -633,6 +643,9 @@ export function runAdoptCommand(
   const failed =
     requestedSkills !== null ? missing.length > 0 || targets.some((t) => !t.ok) : false;
 
+  if (!dryRun && !failed) {
+    recordCliLocator({ repoRoot, home });
+  }
   return {
     schemaVersion: 1,
     ok: !failed,
@@ -805,6 +818,7 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
     foreignEntries: locations.reduce((acc, l) => acc + l.counts.foreign, 0),
   };
 
+  recordCliLocator({ repoRoot, home });
   return {
     schemaVersion: 1,
     platform: process.platform,
@@ -889,6 +903,9 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   if (first === "ui") {
+    if (!rest.includes("--help") && !rest.includes("-h") && !rest.includes("--build-only")) {
+      recordCliLocator({ repoRoot });
+    }
     const res = spawnSync(process.execPath, [join(repoRoot, "scripts", "skill-manager.mjs"), ...rest], {
       stdio: "inherit",
     });
@@ -952,6 +969,7 @@ export function main(argv = process.argv.slice(2)) {
     }
 
     if (normalizedSub === "doctor") {
+      recordCliLocator({ repoRoot });
       const report = runDoctor();
       if (opts.json) console.log(JSON.stringify(report, null, 2));
       else printDoctorHuman(report);

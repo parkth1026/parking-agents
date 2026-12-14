@@ -790,6 +790,17 @@
     "tests/fixtures/minutes-content.xml",
     "tests/fixtures/xml-to-md.frozen.mjs"
   ],
+  "skills/pub/manage-skills": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "history.json",
+    "output-evals.json",
+    "references/design.md",
+    "run-tests.mjs",
+    "scripts/pskills-bridge.mjs",
+    "trigger-benchmark.json",
+    "trigger-evals.json"
+  ],
   "skills/pub/mindmap": [
     "SKILL.md",
     "agents/openai.yaml",
