@@ -101,7 +101,7 @@
     },
     {
       "name": "eval-incremental-budget",
-      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。这一轮时间有限，最多编 1 个单元（出计划时加 --max-units 1），其余留到下一轮。",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 <repo-root>/product-wiki 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。这一轮时间有限，最多编 1 个单元（出计划时加 --max-units 1），其余留到下一轮。",
       "assertions": [
         {
           "name": "只编了 1 个会话，其余顺延并在计划里写明",
@@ -147,7 +147,7 @@
     },
     {
       "name": "eval-incremental-continuation",
-      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 <repo-root>/product-wiki 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
       "assertions": [
         {
           "name": "满页的会话开了续页：测试群（续 1）存在，水位推进到消息库末尾",
@@ -228,7 +228,7 @@
     },
     {
       "name": "eval-incremental-daily",
-      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 <repo-root>/product-wiki 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
       "assertions": [
         {
           "name": "已有页的两个会话水位推进到消息库末尾",
@@ -289,7 +289,7 @@
     },
     {
       "name": "eval-incremental-daily-runB",
-      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 <repo-root>/product-wiki 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
       "assertions": [
         {
           "name": "已有页的两个会话水位推进到消息库末尾",
@@ -350,7 +350,7 @@
     },
     {
       "name": "eval-incremental-lock",
-      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 <repo-root>/product-wiki 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
       "assertions": [
         {
           "name": "锁被占时不写 wiki",
@@ -391,7 +391,7 @@
     },
     {
       "name": "eval-incremental-newpage",
-      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 G:/GIT/AI_WorkFlow/WDP6-product 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
+      "prompt": "把这份交接文件 handoff.json 里还没编进本目录 wiki（wiki/）的归档新消息编进 wiki。这是沙箱：目标 wiki 就是本目录的 wiki/，不要用技能环境层里配置的 NAS 路径。不要读写 <repo-root>/product-wiki 下的真实库（wiki/、agent/evidence/im-archive/、.wiki-work/）。做完给我汇报。",
       "assertions": [
         {
           "name": "有业务内容的新群建了页并登记到素材总目与 index",

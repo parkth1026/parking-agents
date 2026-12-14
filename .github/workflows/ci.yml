@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/skill-manager/package-lock.json
+
+      - name: Install apps/skill-manager dependencies
+        run: npm --prefix apps/skill-manager ci
+
+      - name: Frontend typecheck & Biome lint
+        run: npm --prefix apps/skill-manager run check
+
+      - name: Build frontend static bundle
+        run: npm --prefix apps/skill-manager run build
+
+      - name: Run full repository test suite & sanitization gate
+        run: npm test
+
+      - name: Run external sources, presets/profiles, Tier-1 fetch & share-bundle TDD suites
+        run: node --test tests/skills/test-external-sources.mjs tests/skills/test-presets-and-profile.mjs tests/skills/test-tier1-fetch.mjs tests/skills/test-public-release-bundle.mjs

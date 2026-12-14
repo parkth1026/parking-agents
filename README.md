@@ -1,6 +1,38 @@
 # parking-agents
 
-> 个人自用的跨平台 skill 开发与发布仓库。`skills/` 单树分类、复制安装并核对本地改动，`.agents/skills/` 是新技能孵化位。
+> 跨平台 AI 编程代理技能工作站与精选技能库（Cross-platform AI coding agent skill workstation & curated skill library）。`skills/` 单树分类、带事务回执复制安装并保护本地改动，`.agents/skills/` 是新技能孵化位。
+
+## 30 秒快速上手 / 30-Second Quickstart
+
+**环境前提 / Prerequisite**：本机仅需安装 **Node.js `>= 20.19`**（朋友使用预构建分享包无需 `npm install` 或前端编译）。
+
+### 1. 朋友零编译图形管理台秒开 / Friend Zero-Build GUI Launch (<1s)
+
+- **Windows**：双击根目录 `manage-skills.cmd`
+- **macOS**：双击根目录 `manage-skills.command`（或终端运行 `./manage-skills.command`；通过 `pskills pack` 生成的分享包已自带 `0755` 可执行权限）
+
+本地管理台仅绑定 `127.0.0.1`（自动注入会话令牌防跨站访问），支持一键应用「朋友通用精选」预设、按本机已装 Agent（Claude Code / Codex / Cursor / Antigravity 等 18 类宿主）自动路径去重安装、差异对比与快照恢复。
+
+### 2. `pskills` 命令行常用短命令 / `pskills` CLI Quick Commands
+
+```bash
+node scripts/pskills.mjs install --preset friends-starter   # 一键安装朋友通用精选预设 / Install starter preset
+node scripts/pskills.mjs doctor                             # 跨宿主健康诊断与冲突排查 / Cross-agent health check
+node scripts/pskills.mjs add <owner/repo>                   # 体检并安装外部 GitHub 技能源 / Add external GitHub repo
+node scripts/pskills.mjs import skills-profile.json         # 预检并导入朋友分享的配置清单 / Import shared profile
+node scripts/pskills.mjs pack                               # 生成免编译、零敏感词、零 AGPL 的朋友分享包 (.zip)
+```
+
+### 3. 挂载个人或团队私有技能库 / Author Private-Skill Vault Mounting
+
+将公司内网或个人私有技能放在独立私有目录（不进公开树），通过用户级外部源一键挂载，后续在 CLI 与 Web UI 中与内置技能无感同屏查看、安装与更新：
+
+```bash
+node scripts/pskills.mjs add <path-to-private-skills>       # 挂载本地私有技能目录并生成受管回执 / Mount private vault
+node scripts/pskills.mjs update                             # 同步已挂载外部 Git 源与本地私有目录的最新变更
+```
+
+---
 
 ## 目录结构
 

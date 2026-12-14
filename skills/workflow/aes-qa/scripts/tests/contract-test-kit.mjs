@@ -27,7 +27,7 @@ export function writeManifest(spool, overrides = {}) {
     qaRoundId: 'qa-contract-round',
     attemptId: 'attempt-1',
     evidenceTarget: {
-      provider: 'gitlab', host: 'git.51vr.local', projectId: 2137,
+      provider: 'gitlab', host: 'gitlab.example.com', projectId: 2137,
       projectPath: 'neon/TWE/AesDataCenter', issueIid: 28,
     },
     codeState: {

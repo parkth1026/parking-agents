@@ -88,7 +88,7 @@
     },
     {
       "id": "q18",
-      "text": "帮我用 ssh-easy-link 给 10.66.8.220 那台 Windows 测试机配置 OpenSSH 免密公钥登录并收窄防火墙来源",
+      "text": "帮我用 ssh-easy-link 给 203.0.113.220 那台 Windows 测试机配置 OpenSSH 免密公钥登录并收窄防火墙来源",
       "should_trigger": false
     },
     {

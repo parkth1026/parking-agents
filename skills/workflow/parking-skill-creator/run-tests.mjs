@@ -124,9 +124,10 @@ const gateTmp = mkdtempSync(join(tmpdir(), "path-gate-test-"));
 try {
   mkdirSync(join(gateTmp, "scripts"), { recursive: true });
   const leakFile = join(gateTmp, "scripts", "leak.mjs");
-  writeFileSync(leakFile, 'const p = "G:/GIT/AI_WorkFlow/leak";\n', "utf8");
+  const syntheticMachineLeak = ["G:", "GIT", "AI_WorkFlow", "leak"].join("/");
+  writeFileSync(leakFile, `const p = "${syntheticMachineLeak}";\n`, "utf8");
   check("path-gate 抓得出机器盘树泄漏", machineTreeOffenders(gateTmp).length === 1);
-  writeFileSync(leakFile, 'const p = "G:/GIT/AI_WorkFlow/leak"; // 文件不存在时跳过\n', "utf8");
+  writeFileSync(leakFile, `const p = "${syntheticMachineLeak}"; // 文件不存在时跳过\n`, "utf8");
   check("path-gate 豁免降级句写法", machineTreeOffenders(gateTmp).length === 0);
   writeFileSync(leakFile, 'const a = "/mnt/c/Users/$WIN_USER/AppData/Local"; const b = "C:/Users/%USERNAME%/AppData";\n', "utf8");
   check("path-gate 豁免环境变量用户名占位符", machineTreeOffenders(gateTmp).length === 0);

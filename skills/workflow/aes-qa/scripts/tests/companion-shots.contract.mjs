@@ -64,7 +64,7 @@ const dest = join(root, 'receipts', 'job-1', 'att-1');
 atomicWriteJson(join(spool, 'capture-manifest.json'), {
   schema: 'aes.screenshot-capture-manifest/v1',
   qaRoundId: 'qa-round-1', attemptId: 'att-1',
-  evidenceTarget: { provider: 'gitlab', host: 'git.51vr.local', projectId: 2137, issueIid: 28 },
+  evidenceTarget: { provider: 'gitlab', host: 'gitlab.example.com', projectId: 2137, issueIid: 28 },
   codeState: { finality: 'final', headSha: CANDIDATE, candidateSha: CANDIDATE, worktreeDirty: false, patchDigest: null },
   environment: { environmentDigest: `sha256:${'2'.repeat(64)}` },
   terminal: null, requiredEvidence: [], captures: [], manifestRevision: 0,

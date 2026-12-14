@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-09-24T00:58:59+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\product-adverse-review-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/evals/product-adverse-review-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -22,7 +22,7 @@
     },
     {
       "date": "2026-09-24T21:00:33+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\product-adverse-review-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/evals/product-adverse-review-workspace/iteration-2",
       "gates": {
         "old_skill": {
           "pass_rate": 1,
@@ -60,7 +60,7 @@
     },
     {
       "date": "2026-09-24T22:51:18+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\product-adverse-review-workspace\\iteration-3",
+      "iteration_ref": "<repo-root>/evals/product-adverse-review-workspace/iteration-3",
       "gates": {
         "with_skill": {
           "pass_rate": 1,

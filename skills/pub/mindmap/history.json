@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-10-17T23:23:50+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\mindmap-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/evals/mindmap-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -22,7 +22,7 @@
     },
     {
       "date": "2026-10-17T23:50:03+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\mindmap-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/evals/mindmap-workspace/iteration-2",
       "gates": {
         "old_skill": {
           "pass_rate": 1,

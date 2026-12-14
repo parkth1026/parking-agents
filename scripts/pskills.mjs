@@ -49,6 +49,7 @@ import {
   saveCustomPreset,
 } from "./skill-presets.mjs";
 import { exportProfile, importProfile } from "./skill-profile.mjs";
+import { buildShareBundle } from "./build-share-bundle.mjs";
 
 export { runDoctor };
 import {
@@ -116,6 +117,8 @@ function usageText() {
               选项: --set <default|progress|all>  --json
   ui          启动本地回环图形化管理工作台（127.0.0.1）
               选项: --port <0-65535>  --no-open  --rebuild  --build-only
+  pack        打包免编译秒开公开分享包（含预构建 dist、0 敏感信息、0 AGPL-3.0、UNIX 可执行位）
+              用法: pskills pack [--out <输出.zip>] [--json]
 
 全局选项:
   -h, --help     显示帮助信息并退出
@@ -1121,7 +1124,7 @@ function parseSubcommandFlags(sub, rest) {
     } else if (arg === "--sync" && sub === "preset") opts.sync = true;
     else if (arg === "--title" && sub === "preset") opts.title = nextVal();
     else if (arg === "--blurb" && sub === "preset") opts.blurb = nextVal();
-    else if (arg === "--out" && sub === "export") opts.outPath = nextVal();
+    else if (arg === "--out" && (sub === "export" || sub === "pack")) opts.outPath = nextVal();
     else if (arg === "--preset" && sub === "install") {
       const list = parseCsvList(nextVal(), "--preset");
       if (list.length !== 1) throw new CliUsageError("--preset 仅支持指定单个预设 ID");
@@ -1227,6 +1230,7 @@ export function main(argv = process.argv.slice(2)) {
       "preset",
       "export",
       "import",
+      "pack",
     ].includes(normalizedSub)
   ) {
     console.error(`ERROR: 未知子命令 '${first}'`);
@@ -1248,6 +1252,19 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (normalizedSub === "pack") {
+      const report = buildShareBundle({ outFile: opts.outPath });
+      if (opts.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        const mib = (report.sizeBytes / (1024 * 1024)).toFixed(2);
+        console.log(
+          `已打包免编译分享包 → ${report.outFile}（${mib} MiB，共 ${report.fileCount} 个文件，敏感信息与 AGPL 校验 0 命中）`,
+        );
+      }
+      return 0;
+    }
+
     if (normalizedSub === "preset") {
       const action = opts.positionals[0];
       if (action === "list" && opts.positionals.length === 1) {

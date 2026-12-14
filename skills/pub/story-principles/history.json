@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-10-19T02:50:12+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\story-principles-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/evals/story-principles-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -22,7 +22,7 @@
     },
     {
       "date": "2026-10-19T03:02:28+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents-manual\\evals\\story-principles-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/evals/story-principles-workspace/iteration-2",
       "gates": {
         "with_skill": {
           "pass_rate": 0.9375,

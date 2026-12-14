@@ -42,7 +42,7 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" sync --switch-workspa
 node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" list --search "jenkins" --probe --json
 
 # 解析单台目标并给出推荐路由（SchemaVersion=1，无任何明文密码）：
-node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "10.66.12.40" --probe --json
+node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "192.0.2.40" --probe --json
 ```
 
 根据 `resolve` 返回的 `recommendedRoute` 分流：
@@ -60,10 +60,10 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "10.6
 
 ```sh
 # 首次连接若目标不在 known_hosts，先不带信任参数运行以获取远端真实主机指纹：
-node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" ssh-exec --query "10.66.8.157" --cmd "hostname && whoami" --json
+node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" ssh-exec --query "198.51.100.157" --cmd "hostname && whoami" --json
 
 # 核对指纹无误后，显式传入 --accept-host-key（单次有效）或 --trust-host-key（写入 known_hosts）：
-node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" ssh-exec --query "10.66.8.157" --accept-host-key "SHA256:实际完整指纹" --cmd "hostname && whoami" --json
+node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" ssh-exec --query "198.51.100.157" --accept-host-key "SHA256:实际完整指纹" --cmd "hostname && whoami" --json
 ```
 
 注意：原生调用 `devo session exec` 时，`--timeout` 只接受纯整数秒（如 `--timeout 15`），传 `15s` 会报解析错误；`rdm-bridge.mjs` 已统一封装并在 `finally` 中保证 `disconnect` 回收守护进程。

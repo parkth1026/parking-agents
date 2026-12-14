@@ -23,10 +23,10 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "<机
   },
   "target": {
     "id": "99e154ea-f795-4c24-af2c-0e781d2cbba2",
-    "name": "10.66.12.40 jenkins server",
+    "name": "192.0.2.40 jenkins server",
     "group": "AntAgent",
     "entryType": "RDPConfigured",
-    "host": "10.66.12.40",
+    "host": "192.0.2.40",
     "port": null,
     "username": "admin",
     "secretReady": true,

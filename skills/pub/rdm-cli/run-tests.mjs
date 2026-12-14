@@ -124,8 +124,8 @@ function testGuidConversionAndIsolatedSqliteSync() {
 			"INSERT INTO Connections (ID, ParentID, DataSourceID, Name, GroupName, ConnectionType, DATA) VALUES (?, ?, ?, ?, ?, ?, ?)"
 		);
 		ins.run(groupBlob, null, zeroDs, "AntAgent", "AntAgent", 25, "GROUP_PAYLOAD");
-		ins.run(sampleBlob, groupBlob, zeroDs, "10.66.12.40 jenkins server", "AntAgent", 1, "OLD_PAYLOAD");
-		ins.run(dupBlob, groupBlob, zeroDs, "10.66.12.40 jenkins server", "AntAgent", 1, "NEW_PAYLOAD");
+		ins.run(sampleBlob, groupBlob, zeroDs, "192.0.2.40 jenkins server", "AntAgent", 1, "OLD_PAYLOAD");
+		ins.run(dupBlob, groupBlob, zeroDs, "192.0.2.40 jenkins server", "AntAgent", 1, "NEW_PAYLOAD");
 		db.close();
 
 		const sync1 = spawnSync(
@@ -224,16 +224,16 @@ async function testApplicationLayerProbesAndRouting() {
 	const parsedCfg = parseSshConfigAliases(`
 # BEGIN WINDOWS-SSH-LINK worker005
 Host worker005
-    HostName 10.66.8.252
+    HostName 203.0.113.252
     User admin
 Host *
 # END
 Host devbox
-    HostName 10.66.8.220
+    HostName 203.0.113.220
 `);
 	assert.equal(parsedCfg.length, 2);
 	assert.deepEqual(parsedCfg[0].aliases, ["worker005"]);
-	assert.equal(parsedCfg[0].hostName, "10.66.8.252");
+	assert.equal(parsedCfg[0].hostName, "203.0.113.252");
 
 	assert.equal(
 		decideRoute({

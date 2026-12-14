@@ -97,13 +97,13 @@
 
 替代规则：仅将现行 AC-2 的先指出根因表述替换为先正面回答原问题、随后指出材料查实根因并给出可核对迹象。该修改同步既有输出顺序，不新增行为、读取要求或效果阈值；其余验收行与已有迭代记录保持原字节。
 
-迁移依据：本轮已确认 Goal Contract（G:/GIT/AI_WorkFlow/product-research/.aes-workflow/grilling/2026-10-01-ceo-copilot-进化完毕契约/3-contract/contract.md）强约束原文为“用户输出继续先回答原问题、随后解释查实问题、给可执行建议”；当前 SKILL.md“写给用户”和“先答他问的”已有同一顺序。本文件产出段、设计取舍和 AC-15 亦已采用先答原问题的顺序。旧 AC-2 是现行文档失配，不作为改变既有已批准输出规则的依据。
+迁移依据：本轮已确认 Goal Contract（<product-research-repo>/.aes-workflow/grilling/2026-10-01-ceo-copilot-进化完毕契约/3-contract/contract.md）强约束原文为“用户输出继续先回答原问题、随后解释查实问题、给可执行建议”；当前 SKILL.md“写给用户”和“先答他问的”已有同一顺序。本文件产出段、设计取舍和 AC-15 亦已采用先答原问题的顺序。旧 AC-2 是现行文档失配，不作为改变既有已批准输出规则的依据。
 
-原 design 全文 SHA-256：482aaa9b845bc9fa6bf54c5e40519ea2f36af06ffbe432b5acfc0087b724fe3e；原字节归档：G:\GIT\AI_WorkFlow\parking-agents-manual\evals\ceo-copilot-workspace\issue31-closure\gpt-runtime\design-alignment\design.before-ac2-sync.482aaa9b845bc9fa6bf54c5e40519ea2f36af06ffbe432b5acfc0087b724fe3e.md。本次仅同步现行设计文档，不请求模型，不计效果轮。
+原 design 全文 SHA-256：482aaa9b845bc9fa6bf54c5e40519ea2f36af06ffbe432b5acfc0087b724fe3e；原字节归档：<repo-root>/evals/ceo-copilot-workspace/issue31-closure/gpt-runtime/design-alignment/design.before-ac2-sync.482aaa9b845bc9fa6bf54c5e40519ea2f36af06ffbe432b5acfc0087b724fe3e.md。本次仅同步现行设计文档，不请求模型，不计效果轮。
 
 ### 本轮 Wiki 运行策略替代规则与迁移说明
 
-依据已在源修改前锁定的决策 `G:\GIT\AI_WorkFlow\parking-agents-manual\evals\ceo-copilot-workspace\issue31-closure\gpt-runtime\round-gpt-1\wiki-policy-decision-locked.json`（SHA-256 d893926c83116943ef99251144303a4fc4943b520d00ce9f82f479a755c48c4f），首个有效消融轮独立审查通过，delta=0。现行诊断策略改为 `wiki_policy=disabled`；这取消运行必读要求，保留全部 130 个 Wiki 文件原字节、显式知识查询和覆盖验收入口，以及候选层全文读取要求。历史结果、效果阈值、其他验收行及已有迭代记录不回改；静态检查不能替代实际运行证据。
+依据已在源修改前锁定的决策 `<repo-root>/evals/ceo-copilot-workspace/issue31-closure/gpt-runtime/round-gpt-1/wiki-policy-decision-locked.json`（SHA-256 d893926c83116943ef99251144303a4fc4943b520d00ce9f82f479a755c48c4f），首个有效消融轮独立审查通过，delta=0。现行诊断策略改为 `wiki_policy=disabled`；这取消运行必读要求，保留全部 130 个 Wiki 文件原字节、显式知识查询和覆盖验收入口，以及候选层全文读取要求。历史结果、效果阈值、其他验收行及已有迭代记录不回改；静态检查不能替代实际运行证据。
 
 精确旧行：
 
@@ -153,7 +153,7 @@
 | AC-23 | 完整材料执行在首次写用户答案前成功读取所有必读页和候选层全文，日常诊断 wiki_policy=disabled 且实际不读取 Wiki；原始工具轨迹与最终安装源指纹一致 | runtime |
 ```
 
-本次变更前 design 全文 SHA-256：893668396f9f66babb7574a12ee84ab68feca2822cf0e6c81e657457ce78a3fa；原字节归档：`G:\GIT\AI_WorkFlow\parking-agents-manual\evals\ceo-copilot-workspace\issue31-closure\gpt-runtime\wiki-disabled-design-test-sync\before\references\design.md`。本次同步不调用模型、不计效果轮，最终运行验收另行执行。
+本次变更前 design 全文 SHA-256：893668396f9f66babb7574a12ee84ab68feca2822cf0e6c81e657457ce78a3fa；原字节归档：`<repo-root>/evals/ceo-copilot-workspace/issue31-closure/gpt-runtime/wiki-disabled-design-test-sync/before/references/design.md`。本次同步不调用模型、不计效果轮，最终运行验收另行执行。
 
 ### 2026-10-03 授权瘦身替代规则
 
@@ -183,7 +183,7 @@
 新：| AC-23 | slim执行在首次写用户答案前成功全文读取SKILL、简明诊断页与全部输入，wiki_policy=disabled且实际不读取Wiki；保留必读清单须独立审阅，轨迹绑定最终安装源指纹 | runtime |
 
 | 2026-10-03 | 按两轮止损授权，日常运行缩为材料事实/范围、查实限制和行动；不再强制全景扫描与固定长模板，完整知识原件保留 | slim真实质量、运行与费用底线待独立新验证；不计第三有效效果轮 | 不声称归档单模块自身无收益 |
-| 2026-10-03 | 严格测试前置修复：50 个 Wiki 分发页与 coverage 页的来源路径去除本机盘符前缀（G:/GIT/AI_WorkFlow/product-research/ → product-research/），SHA-256 溯源字段不变；quick-validate 由 FAIL 58 处转 PASS、run-tests 95/95 | 无效果轮：机械替换不改知识内容；与 wiki-disabled 裁决「原字节保留」的张力见当轮评测报告 | 无 |
+| 2026-10-03 | 严格测试前置修复：50 个 Wiki 分发页与 coverage 页的来源路径去除本机盘符前缀（<product-research-repo>/ → product-research/），SHA-256 溯源字段不变；quick-validate 由 FAIL 58 处转 PASS、run-tests 95/95 | 无效果轮：机械替换不改知识内容；与 wiki-disabled 裁决「原字节保留」的张力见当轮评测报告 | 无 |
 | 2026-10-03 | iteration-8 严格测试轮（slim 首次独立效果验证，三臂 with=slim/old=pre-slim 快照/without）：slim 0.944（37/39）、old 1.000（39/39）、without 0.821；vs iteration-4 won 0 / lost 2 / tie 4；触发评测含分流句新 description 重验 train 12/12、test 8/8、误触发 0，60 探针（50 valid/10 invalid 协议偏差） | slim 相对不带技能 +12.3pt、token 227.6k 低于 without 287.2k 且仅为 old 537.6k 的 42%；代价＝A 复制题漏质疑「商场先做」上游前提（AC-2，old 经八层地图+症状索引抓到）、C 题泄漏「八个方面」内部框架计数（AC-14 单处）；AC-23 读取合规仅自述+token 佐证、无轨迹级验证 | 四信号未命中无需拆分；slim vs full 质量代价的取舍待用户裁定 |
 | 2026-10-07 | 互鉴移植：简明诊断页加断点清单（逐条核对只报命中）与关键判断可追溯格式；output-evals 加 AC-24/25 断言（NOT_RUN） | 结构断言全过；效果断言未执行（NOT_RUN），新协议实际增益未测 | 无 |
 | 2026-10-07 | 效果轮（iteration-9-互鉴，with_skill 单臂，claude/sonnet-5-5 medium，5 材料题）：AC-24 断点点名 5/5、AC-25 可追溯 5/5；首轮 AC-14 在 4/5 题泄漏「（命中'××'）」核对用语——措辞修复（断点句与可追溯句禁「命中/断点/清单」核对用语），修复后重跑 4 题：A 复制 8/8（AC-2 由 iteration-8 的 FAIL 转 PASS）、定价 9/9、全面诊断 9/10、农险 7/8；终版 41/43 | 残留失败 2＝全面诊断 AC-2（双根因并列无传导说明，评分从严）＋农险 AC-14（引用材料自带编号 Z8/风险N 未加解释，非清单泄漏）；时长 64–117s/run，宿主未报 token（timing total_tokens=null） | 无 |
@@ -203,9 +203,9 @@ run-tests 的三条旧 disabled/slim 路由断言依据本次授权迁移；其�
 
 用户明确要求运行技能不依赖外部文件，也不包含绝对路径。运行入口保留按需读取，所有运行资料与来源选段随技能分发。报告副本、101 份来源选段和 26 份来源说明放在 references/sources/，不作为 Wiki 知识页，也不表示全书覆盖。原文页文本哈希保持不变；本地选段文件哈希与原 raw 文件哈希分别记录。
 
-覆盖清单仅更换源文件定位，冻结条目、时间和源哈希不变。history.json 与 trigger-evals.json 的历史外部路径改为非文件归档标识，题面与评价数值不变。变更前原字节保存在 G:/GIT/AI_WorkFlow/product-research/docs/research/商业大佬skill/report-enrichment-2026-10-10/portability/before/，映射在 before-hashes.json。该归档只供设计审计，运行不读取。
+覆盖清单仅更换源文件定位，冻结条目、时间和源哈希不变。history.json 与 trigger-evals.json 的历史外部路径改为非文件归档标识，题面与评价数值不变。变更前原字节保存在 <product-research-repo>/docs/research/商业大佬skill/report-enrichment-2026-10-10/portability/before/，映射在 before-hashes.json。该归档只供设计审计，运行不读取。
 
-旧工作区生成器 build.mjs 在检测到自包含格式后停止，避免恢复外部路径。迁移脚本与搬迁验证回执在 G:/GIT/AI_WorkFlow/product-research/docs/research/商业大佬skill/report-enrichment-2026-10-10/portability。原书选段之外的精确引文和数字明确保留缺口。验证内容为路径闭包、包内来源一致性和搬迁后运行；不升级为相对旧版决策增益证明。
+旧工作区生成器 build.mjs 在检测到自包含格式后停止，避免恢复外部路径。迁移脚本与搬迁验证回执在 <product-research-repo>/docs/research/商业大佬skill/report-enrichment-2026-10-10/portability。原书选段之外的精确引文和数字明确保留缺口。验证内容为路径闭包、包内来源一致性和搬迁后运行；不升级为相对旧版决策增益证明。
 
 ## 2026-10-10 评测后修订
 
@@ -221,4 +221,4 @@ run-tests 的三条旧 disabled/slim 路由断言依据本次授权迁移；其�
 
 质量假设：重复指令与过宽知识触发导致无收益的上下文读取与长回答。修订将选择机制、读取停止条件和正文组织分开。该判断需要新题验证，不预先记收益。
 
-修前内容归档在 G:/GIT/AI_WorkFlow/product-research/docs/research/商业大佬skill/repair-eval-2026-10-10/frozen/old_skill/skill-snapshot。新评测位于同任务目录，不参与运行读取。当前原书与报告知识页保持为范围主线；新增B16 raw p.142只澄清定义，不表示全书扩充。
+修前内容归档在 <product-research-repo>/docs/research/商业大佬skill/repair-eval-2026-10-10/frozen/old_skill/skill-snapshot。新评测位于同任务目录，不参与运行读取。当前原书与报告知识页保持为范围主线；新增B16 raw p.142只澄清定义，不表示全书扩充。

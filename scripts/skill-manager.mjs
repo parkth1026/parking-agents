@@ -4,26 +4,31 @@
  *
  *   node scripts/skill-manager.mjs [--port <n>] [--no-open] [--rebuild] [--build-only] [--help]
  *
- * 首次运行自动在 apps/skill-manager/ 下 `npm install` 并构建前端；源码比构建
- * 产物新时自动重建。随后启动只监听 127.0.0.1 的本地服务并打开浏览器。
+ * 预构建分享包（含 apps/skill-manager/dist/index.html 与匹配的 .build-stamp 内容摘要）
+ * 直接毫秒级启动服务，绝不触发 npm install 或 Vite 编译；开发环境首次运行或前端源码摘要
+ * 变化时自动在 apps/skill-manager/ 下安装依赖并构建产物。
  * 前端依赖只装在 apps/skill-manager/，不进入仓库根 package.json（根包同时是
  * Pi / OpenCode 插件包，不能被界面依赖拖重）。
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { recordCliLocator } from "./agent-registry.mjs";
 import { repoRoot } from "./skill-links.mjs";
 
 const appDir = join(repoRoot, "apps", "skill-manager");
+const distDir = join(appDir, "dist");
+const distIndexPath = join(distDir, "index.html");
+const buildStampPath = join(distDir, ".build-stamp");
 
 function usage() {
   console.log(`用法: node scripts/skill-manager.mjs [选项]
 
 启动 Parking Skills 本地回环图形管理工作台（仅监听 127.0.0.1，启用 Host 与 X-Session-Token 校验）。
-首次运行或前端源码有更新时自动在 apps/skill-manager/ 下安装依赖并构建产物。
+预构建分发包毫秒级直开；首次从源码运行或前端源码有更新时自动在 apps/skill-manager/ 下安装依赖并构建产物。
 
   --port <0-65535>    指定监听端口（默认首选 18420，显式指定端口被占用时不自动回退）
   --no-open           启动服务后不自动打开系统浏览器
@@ -69,6 +74,75 @@ function parseCliArgs(argv) {
   return parsed;
 }
 
+export function computeFrontendSourceHash(targetAppDir = appDir) {
+  if (!existsSync(join(targetAppDir, "src"))) {
+    return null;
+  }
+  const files = [];
+  const collect = (absPath) => {
+    if (!existsSync(absPath)) return;
+    const st = statSync(absPath);
+    if (st.isDirectory()) {
+      for (const name of readdirSync(absPath).sort()) {
+        collect(join(absPath, name));
+      }
+    } else if (st.isFile()) {
+      files.push(absPath);
+    }
+  };
+  for (const rel of ["index.html", "package.json", "vite.config.ts", "src"]) {
+    collect(join(targetAppDir, rel));
+  }
+  files.sort((a, b) => {
+    const ra = relative(targetAppDir, a).split(sep).join("/");
+    const rb = relative(targetAppDir, b).split(sep).join("/");
+    return Buffer.compare(Buffer.from(ra, "utf8"), Buffer.from(rb, "utf8"));
+  });
+
+  const outer = createHash("sha256");
+  for (const abs of files) {
+    const relPosix = relative(targetAppDir, abs).split(sep).join("/");
+    const raw = readFileSync(abs);
+    const payload = raw.includes(0) ? raw : Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+    const digest = createHash("sha256").update(payload).digest("hex");
+    outer.update(`${relPosix}\0${digest}\n`);
+  }
+  return outer.digest("hex");
+}
+
+function newestMtime(path) {
+  if (!existsSync(path)) return 0;
+  const st = statSync(path);
+  if (!st.isDirectory()) return st.mtimeMs;
+  let newest = 0;
+  for (const name of readdirSync(path)) newest = Math.max(newest, newestMtime(join(path, name)));
+  return newest;
+}
+
+function readBuildStamp() {
+  if (!existsSync(buildStampPath)) return null;
+  try {
+    return readFileSync(buildStampPath, "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBuildStamp(hash) {
+  if (!hash || !existsSync(distDir)) return;
+  writeFileSync(buildStampPath, `${hash}\n`, "utf8");
+}
+
+function npm(...npmArgs) {
+  console.log(`> npm ${npmArgs.join(" ")}  (apps/skill-manager)`);
+  // Windows 上 npm 是 .cmd，Node ≥ 20 起必须经 shell 启动。
+  const result = spawnSync("npm", npmArgs, { cwd: appDir, stdio: "inherit", shell: process.platform === "win32" });
+  if (result.status !== 0) {
+    console.error(`ERROR: npm ${npmArgs.join(" ")} 失败（退出码 ${result.status ?? result.error?.message}）`);
+    process.exit(1);
+  }
+}
+
 let cli;
 try {
   cli = parseCliArgs(process.argv.slice(2));
@@ -82,32 +156,33 @@ if (cli.help) {
   process.exit(0);
 }
 
-function npm(...npmArgs) {
-  console.log(`> npm ${npmArgs.join(" ")}  (apps/skill-manager)`);
-  // Windows 上 npm 是 .cmd，Node ≥ 20 起必须经 shell 启动。
-  const result = spawnSync("npm", npmArgs, { cwd: appDir, stdio: "inherit", shell: process.platform === "win32" });
-  if (result.status !== 0) {
-    console.error(`ERROR: npm ${npmArgs.join(" ")} 失败（退出码 ${result.status ?? result.error?.message}）`);
-    process.exit(1);
+const hasDist = existsSync(distIndexPath);
+const currentSourceHash = computeFrontendSourceHash(appDir);
+let recordedStamp = hasDist ? readBuildStamp() : null;
+
+if (hasDist && !recordedStamp && currentSourceHash !== null && !cli.rebuild) {
+  const builtAt = newestMtime(distIndexPath);
+  const sourcesAt = Math.max(
+    ...["src", "index.html", "package.json", "vite.config.ts"].map((p) => newestMtime(join(appDir, p))),
+  );
+  if (builtAt > 0 && sourcesAt <= builtAt) {
+    writeBuildStamp(currentSourceHash);
+    recordedStamp = currentSourceHash;
   }
 }
 
-function newestMtime(path) {
-  if (!existsSync(path)) return 0;
-  const st = statSync(path);
-  if (!st.isDirectory()) return st.mtimeMs;
-  let newest = 0;
-  for (const name of readdirSync(path)) newest = Math.max(newest, newestMtime(join(path, name)));
-  return newest;
+const needBuild =
+  cli.rebuild ||
+  !hasDist ||
+  (currentSourceHash !== null && recordedStamp !== currentSourceHash);
+
+if (needBuild) {
+  if (!existsSync(join(appDir, "node_modules"))) {
+    npm("install", "--no-audit", "--no-fund");
+  }
+  npm("run", "build");
+  writeBuildStamp(computeFrontendSourceHash(appDir));
 }
-
-const builtAt = newestMtime(join(appDir, "dist", "index.html"));
-const sourcesAt = Math.max(
-  ...["src", "index.html", "package.json", "vite.config.ts"].map((p) => newestMtime(join(appDir, p))),
-);
-
-if (!existsSync(join(appDir, "node_modules"))) npm("install", "--no-audit", "--no-fund");
-if (cli.rebuild || builtAt === 0 || sourcesAt > builtAt) npm("run", "build");
 
 if (cli.buildOnly) {
   process.exit(0);

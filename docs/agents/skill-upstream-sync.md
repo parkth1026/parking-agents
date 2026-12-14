@@ -25,16 +25,16 @@
 先在参考仓库完成你自己的 Git 更新，再指定要采用的 commit：
 
 ```powershell
-node scripts/sync-upstream-skills.mjs plan --source mattpocock-skills --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --ref <commit> --out .upstream-sync/mattpocock-skills-plan.json
+node scripts/sync-upstream-skills.mjs plan --source mattpocock-skills --source-root '<ref-repos>/mattpocock-skills' --ref <commit> --out .upstream-sync/mattpocock-skills-plan.json
 node scripts/sync-upstream-skills.mjs apply --plan .upstream-sync/mattpocock-skills-plan.json
-node scripts/sync-upstream-skills.mjs check --source mattpocock-skills --source-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills'
+node scripts/sync-upstream-skills.mjs check --source mattpocock-skills --source-root '<ref-repos>/mattpocock-skills'
 ```
 
 其他来源使用相同流程，换成各自的 `--source` 与参考根。
 
 nuwa-skill 的仓库根就是 `huashu-nuwa` 技能，锁 `v2.0.2`；`paths` 只取 SKILL.md 及它链接到的 `references`、`scripts`、`COMMUNITY.md`、`CONTRIBUTING.md`、`LICENSE`。上游 README 让人按需复制 `examples/` 里的人物技能，所以不同步也不安装；发布技能内再出现 SKILL.md 时同步报 `Nested skill` 并停下。
 
-ui-ux-pro-max-skill 同理，`--source ui-ux-pro-max-skill`，参考根为 `G:\GIT\AI_WorkFlow_ref\0.skills\ui-ux-pro-max-skill`，锁定发版 tag（`--ref v2.15.0`）。`paths` 只取 `.claude/skills` 与 `LICENSE`，`exclude` 去掉误提交的 `.coverage`（上游 CLI 打包也剔除它），`canvas-fonts` 保留，7 个技能全部发布，与上游插件清单和 `uipro init` 一致。
+ui-ux-pro-max-skill 同理，`--source ui-ux-pro-max-skill`，参考根为 `<ref-repos>/ui-ux-pro-max-skill`，锁定发版 tag（`--ref v2.15.0`）。`paths` 只取 `.claude/skills` 与 `LICENSE`，`exclude` 去掉误提交的 `.coverage`（上游 CLI 打包也剔除它），`canvas-fonts` 保留，7 个技能全部发布，与上游插件清单和 `uipro init` 一致。
 
 来源布局写在配置里：`skillsRoot`（技能所在目录，默认 `skills`）、`skillDepth`（技能标识占几段路径，默认 1，Matt 为 2）、`include`（省略即全部发布）、`paths`（快照只取原版仓库里的这些路径）、`exclude`（从快照和发布中剔除的上游文件，写相对 `subdir` 的完整文件路径，须落在 `paths` 内且不能是符号链接；上游删掉该文件后同步会报 `Exclude drift`，提醒你删掉这条，例如 ui-ux-pro-max-skill 误提交的 `ui-styling/scripts/.coverage`）、`archive`（快照目录，或 `false` 不留快照）、`limitations`（写进计划报告的已知限制）。来源 id 与目录名用上游原名。新增来源只改配置，不改转换器。
 
@@ -81,7 +81,7 @@ node scripts/sync-upstream-skills.mjs status --source all
 完整真实历史升级演练：
 
 ```powershell
-node scripts/verify-upstream-sync.mjs --mattpocock-skills-root 'G:\GIT\AI_WorkFlow_ref\0.skills\mattpocock-skills' --out .upstream-sync/rehearsal.json
+node scripts/verify-upstream-sync.mjs --mattpocock-skills-root '<ref-repos>/mattpocock-skills' --out .upstream-sync/rehearsal.json
 ```
 
 ## 安装名与调用关系

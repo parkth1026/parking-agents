@@ -6,7 +6,7 @@
 
 # gate 体检报告 · parkth1026/parking-agents
 
-- 采集：`C:\Program Files\nodejs\node.exe G:\GIT\AI_WorkFlow\parking-agents-worker\parking-agents-worker-1\.agents\skills\aes-gate\scripts\collect.mjs`（退出码以显式读取为准）｜commit `dc2f675`｜时间 2026-08-26T17:19:39.154Z
+- 采集：`node <repo-root>/.agents/skills/aes-gate/scripts/collect.mjs`（退出码以显式读取为准）｜commit `dc2f675`｜时间 2026-08-26T17:19:39.154Z
 - 注册真源：run.toml **缺失**（G0 置顶）
 
 ## 1. 盘点

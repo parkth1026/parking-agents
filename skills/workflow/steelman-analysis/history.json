@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-08-19T15:31:34+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\steelman-analysis-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/.agents/evals/steelman-analysis-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 0.9444,

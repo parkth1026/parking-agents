@@ -145,7 +145,11 @@ function validateZipEntryRelPath(rawName) {
  * UNIX symlink 0o120000 and irregular modes, compression method, uncompressed size & CRC-32)
  * in memory BEFORE creating `destDir` or writing a single byte to disk.
  */
-export function extractZipArchive(zipInput, destDir) {
+export function extractZipArchive(
+  zipInput,
+  destDir,
+  { maxBytes = MAX_ARCHIVE_BYTES, maxEntries = MAX_ARCHIVE_ENTRIES } = {},
+) {
   const buf = Buffer.isBuffer(zipInput) ? zipInput : readFileSync(resolve(zipInput));
   if (buf.length < 22) {
     throw new Error("Invalid ZIP archive: file too small to contain End of Central Directory");
@@ -179,8 +183,8 @@ export function extractZipArchive(zipInput, destDir) {
   if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
     throw new Error("Unsupported ZIP64 archive");
   }
-  if (totalEntries > MAX_ARCHIVE_ENTRIES) {
-    throw new Error(`ZIP archive exceeds maximum entry limit (${MAX_ARCHIVE_ENTRIES})`);
+  if (totalEntries > maxEntries) {
+    throw new Error(`ZIP archive exceeds maximum entry limit (${maxEntries})`);
   }
   if (cdOffset + cdSize > eocdOffset) {
     throw new Error("Invalid ZIP archive: Central Directory bounds exceed EOCD");
@@ -251,8 +255,8 @@ export function extractZipArchive(zipInput, destDir) {
       throw new Error(`Unsupported ZIP compression method ${method} on '${relPath}'`);
     }
     totalUncompressed += uncompressedSize;
-    if (totalUncompressed > MAX_ARCHIVE_BYTES) {
-      throw new Error(`ZIP archive exceeds maximum uncompressed size (${MAX_ARCHIVE_BYTES} bytes)`);
+    if (totalUncompressed > maxBytes) {
+      throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxBytes} bytes)`);
     }
 
     const foldKey = process.platform === "win32" || process.platform === "darwin" ? relPath.toLowerCase() : relPath;
@@ -1008,6 +1012,7 @@ export function addExternalSource({
         kind: classified.kind,
         label: classified.label,
         input: classified.input,
+        dirPath: classified.dirPath ?? prev?.dirPath ?? null,
         url: normalizedGitUrl,
         ref: gitRef,
         commit: gitCommit,
@@ -1147,15 +1152,15 @@ export function updateExternalSources({
       err.code = "not_found";
       throw err;
     }
-    if (reg.sources[idx].kind !== "git") {
-      const err = new Error(`外部技能源 '${reg.sources[idx].label}' (${reg.sources[idx].kind}) 不是 Git 仓库，不支持远端拉取升级`);
+    if (reg.sources[idx].kind !== "git" && reg.sources[idx].kind !== "dir") {
+      const err = new Error(`外部技能源 '${reg.sources[idx].label}' (${reg.sources[idx].kind}) 不是 Git 仓库或本地目录，不支持自动升级`);
       err.status = 400;
       err.code = "bad_request";
       throw err;
     }
     selectedRecords = [reg.sources[idx]];
   } else {
-    selectedRecords = reg.sources.filter((s) => s.kind === "git");
+    selectedRecords = reg.sources.filter((s) => s.kind === "git" || s.kind === "dir");
   }
 
   const hasExplicitTargetScope = agents !== null || target !== null || projectDir !== null;
@@ -1175,33 +1180,6 @@ export function updateExternalSources({
     let registryMutated = false;
 
     for (const record of selectedRecords) {
-      const refToFetch = record.ref || "HEAD";
-      const cacheRoot = dryRun ? join(tempWorkRoot, `cache-${record.id}`) : resolveTier1CacheRoot({ home });
-      const fetched = fetchRef({ url: record.url, ref: refToFetch, cacheRoot, home });
-      const oldCommit = record.commit;
-      const newCommit = fetched.commit;
-      const advanced = oldCommit !== newCommit;
-
-      let changedFiles = [];
-      if (oldCommit && advanced && !dryRun) {
-        try {
-          const diffOut = diffTier1Commits({
-            url: record.url,
-            oldCommit,
-            newCommit,
-            home,
-          });
-          const fileSet = new Set();
-          for (const line of diffOut.split(/\r?\n/)) {
-            const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
-            if (m) fileSet.add(m[2]);
-          }
-          changedFiles = [...fileSet];
-        } catch {
-          changedFiles = [];
-        }
-      }
-
       const activeSkills = (record.skills ?? []).filter(
         (sk) => !skillFilterSet || skillFilterSet.has(sk.name),
       );
@@ -1209,57 +1187,153 @@ export function updateExternalSources({
         continue;
       }
 
-      const inspectDir = join(tempWorkRoot, `tree-${record.id}`);
-      if (dryRun) {
-        extractTreeAtCommit({
-          bareDir: fetched.bareDir,
-          commit: newCommit,
-          destDir: inspectDir,
-          subdir: ".",
-        });
-      }
-
       const resolvedSkills = [];
       const nextSkillRecordsMap = new Map((record.skills ?? []).map((sk) => [sk.name, sk]));
+      let refToFetch = record.ref || "HEAD";
+      let oldCommit = record.commit ?? null;
+      let newCommit = record.commit ?? null;
+      let advanced = false;
+      let changedFiles = [];
 
-      for (const sk of activeSkills) {
-        const extSourceTag = `external:${record.id}/${sk.name}`;
-        if (dryRun) {
-          const candDir = sk.subdir && sk.subdir !== "." ? join(inspectDir, ...sk.subdir.split("/")) : inspectDir;
-          const scanned = scanTree(candDir, { strict: true });
-          const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
-          resolvedSkills.push({
-            name: sk.name,
-            tier: 1,
-            source: extSourceTag,
-            sourceRef: newCommit,
-            upstreamHash: newCommit,
-            rulesHash: null,
-            dir: candDir,
-            manifest: scanned.files.map((f) => f.path),
-            expectedFiles: fileMap,
-            expectedArtifact: scanned.artifact,
-          });
-        } else {
-          const materialized = materializeTier1Skill(
-            {
+      if (record.kind === "dir") {
+        const baseDir = record.dirPath ?? resolve(cwd, record.input ?? "");
+        if (!existsSync(baseDir) || !statSync(baseDir).isDirectory()) {
+          if (sourceId !== null && sourceId !== undefined && String(sourceId).trim() !== "") {
+            throw new Error(`未找到本地外部技能目录: ${baseDir}`);
+          }
+          continue;
+        }
+        refToFetch = "dir";
+        const discovered = discoverExternalCandidates(baseDir, { defaultName: record.label });
+        const byName = new Map(discovered.map((c) => [c.name, c]));
+        const oldArtifacts = [];
+        const newArtifacts = [];
+        for (const sk of activeSkills) {
+          const cand = byName.get(sk.name);
+          if (!cand) continue;
+          oldArtifacts.push(`${sk.name}:${sk.artifact ?? ""}`);
+          const extSourceTag = `external:${record.id}/${sk.name}`;
+          if (dryRun) {
+            const scanned = scanTree(cand.dir, { strict: true });
+            const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
+            newArtifacts.push(`${sk.name}:${scanned.artifact}`);
+            resolvedSkills.push({
               name: sk.name,
-              sourceId: record.id,
+              tier: 1,
               source: extSourceTag,
+              sourceRef: scanned.artifact,
+              upstreamHash: scanned.artifact,
+              rulesHash: null,
+              dir: cand.dir,
+              manifest: scanned.files.map((f) => f.path),
+              expectedFiles: fileMap,
+              expectedArtifact: scanned.artifact,
+            });
+          } else {
+            const snap = persistLibrarySkillSnapshot(cand.dir, {
+              home,
+              sourceId: record.id,
+              skillName: sk.name,
+            });
+            newArtifacts.push(`${sk.name}:${snap.artifact}`);
+            resolvedSkills.push({
+              name: sk.name,
+              tier: 1,
+              source: extSourceTag,
+              sourceRef: snap.artifact,
+              upstreamHash: snap.artifact,
+              rulesHash: null,
+              dir: snap.dir,
+              manifest: snap.manifest,
+              expectedFiles: snap.files,
+              expectedArtifact: snap.artifact,
+            });
+            nextSkillRecordsMap.set(sk.name, {
+              name: sk.name,
+              subdir: cand.subdir,
+              artifact: snap.artifact,
+              files: snap.files,
+            });
+          }
+        }
+        oldCommit = oldArtifacts.join("|") || null;
+        newCommit = newArtifacts.join("|") || null;
+        advanced = oldCommit !== newCommit;
+      } else {
+        const cacheRoot = dryRun ? join(tempWorkRoot, `cache-${record.id}`) : resolveTier1CacheRoot({ home });
+        const fetched = fetchRef({ url: record.url, ref: refToFetch, cacheRoot, home });
+        oldCommit = record.commit;
+        newCommit = fetched.commit;
+        advanced = oldCommit !== newCommit;
+
+        if (oldCommit && advanced && !dryRun) {
+          try {
+            const diffOut = diffTier1Commits({
               url: record.url,
-              commit: newCommit,
-              subdir: sk.subdir ?? ".",
-              allowUnlocked: true,
-            },
-            { home },
-          );
-          resolvedSkills.push(materialized);
-          nextSkillRecordsMap.set(sk.name, {
-            name: sk.name,
-            subdir: sk.subdir ?? ".",
-            artifact: materialized.expectedArtifact,
-            files: materialized.expectedFiles,
+              oldCommit,
+              newCommit,
+              home,
+            });
+            const fileSet = new Set();
+            for (const line of diffOut.split(/\r?\n/)) {
+              const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+              if (m) fileSet.add(m[2]);
+            }
+            changedFiles = [...fileSet];
+          } catch {
+            changedFiles = [];
+          }
+        }
+
+        const inspectDir = join(tempWorkRoot, `tree-${record.id}`);
+        if (dryRun) {
+          extractTreeAtCommit({
+            bareDir: fetched.bareDir,
+            commit: newCommit,
+            destDir: inspectDir,
+            subdir: ".",
           });
+        }
+
+        for (const sk of activeSkills) {
+          const extSourceTag = `external:${record.id}/${sk.name}`;
+          if (dryRun) {
+            const candDir = sk.subdir && sk.subdir !== "." ? join(inspectDir, ...sk.subdir.split("/")) : inspectDir;
+            const scanned = scanTree(candDir, { strict: true });
+            const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
+            resolvedSkills.push({
+              name: sk.name,
+              tier: 1,
+              source: extSourceTag,
+              sourceRef: newCommit,
+              upstreamHash: newCommit,
+              rulesHash: null,
+              dir: candDir,
+              manifest: scanned.files.map((f) => f.path),
+              expectedFiles: fileMap,
+              expectedArtifact: scanned.artifact,
+            });
+          } else {
+            const materialized = materializeTier1Skill(
+              {
+                name: sk.name,
+                sourceId: record.id,
+                source: extSourceTag,
+                url: record.url,
+                commit: newCommit,
+                subdir: sk.subdir ?? ".",
+                allowUnlocked: true,
+              },
+              { home },
+            );
+            resolvedSkills.push(materialized);
+            nextSkillRecordsMap.set(sk.name, {
+              name: sk.name,
+              subdir: sk.subdir ?? ".",
+              artifact: materialized.expectedArtifact,
+              files: materialized.expectedFiles,
+            });
+          }
         }
       }
 
@@ -1318,7 +1392,7 @@ export function updateExternalSources({
         if (regIdx >= 0) {
           reg.sources[regIdx] = {
             ...reg.sources[regIdx],
-            commit: newCommit,
+            commit: record.kind === "git" ? newCommit : null,
             skills: [...nextSkillRecordsMap.values()],
             updatedAt: new Date().toISOString(),
           };

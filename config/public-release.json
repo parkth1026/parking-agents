@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "privatePaths": [
+    ".aes-workflow/",
+    ".agents/skills/",
+    ".copilot/",
+    ".venv/",
+    ".vscode/",
+    "docs/_PROMPT.txt",
+    "docs/design/",
+    "docs/research/",
+    "docs/retrospectives/",
+    "skills/deprecated/",
+    "skills/pub/aes-glab",
+    "skills/pub/embodied-hot-daily",
+    "skills/ue/jenkins-log-auto-learning",
+    "skills/ue/jenkins-pair-analyze",
+    "skills/ue/karpathy-llm-wiki/fixtures-conflictbatch",
+    "skills/ue/karpathy-llm-wiki/fixtures-realraw",
+    "skills/ue/ue-error-solver",
+    "skills/workflow/aes-worktree-board/fixtures",
+    "skills/workflow/aes-worktree-board/runtime"
+  ],
+  "excludedCopyleftPaths": [
+    "skills/third-party/guizang-ppt-skill",
+    "third-party/upstream"
+  ],
+  "privateSkillNames": [
+    "aes-glab",
+    "embodied-hot-daily",
+    "jenkins-log-auto-learning",
+    "jenkins-pair-analyze",
+    "ue-error-solver",
+    "guizang-ppt-skill"
+  ]
+}
