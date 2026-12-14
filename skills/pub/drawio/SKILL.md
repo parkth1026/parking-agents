@@ -238,14 +238,19 @@ DRAWIO_CMD="/mnt/c/Program Files/draw.io/draw.io.exe"
 
 Double-quote the path so the space in `Program Files` is treated as part of the path. Do **not** wrap it in backticks — in bash, backticks are command substitution, which would try to *execute* the binary at locate-time instead of storing its path.
 
-If draw.io is installed in a non-default location, check common alternatives:
+If the default executable is absent, check the Windows user's local app data directory:
 
 ```bash
-# Default install path
-"/mnt/c/Program Files/draw.io/draw.io.exe"
-
-# Per-user install (if the above does not exist)
-"/mnt/c/Users/$WIN_USER/AppData/Local/Programs/draw.io/draw.io.exe"
+if [ ! -f "$DRAWIO_CMD" ] &&
+   WIN_LOCAL_APP_DATA=$(powershell.exe -NoProfile -NonInteractive -Command \
+     '[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write($env:LOCALAPPDATA)') &&
+   [ -n "$WIN_LOCAL_APP_DATA" ] &&
+   LOCAL_APP_DATA=$(wslpath -u "$WIN_LOCAL_APP_DATA"); then
+  CANDIDATE="$LOCAL_APP_DATA/Programs/draw.io/draw.io.exe"
+  if [ -f "$CANDIDATE" ]; then
+    DRAWIO_CMD="$CANDIDATE"
+  fi
+fi
 ```
 
 If neither exists, the install is on another drive or in a custom directory — scan the other mounted drives, then ask the registry:

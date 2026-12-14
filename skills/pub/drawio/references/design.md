@@ -4,16 +4,17 @@
 
 用户要画图时（流程图、架构图、时序图、ER 图、类图、网络图、线框图、原型草图，或提到 draw.io / drawio / .drawio 文件 / 导出 PNG/SVG/PDF），由 agent 生成原生 `.drawio` 文件并按需导出或生成浏览器 URL。**不依赖 MCP server**——这是从 jgraph/drawio-mcp 仓库引入其官方 skill 路线（plugins/claude-code/skills/drawio）的原因：MCP 是该仓库的另一条集成路线，与本 skill 互不依赖。
 
-触发模式：语境触发（description 完整描述 + 中文触发词），非名字触发。
+触发模式：语境触发（完整描述和中文触发词）。
 
 ## 设计取舍
 
-**来源与同步策略**：上游 https://github.com/jgraph/drawio-mcp 的 `plugins/claude-code/skills/drawio/SKILL.md`（2026-10-08 快照，上游宣称与 codex/copilot 副本 byte-identical）。相对上游共 4 处本地差异，其余保持原文以降低未来同步成本：
+**来源与同步策略**：上游 https://github.com/jgraph/drawio-mcp 的 `plugins/claude-code/skills/drawio/SKILL.md`（2026-10-08 快照，上游宣称与 codex/copilot 副本 byte-identical）。相对上游的本地差异：
 
 1. description 追加中文触发句（中文语境触发）。
 2. Mermaid reference 从 raw.githubusercontent.com 改读技能内 `references/mermaid-reference.md`（离线可用；本机网络拉 raw 不稳定）。
 3. XML reference 同上，改读 `references/xml-reference.md`，并指路 `references/style-reference.md`。
 4. 调用示例去掉 `/drawio:drawio` 前缀——那是上游 Claude Code 插件市场的调用语法；本仓按裸 skill 分发到 ZCode/Claude/Codex，无插件前缀。
+5. WSL2 的每用户安装回退从 Windows 读取本地应用数据目录，并用 `wslpath` 转成 WSL 路径。
 
 **References 三件套**：`xml-reference.md`（35KB）/ `mermaid-reference.md`（14.6KB）/ `style-reference.md`（38KB）从上游 `shared/` 原样 vendor。三者是上游所有集成路线共用的 single source of truth。
 
