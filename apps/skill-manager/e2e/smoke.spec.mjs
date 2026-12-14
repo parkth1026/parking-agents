@@ -363,3 +363,82 @@ test("Issue #272: 添加外部技能抽屉执行安装前静态体检预览、�
     sb.cleanup();
   }
 });
+
+test("Issue #273: 场景预设组展示与自定义预设创建/应用/删除，以及配置清单导出与导入", async ({ page }) => {
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  let srv;
+  try {
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.goto(srv.url);
+
+    // 1. 场景预设组区域可见，包含内置预设
+    const presetSection = page.getByRole("region", { name: "场景预设组" });
+    await expect(presetSection).toBeVisible();
+    await expect(presetSection.getByText("朋友通用精选")).toBeVisible();
+    await expect(presetSection.getByText("全栈研发与评审")).toBeVisible();
+    await expect(presetSection.getByText("产品与商业分析")).toBeVisible();
+    await expect(presetSection.getByText("工作流与技能创作")).toBeVisible();
+
+    // 2. 搜索勾选 gh，保存为自定义预设并按预设预览安装
+    await page.getByRole("button", { name: "批量选择" }).click();
+    await page.getByPlaceholder("搜索套装、单技能或用途...").fill("gh");
+    const ghRow = page.locator("article[data-skill='gh']");
+    await expect(ghRow).toBeVisible();
+    await ghRow.getByRole("checkbox").click();
+    await page.getByLabel("清空搜索").click();
+
+    await presetSection.getByRole("button", { name: /保存当前选择为预设/ }).click();
+    await expect(page.getByText("保存为自定义预设组")).toBeVisible();
+    await page.getByPlaceholder("例如: my-daily-pack").fill("e2e-mini-preset");
+    await page.getByPlaceholder("例如: 我的主力工作台").fill("E2E 精简预设");
+    await page.getByRole("button", { name: "保存预设" }).click();
+
+    const customCard = presetSection.locator("article[data-preset='e2e-mini-preset']");
+    await expect(customCard).toBeVisible();
+    await customCard.getByRole("button", { name: "按预设预览安装" }).click();
+    await expect(page.getByText("按预设安装 · E2E 精简预设")).toBeVisible();
+    await page.getByRole("button", { name: /确认安装预设/ }).click();
+    await expect(page.getByText("预设应用完成")).toBeVisible();
+    await page.getByRole("button", { name: "完成", exact: true }).click();
+
+    expect(existsSync(join(home, ".agents", "skills", "gh", ".skill-receipt.json"))).toBe(true);
+
+    // 3. 打开「导出 / 导入清单」，验证导出无主目录泄露，再通过导入页导入 mindmap
+    await page.getByRole("button", { name: "导出 / 导入清单" }).click();
+    await expect(page.getByText("导出 / 导入可分享配置清单（skills-profile.json）")).toBeVisible();
+    await expect(page.getByText("隐私路径零泄露已校验")).toBeVisible();
+    const exportedText = (await page.locator("pre").first().textContent()) ?? "";
+    expect(exportedText.toLowerCase().includes(resolve(home).toLowerCase())).toBe(false);
+    expect(exportedText).toContain('"gh"');
+
+    await page.getByRole("tab", { name: /导入清单/ }).click();
+    const sampleImport = JSON.stringify(
+      {
+        kind: "parking-skills-profile",
+        schemaVersion: 1,
+        builtinSkills: ["mindmap"],
+        externalSources: [],
+        presets: [],
+      },
+      null,
+      2,
+    );
+    await page.getByLabel("配置清单 JSON").fill(sampleImport);
+    await page.getByRole("button", { name: "1. 预检与预览" }).click();
+    await expect(page.getByText("哈希与预检通过")).toBeVisible();
+    await page.getByRole("button", { name: "2. 确认导入安装" }).click();
+    await expect(page.getByText("配置清单导入完成")).toBeVisible();
+    await page.getByRole("button", { name: "完成", exact: true }).click();
+
+    expect(existsSync(join(home, ".agents", "skills", "mindmap", ".skill-receipt.json"))).toBe(true);
+
+    // 4. 删除自定义预设
+    await customCard.getByRole("button", { name: "删除预设 E2E 精简预设" }).click();
+    await expect(customCard).toHaveCount(0);
+  } finally {
+    if (srv) await new Promise((done) => srv.server.close(done));
+    sb.cleanup();
+  }
+});

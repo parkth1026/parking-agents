@@ -42,6 +42,13 @@ import {
   removeExternalSource,
   updateExternalSources,
 } from "./skill-external-sources.mjs";
+import {
+  applyPreset,
+  deleteCustomPreset,
+  listPresets,
+  saveCustomPreset,
+} from "./skill-presets.mjs";
+import { exportProfile, importProfile } from "./skill-profile.mjs";
 
 export { runDoctor };
 import {
@@ -77,8 +84,17 @@ function usageText() {
 
 子命令:
   install     安装或按档同步本仓受管技能副本（按目标 Agent 自动物理路径去重）
-              选项: --agents <a,b>  --skills <s1,s2>  --set <default|progress|all>
+              选项: --agents <a,b>  --skills <s1,s2>  --preset <id>  --set <default|progress|all>
                     --only <分类>   --target <目标>   --dry-run  --json
+  preset      管理与应用命名预设组（内置场景精选 + ~/.parking-agents/presets.json 自定义预设）
+              用法: pskills preset list [--json]
+                    pskills preset save <id> --title <标题> --skills <s1,s2> [--blurb <简介>] [--json]
+                    pskills preset delete <id> [--json]
+                    pskills preset apply <id> [--agents <a,b> | --target <目标> | --project <项目目录>] [--sync] [--dry-run] [--json]
+  export      导出跨设备可分享的技能配置清单（skills-profile.json，自动剥离本机路径与仅本机项；别名: profile export）
+              用法: pskills export [--out <文件>] [--skills <s1,s2>] [--preset <id>] [--json]
+  import      预检并导入 skills-profile.json 或社区 skills-lock.json（哈希或路径异常时零写入中止；别名: profile import）
+              用法: pskills import <文件> [--agents <a,b> | --target <目标> | --project <项目目录>] [--dry-run] [--json]
   add         从外部技能源（owner/repo、Git URL、本地目录、.zip/.skill）体检并安装外部技能
               用法: pskills add <source> [--ref <ref>] [--skill <s1,s2>]
                     [--agents <a,b> | --target <目标> | --project <项目目录>] [--dry-run] [--json]
@@ -367,11 +383,14 @@ function resolveInstallSelection({ skills, only, set }) {
 }
 
 export function runInstallCommand(
-  { agents = null, skills = null, set = null, only = null, target = null, dryRun = false },
+  { agents = null, skills = null, preset = null, set = null, only = null, target = null, dryRun = false },
   { home = userHome() } = {},
 ) {
   if (agents !== null && target !== null) {
     throw new CliUsageError("--target 与 --agents 不能同时使用");
+  }
+  if (preset !== null && (skills !== null || set !== null || only !== null)) {
+    throw new CliUsageError("--preset 不能与 --skills、--set 或 --only 同时使用");
   }
   if (only !== null && skills !== null) {
     throw new CliUsageError("--only 与 --skills 不能同时使用");
@@ -379,10 +398,34 @@ export function runInstallCommand(
   if (set !== null && !(set in SETS)) {
     throw new CliUsageError(`非法 --set '${set}'（可选: ${Object.keys(SETS).join(", ")}）`);
   }
-  if (agents === null && skills === null && set === null && only === null && target === null) {
+  if (agents === null && skills === null && preset === null && set === null && only === null && target === null) {
     throw new CliUsageError(
-      "请显式指定安装参数（例如: pskills install --skills <名称>、pskills install --set default 或 --agents <id>）",
+      "请显式指定安装参数（例如: pskills install --skills <名称>、pskills install --preset <id>、pskills install --set default 或 --agents <id>）",
     );
+  }
+  if (preset !== null) {
+    const applied = applyPreset({
+      id: preset,
+      agents,
+      target,
+      sync: false,
+      dryRun,
+      home,
+    });
+    return {
+      schemaVersion: 1,
+      ok: applied.ok,
+      command: "install",
+      verb: "install",
+      dryRun,
+      agents: applied.agents,
+      target,
+      preset: applied.preset,
+      set: null,
+      skills: applied.skills,
+      targets: applied.targets,
+      duplicateRisks: [],
+    };
   }
 
   const sel = resolveInstallSelection({ skills, only, set });
@@ -985,6 +1028,58 @@ function printSourceListHuman(sources) {
   }
 }
 
+function printPresetListHuman(presets) {
+  console.log(`可用技能预设组 (${presets.length}):`);
+  for (const p of presets) {
+    const tag = p.builtin ? "内置" : "自定义";
+    console.log(`  ${p.id.padEnd(22)} [${tag} · ${String(p.skillCount).padStart(2)} 项] ${p.title}`);
+    if (p.blurb) console.log(`    ↳ ${p.blurb}`);
+  }
+}
+
+function printPresetApplyHuman(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  const modeNote = report.sync ? "（整组对齐 --sync）" : "（增量补齐）";
+  console.log(`${prefix}应用预设 '${report.preset.title}' (${report.preset.id}) ${modeNote} → ${report.targets.length} 处目录：`);
+  for (const t of report.targets) {
+    if (!t.ok) {
+      console.error(`  ✗ ${t.display} 失败: ${t.error}`);
+      continue;
+    }
+    const parts = [];
+    if (t.created.length) parts.push(`+${t.created.length} ${report.dryRun ? "将新建" : "新建"}`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
+    if (t.kept.length) parts.push(`${t.kept.length} 保持`);
+    if (t.removed.length) parts.push(`-${t.removed.length} 移除`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过`);
+    console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+  }
+}
+
+function printProfileImportHuman(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  console.log(
+    `${prefix}导入配置清单 (${report.format})：内置 ${report.builtinSkills.length} 项，外部 Git 源 ${report.externalSources.length} 个`,
+  );
+  if (report.doctor && report.externalSources.length > 0) {
+    console.log(
+      `  安装前静态体检: ${report.doctor.status.toUpperCase()}（候选 ${report.doctor.summary.totalCandidates} / 阻断 ${report.doctor.summary.blockers} / 提示 ${report.doctor.summary.warnings}）`,
+    );
+  }
+  if (report.blocked) {
+    console.error(`${prefix}✗ 导入已被静态体检阻断，目标目录零写入。`);
+    return;
+  }
+  for (const t of report.targets ?? []) {
+    const parts = [];
+    if (t.created.length) parts.push(`+${t.created.length} ${report.dryRun ? "将新建" : "新建"}`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
+    if (t.kept.length) parts.push(`${t.kept.length} 保持`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过`);
+    console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+  }
+}
+
 function parseSubcommandFlags(sub, rest) {
   const opts = {
     positionals: [],
@@ -995,6 +1090,12 @@ function parseSubcommandFlags(sub, rest) {
     uninstall: false,
     agents: null,
     skills: null,
+    preset: null,
+    presets: null,
+    title: null,
+    blurb: null,
+    outPath: null,
+    sync: false,
     set: null,
     only: null,
     target: null,
@@ -1012,17 +1113,35 @@ function parseSubcommandFlags(sub, rest) {
     };
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--json") opts.json = true;
-    else if (arg === "--dry-run" && ["install", "remove", "adopt", "add", "update", "source"].includes(sub)) {
+    else if (
+      arg === "--dry-run" &&
+      ["install", "remove", "adopt", "add", "update", "source", "preset", "import"].includes(sub)
+    ) {
       opts.dryRun = true;
+    } else if (arg === "--sync" && sub === "preset") opts.sync = true;
+    else if (arg === "--title" && sub === "preset") opts.title = nextVal();
+    else if (arg === "--blurb" && sub === "preset") opts.blurb = nextVal();
+    else if (arg === "--out" && sub === "export") opts.outPath = nextVal();
+    else if (arg === "--preset" && sub === "install") {
+      const list = parseCsvList(nextVal(), "--preset");
+      if (list.length !== 1) throw new CliUsageError("--preset 仅支持指定单个预设 ID");
+      opts.preset = list[0];
+    } else if (arg === "--preset" && sub === "export") {
+      opts.presets = parseCsvList(nextVal(), "--preset");
     } else if (arg === "--all" && sub === "remove") opts.all = true;
     else if (arg === "--uninstall" && sub === "source") opts.uninstall = true;
     else if (arg === "--ref" && sub === "add") opts.ref = nextVal();
     else if (arg === "--source" && sub === "update") opts.sourceId = nextVal();
-    else if (arg === "--project" && ["add", "update", "source"].includes(sub)) opts.projectDir = nextVal();
-    else if (arg === "--agents" && ["install", "remove", "status", "add", "update", "source"].includes(sub)) {
+    else if (arg === "--project" && ["add", "update", "source", "preset", "import"].includes(sub)) {
+      opts.projectDir = nextVal();
+    } else if (
+      arg === "--agents" &&
+      ["install", "remove", "status", "add", "update", "source", "preset", "import"].includes(sub)
+    ) {
       opts.agents = parseAgentList(nextVal());
     } else if (
-      (arg === "--skills" && ["install", "remove", "adopt", "status", "add", "update"].includes(sub)) ||
+      (arg === "--skills" &&
+        ["install", "remove", "adopt", "status", "add", "update", "preset", "export"].includes(sub)) ||
       (arg === "--skill" && ["add", "update"].includes(sub))
     ) {
       opts.skills = parseSkillList(nextVal());
@@ -1030,9 +1149,12 @@ function parseSubcommandFlags(sub, rest) {
       opts.set = nextVal();
     } else if (arg === "--only" && sub === "install") {
       opts.only = nextVal();
-    } else if (arg === "--target" && ["install", "remove", "adopt", "add", "update", "source"].includes(sub)) {
+    } else if (
+      arg === "--target" &&
+      ["install", "remove", "adopt", "add", "update", "source", "preset", "import"].includes(sub)
+    ) {
       opts.target = nextVal();
-    } else if (!arg.startsWith("-") && ["add", "source"].includes(sub)) {
+    } else if (!arg.startsWith("-") && ["add", "source", "preset", "import"].includes(sub)) {
       opts.positionals.push(arg);
     } else {
       throw new CliUsageError(`子命令 '${sub}' 不支持参数: ${arg}`);
@@ -1043,12 +1165,14 @@ function parseSubcommandFlags(sub, rest) {
 
 export function main(argv = process.argv.slice(2)) {
   if (argv.length === 0) {
-    console.error("ERROR: 请指定子命令（如 install / add / update / source / remove / status / doctor / list / ui）");
+    console.error(
+      "ERROR: 请指定子命令（如 install / preset / export / import / add / update / source / remove / status / doctor / list / ui）",
+    );
     console.error(usageText());
     return 2;
   }
 
-  const [first, ...rest] = argv;
+  let [first, ...rest] = argv;
   if (first === "--help" || first === "-h" || first === "help") {
     console.log(usageText());
     return 0;
@@ -1073,8 +1197,38 @@ export function main(argv = process.argv.slice(2)) {
     return res.status ?? 1;
   }
 
+  if (first === "profile") {
+    const subAction = rest[0];
+    if (subAction === "--help" || subAction === "-h") {
+      console.log(usageText());
+      return 0;
+    }
+    if (subAction === "export" || subAction === "import") {
+      first = subAction;
+      rest = rest.slice(1);
+    } else {
+      console.error("ERROR: 用法: pskills profile export [选项] | pskills profile import <文件> [选项]");
+      return 2;
+    }
+  }
+
   const normalizedSub = first === "uninstall" ? "remove" : first;
-  if (!["install", "remove", "adopt", "status", "doctor", "list", "add", "update", "source"].includes(normalizedSub)) {
+  if (
+    ![
+      "install",
+      "remove",
+      "adopt",
+      "status",
+      "doctor",
+      "list",
+      "add",
+      "update",
+      "source",
+      "preset",
+      "export",
+      "import",
+    ].includes(normalizedSub)
+  ) {
     console.error(`ERROR: 未知子命令 '${first}'`);
     console.error(usageText());
     return 2;
@@ -1094,6 +1248,98 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (normalizedSub === "preset") {
+      const action = opts.positionals[0];
+      if (action === "list" && opts.positionals.length === 1) {
+        const presets = listPresets();
+        const report = { schemaVersion: 1, ok: true, command: "preset-list", presets };
+        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        else printPresetListHuman(presets);
+        return 0;
+      }
+      if (action === "save" && opts.positionals.length === 2) {
+        if (!opts.title) throw new CliUsageError("用法: pskills preset save <id> --title <标题> --skills <s1,s2>");
+        if (!opts.skills || opts.skills.length === 0) {
+          throw new CliUsageError("用法: pskills preset save <id> --title <标题> --skills <s1,s2>");
+        }
+        const preset = saveCustomPreset({
+          id: opts.positionals[1],
+          title: opts.title,
+          blurb: opts.blurb ?? "",
+          skills: opts.skills,
+        });
+        const report = { schemaVersion: 1, ok: true, command: "preset-save", preset };
+        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        else console.log(`已保存自定义预设 '${preset.title}' (${preset.id}) · 共 ${preset.skillCount} 个技能`);
+        return 0;
+      }
+      if ((action === "delete" || action === "rm") && opts.positionals.length === 2) {
+        const del = deleteCustomPreset({ id: opts.positionals[1] });
+        const report = { schemaVersion: 1, ok: true, command: "preset-delete", ...del };
+        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        else console.log(`已删除自定义预设: ${del.deletedId}`);
+        return 0;
+      }
+      if (action === "apply" && opts.positionals.length === 2) {
+        const report = applyPreset({
+          id: opts.positionals[1],
+          agents: opts.agents,
+          target: opts.target,
+          projectDir: opts.projectDir,
+          sync: opts.sync,
+          dryRun: opts.dryRun,
+        });
+        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        else printPresetApplyHuman(report);
+        return report.ok ? 0 : 1;
+      }
+      throw new CliUsageError(
+        "用法: pskills preset list | save <id> --title <标题> --skills <s1,s2> | delete <id> | apply <id> [选项]",
+      );
+    }
+
+    if (normalizedSub === "export") {
+      const res = exportProfile({
+        skills: opts.skills,
+        presetIds: opts.presets,
+        outputPath: opts.outPath,
+      });
+      const report = {
+        schemaVersion: 1,
+        ok: true,
+        command: "export",
+        outputPath: res.outputPath,
+        excludedLocalItems: res.excludedLocalItems,
+        profile: res.profile,
+      };
+      if (opts.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else if (res.outputPath) {
+        console.log(
+          `已导出配置清单 → ${res.outputPath}（内置 ${res.profile.builtinSkills.length} 项，外部 Git 源 ${res.profile.externalSources.length} 个${res.excludedLocalItems.length ? `，自动剔除仅本机项 ${res.excludedLocalItems.length} 个` : ""}）`,
+        );
+      } else {
+        console.log(res.json.trimEnd());
+      }
+      return 0;
+    }
+
+    if (normalizedSub === "import") {
+      if (opts.positionals.length !== 1) {
+        throw new CliUsageError("用法: pskills import <skills-profile.json | skills-lock.json> [选项]");
+      }
+      const report = importProfile({
+        filePath: opts.positionals[0],
+        agents: opts.agents,
+        target: opts.target,
+        projectDir: opts.projectDir,
+        dryRun: opts.dryRun,
+      });
+      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      else printProfileImportHuman(report);
+      return report.ok && !report.blocked ? 0 : 1;
+    }
+
     if (normalizedSub === "add") {
       if (opts.positionals.length !== 1) {
         throw new CliUsageError("用法: pskills add <owner/repo | Git-URL | 目录 | .zip/.skill> [选项]");

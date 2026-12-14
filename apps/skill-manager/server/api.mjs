@@ -62,6 +62,13 @@ import {
   updateExternalSources,
 } from "../../../scripts/skill-external-sources.mjs";
 import {
+  applyPreset,
+  deleteCustomPreset,
+  listPresets,
+  saveCustomPreset,
+} from "../../../scripts/skill-presets.mjs";
+import { exportProfile, importProfile } from "../../../scripts/skill-profile.mjs";
+import {
   buildEnrichedCatalogAndSkills,
   executeRoutedSkillPlan,
   isHostMetadata,
@@ -226,6 +233,7 @@ export function buildSnapshot() {
 
   const history = loadHistoryRecords().map(publicHistoryView);
   const externalSources = listExternalSources({ home });
+  const presets = listPresets({ home });
   const bRoot = backupRoot();
   return {
     scannedAt: new Date().toISOString(),
@@ -235,6 +243,7 @@ export function buildSnapshot() {
     backupDisplay: displayHomePath(bRoot, home),
     repo: { root: repoRoot, skills: repoSkills },
     catalog,
+    presets,
     sets: Object.fromEntries(Object.entries(SETS).map(([k, v]) => [k, { excludes: v }])),
     locations,
     agents,
@@ -1173,6 +1182,191 @@ export function removeExternalSourceApi(payload = {}) {
     historyEntry = appendHistoryEntry({
       verb: "external-remove",
       summary: `解绑外部技能源 ${res.removedSource.label}${uninstall ? `（同步清理 ${removedCount} 个未修改副本）` : ""}`,
+      restorable: false,
+    });
+  }
+
+  return {
+    ...res,
+    historyEntry,
+  };
+}
+
+export function getPresetsApi() {
+  return {
+    ok: true,
+    presets: listPresets({ home: userHome() }),
+  };
+}
+
+export function savePresetApi(payload = {}) {
+  const home = userHome();
+  try {
+    const preset = saveCustomPreset({
+      id: payload?.id,
+      title: payload?.title,
+      blurb: payload?.blurb ?? "",
+      skills: payload?.skills,
+      home,
+    });
+    const historyEntry = appendHistoryEntry({
+      verb: "preset-save",
+      summary: `保存自定义预设「${preset.title}」(${preset.id}) · 共 ${preset.skillCount} 个技能`,
+      restorable: false,
+    });
+    return {
+      ok: true,
+      preset,
+      presets: listPresets({ home }),
+      historyEntry,
+    };
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+}
+
+export function deletePresetApi(payload = {}) {
+  const home = userHome();
+  try {
+    const res = deleteCustomPreset({
+      id: payload?.id,
+      home,
+    });
+    const historyEntry = appendHistoryEntry({
+      verb: "preset-delete",
+      summary: `删除自定义预设 ${res.deletedId}`,
+      restorable: false,
+    });
+    return {
+      ok: true,
+      deletedId: res.deletedId,
+      presets: listPresets({ home }),
+      historyEntry,
+    };
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+}
+
+export function applyPresetApi(payload = {}) {
+  if (payload?.dryRun !== undefined && typeof payload.dryRun !== "boolean") {
+    throw httpError(400, "dryRun 必须是布尔值", "bad_request");
+  }
+  if (payload?.sync !== undefined && typeof payload.sync !== "boolean") {
+    throw httpError(400, "sync 必须是布尔值", "bad_request");
+  }
+  const { agents, projectDir } = normalizeExternalApiScope(payload ?? {});
+  const dryRun = Boolean(payload?.dryRun);
+  const sync = Boolean(payload?.sync);
+  const home = userHome();
+
+  let res;
+  try {
+    res = applyPreset({
+      id: payload?.id,
+      agents,
+      projectDir,
+      sync,
+      dryRun,
+      home,
+    });
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+
+  let historyEntry = null;
+  if (!dryRun) {
+    const createdCount = res.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
+    const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
+    historyEntry = appendHistoryEntry({
+      verb: "preset-apply",
+      summary: `应用预设「${res.preset.title}」(${res.preset.id}) → +${createdCount} 副本${removedCount ? `，同步移除 ${removedCount} 项` : ""}`,
+      restorable: false,
+    });
+  }
+
+  return {
+    ...res,
+    historyEntry,
+  };
+}
+
+export function exportProfileApi(payload = {}) {
+  const home = userHome();
+  const skills =
+    payload?.skills !== undefined && payload?.skills !== null
+      ? Array.isArray(payload.skills)
+        ? payload.skills
+        : null
+      : null;
+  if (payload?.skills !== undefined && payload?.skills !== null && !Array.isArray(payload.skills)) {
+    throw httpError(400, "skills 必须是字符串数组", "bad_request");
+  }
+  const presetIds =
+    payload?.presetIds !== undefined && payload?.presetIds !== null
+      ? Array.isArray(payload.presetIds)
+        ? payload.presetIds
+        : null
+      : null;
+  if (payload?.presetIds !== undefined && payload?.presetIds !== null && !Array.isArray(payload.presetIds)) {
+    throw httpError(400, "presetIds 必须是字符串数组", "bad_request");
+  }
+  const includeCustomPresets =
+    payload?.includeCustomPresets !== undefined ? Boolean(payload.includeCustomPresets) : true;
+
+  try {
+    const res = exportProfile({
+      skills,
+      presetIds,
+      includeCustomPresets,
+      home,
+    });
+    return {
+      ok: true,
+      profile: res.profile,
+      json: res.json,
+      excludedLocalItems: res.excludedLocalItems,
+    };
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+}
+
+export function importProfileApi(payload = {}) {
+  if (payload?.dryRun !== undefined && typeof payload.dryRun !== "boolean") {
+    throw httpError(400, "dryRun 必须是布尔值", "bad_request");
+  }
+  if (payload?.profile === undefined || payload?.profile === null || payload?.profile === "") {
+    throw httpError(400, "缺少待导入的配置清单内容 profile", "bad_request");
+  }
+  const { agents, projectDir } = normalizeExternalApiScope(payload ?? {});
+  const dryRun = Boolean(payload?.dryRun);
+  const home = userHome();
+
+  let res;
+  try {
+    res = importProfile({
+      profile: payload.profile,
+      agents,
+      projectDir,
+      dryRun,
+      home,
+    });
+  } catch (err) {
+    const extra = {};
+    if (err.ok !== undefined) extra.ok = err.ok;
+    if (err.blocked !== undefined) extra.blocked = err.blocked;
+    if (err.doctor !== undefined) extra.doctor = err.doctor;
+    if (err.targets !== undefined) extra.targets = err.targets;
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request", extra);
+  }
+
+  let historyEntry = null;
+  if (!dryRun && res.ok) {
+    const createdCount = res.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
+    historyEntry = appendHistoryEntry({
+      verb: "profile-import",
+      summary: `导入配置清单 (${res.format}) · 内置 ${res.builtinSkills.length} 项 + 外部源 ${res.externalSources.length} 个 → +${createdCount} 副本`,
       restorable: false,
     });
   }

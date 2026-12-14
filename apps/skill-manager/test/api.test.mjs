@@ -1388,3 +1388,233 @@ test("Issue #272 Web API: /api/sources preview, add (409 collision block), updat
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/profile/export & /api/profile/import", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-presets-profile-273-"));
+  const homeA = join(root, "home-a");
+  const homeB = join(root, "home-b");
+  const gitHostRoot = join(root, "git-host");
+  const workDir = join(root, "work-repo");
+  const bareDir = join(gitHostRoot, "weborg", "profile-pack.git");
+
+  mkdirSync(join(homeA, ".codex"), { recursive: true });
+  mkdirSync(join(homeA, ".claude"), { recursive: true });
+  mkdirSync(join(homeB, ".codex"), { recursive: true });
+  mkdirSync(join(homeB, ".claude"), { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(bareDir, { recursive: true });
+
+  const cleanGit = (cwd, args) =>
+    execFileSync("git", ["-C", cwd, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      encoding: "utf8",
+      windowsHide: true,
+    });
+
+  cleanGit(bareDir, ["init", "--bare"]);
+  cleanGit(workDir, ["init"]);
+  cleanGit(workDir, ["config", "core.autocrlf", "false"]);
+  cleanGit(workDir, ["config", "user.email", "web273@example.com"]);
+  cleanGit(workDir, ["config", "user.name", "Web 273"]);
+
+  mkdirSync(join(workDir, "skills", "ext-profile-web"), { recursive: true });
+  writeFileSync(
+    join(workDir, "skills", "ext-profile-web", "SKILL.md"),
+    "---\nname: ext-profile-web\ndescription: Web profile external skill\n---\n# Ext Profile Web\n",
+  );
+  cleanGit(workDir, ["add", "."]);
+  cleanGit(workDir, ["commit", "-m", "v1"]);
+  const c1 = cleanGit(workDir, ["rev-parse", "HEAD"]).trim();
+  cleanGit(workDir, ["remote", "add", "origin", bareDir]);
+  cleanGit(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+  cleanGit(bareDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+  const localOnlyDir = join(homeA, "local-private", "only-on-a");
+  mkdirSync(localOnlyDir, { recursive: true });
+  writeFileSync(
+    join(localOnlyDir, "SKILL.md"),
+    "---\nname: only-on-a\ndescription: Local private dir skill\n---\n# Only on A\n",
+  );
+
+  let srvA;
+  let srvB;
+  try {
+    let exportedJsonText = "";
+    await withEnv(
+      {
+        PARKING_AGENTS_HOME: homeA,
+        PARKING_AGENTS_BACKUP_DIR: join(root, "bak-a"),
+        PARKING_AGENTS_GITHUB_BASE_URL: gitHostRoot,
+      },
+      async () => {
+        srvA = await startServer({ port: 0, open: false });
+        const { port, token } = srvA;
+        const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+        const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+        // 1. GET /api/state exposes presets alongside 4 suites & 6 categories
+        const stateRes = await rawHttp({ port, path: "/api/state", headers: authHeaders });
+        assert.equal(stateRes.status, 200);
+        const snap = JSON.parse(stateRes.body);
+        assert.equal(snap.catalog.suites.length, 4);
+        assert.equal(snap.catalog.categories.length, 6);
+        assert.ok(Array.isArray(snap.presets) && snap.presets.length >= 4);
+        assert.ok(snap.presets.some((p) => p.id === "friends-starter" && p.builtin === true));
+
+        // 2. GET /api/presets, POST /api/presets/save, POST /api/presets/apply, POST /api/presets/delete
+        const listRes = await rawHttp({ port, path: "/api/presets", headers: authHeaders });
+        assert.equal(listRes.status, 200);
+        assert.ok(JSON.parse(listRes.body).presets.length >= 4);
+
+        const overwriteBuiltin = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/save",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "friends-starter", title: "X", skills: ["gh"] }),
+        });
+        assert.equal(overwriteBuiltin.status, 400);
+
+        const saveRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/save",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            id: "web-custom",
+            title: "Web 预设",
+            blurb: "Web 创建",
+            skills: ["gh", "mindmap"],
+          }),
+        });
+        assert.equal(saveRes.status, 200, saveRes.body);
+        assert.equal(JSON.parse(saveRes.body).preset.id, "web-custom");
+
+        const applyDry = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/apply",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "web-custom", agentIds: ["codex", "claude"], dryRun: true }),
+        });
+        assert.equal(applyDry.status, 200, applyDry.body);
+        assert.equal(existsSync(join(homeA, ".agents", "skills", "gh")), false);
+
+        const applyReal = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/apply",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "web-custom", agentIds: ["codex"] }),
+        });
+        assert.equal(applyReal.status, 200, applyReal.body);
+        assert.equal(existsSync(join(homeA, ".agents", "skills", "gh", ".skill-receipt.json")), true);
+
+        // Add external Git source + local dir source, then export profile
+        await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({ source: "weborg/profile-pack", ref: "main", agentIds: ["codex"] }),
+        });
+        await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({ source: localOnlyDir, agentIds: ["codex"] }),
+        });
+
+        const expRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/profile/export",
+          headers: jsonHeaders,
+          body: JSON.stringify({}),
+        });
+        assert.equal(expRes.status, 200, expRes.body);
+        const expJson = JSON.parse(expRes.body);
+        assert.equal(expJson.ok, true);
+        assert.equal(expJson.profile.externalSources[0].commit, c1);
+        assert.ok(expJson.excludedLocalItems.some((i) => i.name === "only-on-a"));
+        assert.equal(expJson.json.toLowerCase().includes(resolve(homeA).toLowerCase()), false);
+        exportedJsonText = expJson.json;
+
+        // Delete custom preset
+        const delRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/delete",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "web-custom" }),
+        });
+        assert.equal(delRes.status, 200, delRes.body);
+      },
+    );
+
+    if (srvA) {
+      await new Promise((r) => srvA.server.close(r));
+      srvA = null;
+    }
+
+    // 3. Clean Env B: test preflight block (400) + dryRun preview (200) + real import (200)
+    await withEnv(
+      {
+        PARKING_AGENTS_HOME: homeB,
+        PARKING_AGENTS_BACKUP_DIR: join(root, "bak-b"),
+        PARKING_AGENTS_GITHUB_BASE_URL: gitHostRoot,
+      },
+      async () => {
+        srvB = await startServer({ port: 0, open: false });
+        const { port, token } = srvB;
+        const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+        const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+        const tamperedObj = JSON.parse(exportedJsonText);
+        tamperedObj.externalSources[0].skills[0].artifact = `sha256:${"0".repeat(64)}`;
+        const badImp = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/profile/import",
+          headers: jsonHeaders,
+          body: JSON.stringify({ profile: tamperedObj, agentIds: ["codex", "claude"], dryRun: false }),
+        });
+        assert.equal(badImp.status, 400, badImp.body);
+        assert.equal(existsSync(join(homeB, ".agents", "skills", "gh")), false);
+
+        const dryImp = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/profile/import",
+          headers: jsonHeaders,
+          body: JSON.stringify({ profile: exportedJsonText, agentIds: ["codex", "claude"], dryRun: true }),
+        });
+        assert.equal(dryImp.status, 200, dryImp.body);
+        const dryJson = JSON.parse(dryImp.body);
+        assert.equal(dryJson.ok, true);
+        assert.equal(dryJson.dryRun, true);
+        assert.equal(existsSync(join(homeB, ".agents", "skills", "gh")), false);
+
+        const realImp = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/profile/import",
+          headers: jsonHeaders,
+          body: JSON.stringify({ profile: exportedJsonText, agentIds: ["codex", "claude"], dryRun: false }),
+        });
+        assert.equal(realImp.status, 200, realImp.body);
+        const realJson = JSON.parse(realImp.body);
+        assert.equal(realJson.ok, true);
+        for (const sk of ["gh", "mindmap", "ext-profile-web"]) {
+          assert.equal(existsSync(join(homeB, ".agents", "skills", sk, ".skill-receipt.json")), true);
+          assert.equal(existsSync(join(homeB, ".claude", "skills", sk, ".skill-receipt.json")), true);
+        }
+      },
+    );
+  } finally {
+    if (srvA) await new Promise((r) => srvA.server.close(r));
+    if (srvB) await new Promise((r) => srvB.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});

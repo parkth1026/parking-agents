@@ -16,6 +16,9 @@ import {
   CliPreviewDialog,
   ExternalSourceSheet,
   PlanSheet,
+  PresetApplySheet,
+  ProfileSheet,
+  SavePresetDialog,
   SkillDetailSheet,
 } from "./components/Overlays";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
@@ -32,7 +35,7 @@ import {
 import { Spinner } from "./components/ui/spinner";
 import { cn } from "./lib/utils";
 import { computeWorkspaceModel, type DirectoryIssue } from "./model";
-import type { PlanRequestState, PlanVerb, Snapshot } from "./types";
+import type { PlanRequestState, PlanVerb, SkillPreset, Snapshot } from "./types";
 import { HistoryView } from "./views/HistoryView";
 import { LocalStatusView } from "./views/LocalStatusView";
 import { PromptsView } from "./views/PromptsView";
@@ -62,6 +65,9 @@ export function App() {
   const [detailSkill, setDetailSkill] = useState<string | null>(null);
   const [cliOpen, setCliOpen] = useState(false);
   const [externalSourceOpen, setExternalSourceOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [savePresetSkills, setSavePresetSkills] = useState<string[] | null>(null);
+  const [activePresetApply, setActivePresetApply] = useState<SkillPreset | null>(null);
 
   const agentsInitRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -111,7 +117,15 @@ export function App() {
     [refresh],
   );
 
-  const overlayOpen = Boolean(planReq || detailSkill || cliOpen || externalSourceOpen);
+  const overlayOpen = Boolean(
+    planReq ||
+      detailSkill ||
+      cliOpen ||
+      externalSourceOpen ||
+      profileOpen ||
+      savePresetSkills !== null ||
+      activePresetApply !== null,
+  );
   const hasSelection = selectedSkills.size > 0;
   const keyStateRef = useRef({ overlayOpen, page, activeSuite, hasSelection, batchMode });
 
@@ -290,6 +304,9 @@ export function App() {
                 openSuite={(id, q) => setActiveSuite({ id, query: q })}
                 openPlan={openPlan}
                 openExternalSource={() => setExternalSourceOpen(true)}
+                openProfile={() => setProfileOpen(true)}
+                openSavePreset={(skills) => setSavePresetSkills(skills)}
+                openPresetApply={(preset) => setActivePresetApply(preset)}
                 onRefresh={refresh}
                 searchInputRef={searchInputRef}
                 onNavigateStatus={() => setPage("status")}
@@ -349,6 +366,30 @@ export function App() {
               selectedAgents={selectedAgents}
               model={model}
               onClose={() => setExternalSourceOpen(false)}
+              onApplied={refresh}
+            />
+          )}
+          {profileOpen && (
+            <ProfileSheet
+              selectedSkills={[...selectedSkills]}
+              selectedAgents={selectedAgents}
+              model={model}
+              onClose={() => setProfileOpen(false)}
+              onApplied={refresh}
+            />
+          )}
+          <SavePresetDialog
+            open={savePresetSkills !== null}
+            initialSkills={savePresetSkills ?? []}
+            onClose={() => setSavePresetSkills(null)}
+            onSaved={refresh}
+          />
+          {activePresetApply && (
+            <PresetApplySheet
+              preset={activePresetApply}
+              selectedAgents={selectedAgents}
+              model={model}
+              onClose={() => setActivePresetApply(null)}
               onApplied={refresh}
             />
           )}

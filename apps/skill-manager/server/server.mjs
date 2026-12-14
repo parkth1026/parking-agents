@@ -20,9 +20,14 @@ import {
   addExternalSourceApi,
   adoptForeignEntry,
   applyAgentSkills,
+  applyPresetApi,
   buildSnapshot,
+  deletePresetApi,
+  exportProfileApi,
   fixDirectoryIssue,
   getExternalSources,
+  getPresetsApi,
+  importProfileApi,
   inspectForeignEntry,
   installToLocations,
   planAgentSkills,
@@ -35,6 +40,7 @@ import {
   removeFromLocation,
   restoreHistoryEntry,
   revealInFileManager,
+  savePresetApi,
   uninstallRepoFromLocations,
   updateExternalSourcesApi,
   writePrompt,
@@ -303,6 +309,12 @@ export function createApp({ token, getPort }) {
       if (route === "POST /api/sources/remove") {
         return sendJson(res, 200, removeExternalSourceApi(await readBody(req)));
       }
+      if (route === "GET /api/presets") return sendJson(res, 200, getPresetsApi());
+      if (route === "POST /api/presets/save") return sendJson(res, 200, savePresetApi(await readBody(req)));
+      if (route === "POST /api/presets/delete") return sendJson(res, 200, deletePresetApi(await readBody(req)));
+      if (route === "POST /api/presets/apply") return sendJson(res, 200, applyPresetApi(await readBody(req)));
+      if (route === "POST /api/profile/export") return sendJson(res, 200, exportProfileApi(await readBody(req)));
+      if (route === "POST /api/profile/import") return sendJson(res, 200, importProfileApi(await readBody(req)));
       if (route === "POST /api/history/restore") return sendJson(res, 200, restoreHistoryEntry(await readBody(req)));
       if (route === "POST /api/fs/reveal") return sendJson(res, 200, revealInFileManager(await readBody(req)));
 

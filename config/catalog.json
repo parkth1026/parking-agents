@@ -207,6 +207,84 @@
       "blurb": "Orca 多模型编排、TDD、Arena 与代码审查套件（独立发布与自更新）。"
     }
   ],
+  "presets": [
+    {
+      "id": "friends-starter",
+      "title": "朋友通用精选",
+      "blurb": "零门槛开箱组合：中文写作去 AI 腔、知识库、思维导图、流程图、网页 PPT、选购调研与日常协作必备。",
+      "skills": [
+        "manage-skills",
+        "ceo-copilot",
+        "anti-ai-writing-kit-zh",
+        "humanizer-zh",
+        "karpathy-llm-wiki",
+        "mindmap",
+        "drawio",
+        "guizang-ppt-skill",
+        "playwright-cli",
+        "gh",
+        "simplify",
+        "shopping-deep-research"
+      ]
+    },
+    {
+      "id": "fullstack-dev",
+      "title": "全栈研发与评审",
+      "blurb": "严格 TDD、根因诊断、双轴代码评审、深模块设计、React/UI 质量检查、浏览器自动化与 SSH 免密。",
+      "skills": [
+        "manage-skills",
+        "matt-tdd",
+        "diagnosing-bugs",
+        "code-review",
+        "codebase-design",
+        "domain-modeling",
+        "simplify",
+        "gh",
+        "playwright-cli",
+        "shadcn",
+        "react-doctor",
+        "modern-web-guidance",
+        "ui-ux-pro-max",
+        "ssh-easy-link"
+      ]
+    },
+    {
+      "id": "product-biz",
+      "title": "产品与商业分析",
+      "blurb": "商业副驾、B 端方案失败预演、行业调研、能力雷达、李想产品复盘、Story 拆解与钢人双向论证。",
+      "skills": [
+        "ceo-copilot",
+        "b2b-product-review",
+        "biz-research-wiki",
+        "capability-radar",
+        "lixiang-product-grill",
+        "story-principles",
+        "steelman-analysis",
+        "grilling",
+        "anti-ai-writing-kit-zh",
+        "karpathy-llm-wiki",
+        "mindmap",
+        "diagram-design"
+      ]
+    },
+    {
+      "id": "workflow-architect",
+      "title": "工作流与技能创作",
+      "blurb": "需求访谈（CLI + Web）、技能生产与评测流水线、Agent 文档写作、官方证据调研、拆票与原型验证。",
+      "skills": [
+        "manage-skills",
+        "workflow-interview",
+        "workflow-interview-web",
+        "parking-skill-creator",
+        "writing-for-agents",
+        "best-practice-research",
+        "to-spec",
+        "to-tickets",
+        "prototype",
+        "pr"
+      ]
+    }
+  ],
   "overrides": {
     "aes-glab": {
       "summary": "自建 GitLab 命令行全流程：安装、认证、Issue 与 MR 操作",

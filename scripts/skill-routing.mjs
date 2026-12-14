@@ -220,6 +220,7 @@ export function loadCatalog() {
       skills: recommendedSkills,
     },
     delegated: Array.isArray(raw.delegated) ? raw.delegated : [],
+    presets: Array.isArray(raw.presets) ? raw.presets : [],
     overrides: raw.overrides ?? {},
   };
 }

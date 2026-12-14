@@ -14,11 +14,17 @@ import type {
   IssueFixKind,
   PlanResponse,
   PlanVerb,
+  PresetApplyResponse,
+  PresetDeleteResponse,
+  PresetSaveResponse,
+  ProfileExportResponse,
+  ProfileImportResponse,
   PromptContent,
   RestoreHistoryResponse,
   RevealResponse,
   RevealTarget,
   SkillDocResponse,
+  SkillPreset,
   Snapshot,
 } from "./types";
 export class ApiError extends Error {
@@ -158,4 +164,26 @@ export const api = {
     projectDir?: string;
     dryRun?: boolean;
   }) => call<ExternalSourceRemoveResponse>("POST", "/api/sources/remove", body),
+  listPresets: () => call<{ ok: boolean; presets: SkillPreset[] }>("GET", "/api/presets"),
+  savePreset: (body: { id: string; title: string; blurb?: string; skills: string[] }) =>
+    call<PresetSaveResponse>("POST", "/api/presets/save", body),
+  deletePreset: (id: string) => call<PresetDeleteResponse>("POST", "/api/presets/delete", { id }),
+  applyPreset: (body: {
+    id: string;
+    agentIds?: string[];
+    projectDir?: string;
+    sync?: boolean;
+    dryRun?: boolean;
+  }) => call<PresetApplyResponse>("POST", "/api/presets/apply", body),
+  exportProfile: (body?: {
+    skills?: string[];
+    presetIds?: string[];
+    includeCustomPresets?: boolean;
+  }) => call<ProfileExportResponse>("POST", "/api/profile/export", body ?? {}),
+  importProfile: (body: {
+    profile: unknown;
+    agentIds?: string[];
+    projectDir?: string;
+    dryRun?: boolean;
+  }) => call<ProfileImportResponse>("POST", "/api/profile/import", body),
 };

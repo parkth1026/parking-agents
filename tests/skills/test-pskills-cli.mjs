@@ -985,3 +985,158 @@ test("Issue #272 AC-3 & AC-4: pskills add (--dry-run doctor), update (commit adv
     rmSync(sandboxRoot, { recursive: true, force: true });
   }
 });
+
+test("Issue #273: pskills preset list/save/apply/delete, install --preset, export & import (with preflight zero-write guard)", () => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-presets-273-"));
+  const homeA = join(sandboxRoot, "home-a");
+  const homeB = join(sandboxRoot, "home-b");
+  const gitHostRoot = join(sandboxRoot, "git-host");
+  const workDir = join(sandboxRoot, "work-repo");
+  const bareDir = join(gitHostRoot, "acme", "cli-profile-pack.git");
+
+  mkdirSync(join(homeA, ".codex"), { recursive: true });
+  mkdirSync(join(homeA, ".claude"), { recursive: true });
+  mkdirSync(join(homeB, ".codex"), { recursive: true });
+  mkdirSync(join(homeB, ".claude"), { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(bareDir, { recursive: true });
+
+  const cleanGit = (cwd, args) =>
+    execFileSync("git", ["-C", cwd, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      encoding: "utf8",
+      windowsHide: true,
+    });
+
+  cleanGit(bareDir, ["init", "--bare"]);
+  cleanGit(workDir, ["init"]);
+  cleanGit(workDir, ["config", "core.autocrlf", "false"]);
+  cleanGit(workDir, ["config", "user.email", "cli273@example.com"]);
+  cleanGit(workDir, ["config", "user.name", "CLI 273"]);
+
+  mkdirSync(join(workDir, "skills", "ext-shared-tool"), { recursive: true });
+  writeFileSync(
+    join(workDir, "skills", "ext-shared-tool", "SKILL.md"),
+    "---\nname: ext-shared-tool\ndescription: Portable CLI profile external skill\n---\n# Portable Tool\n",
+  );
+  cleanGit(workDir, ["add", "."]);
+  cleanGit(workDir, ["commit", "-m", "v1"]);
+  const c1 = cleanGit(workDir, ["rev-parse", "HEAD"]).trim();
+  cleanGit(workDir, ["remote", "add", "origin", bareDir]);
+  cleanGit(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+  cleanGit(bareDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+  const envA = makeIsolatedEnv(homeA, { PARKING_AGENTS_GITHUB_BASE_URL: gitHostRoot });
+  const envB = makeIsolatedEnv(homeB, { PARKING_AGENTS_GITHUB_BASE_URL: gitHostRoot });
+
+  try {
+    // 1. pskills preset list --json
+    const listRes = runPskills(["preset", "list", "--json"], { env: envA });
+    assert.equal(listRes.status, 0, `${listRes.stdout}\n${listRes.stderr}`);
+    const listJson = JSON.parse(listRes.stdout);
+    assert.equal(listJson.ok, true);
+    assert.ok(listJson.presets.some((p) => p.id === "friends-starter" && p.builtin === true));
+    assert.ok(listJson.presets.some((p) => p.id === "fullstack-dev" && p.builtin === true));
+
+    // 2. pskills preset save + apply (--dry-run & real) + install --preset
+    const saveRes = runPskills(
+      [
+        "preset",
+        "save",
+        "team-starter",
+        "--title",
+        "团队精选",
+        "--skills",
+        "gh,mindmap",
+        "--blurb",
+        "日常协作",
+        "--json",
+      ],
+      { env: envA },
+    );
+    assert.equal(saveRes.status, 0, `${saveRes.stdout}\n${saveRes.stderr}`);
+    const saveJson = JSON.parse(saveRes.stdout);
+    assert.equal(saveJson.preset.id, "team-starter");
+    assert.equal(saveJson.preset.builtin, false);
+
+    const dryApply = runPskills(
+      ["preset", "apply", "team-starter", "--agents", "codex,claude", "--dry-run", "--json"],
+      { env: envA },
+    );
+    assert.equal(dryApply.status, 0, `${dryApply.stdout}\n${dryApply.stderr}`);
+    assert.equal(existsSync(join(homeA, ".agents", "skills", "gh")), false);
+
+    const applyCodex = runPskills(
+      ["preset", "apply", "team-starter", "--agents", "codex", "--json"],
+      { env: envA },
+    );
+    assert.equal(applyCodex.status, 0, `${applyCodex.stdout}\n${applyCodex.stderr}`);
+    assert.equal(existsSync(join(homeA, ".agents", "skills", "gh", ".skill-receipt.json")), true);
+    assert.equal(existsSync(join(homeA, ".agents", "skills", "mindmap", ".skill-receipt.json")), true);
+
+    const installViaFlag = runPskills(
+      ["install", "--preset", "team-starter", "--agents", "claude", "--json"],
+      { env: envA },
+    );
+    assert.equal(installViaFlag.status, 0, `${installViaFlag.stdout}\n${installViaFlag.stderr}`);
+    assert.equal(existsSync(join(homeA, ".claude", "skills", "gh", ".skill-receipt.json")), true);
+
+    // 3. Add external Git skill in Env A, then export profile
+    const addExt = runPskills(
+      ["add", "acme/cli-profile-pack", "--ref", "main", "--agents", "codex", "--json"],
+      { env: envA },
+    );
+    assert.equal(addExt.status, 0, `${addExt.stdout}\n${addExt.stderr}`);
+
+    const profilePath = join(sandboxRoot, "shared-profile.json");
+    const expRes = runPskills(["export", "--out", profilePath, "--json"], { env: envA });
+    assert.equal(expRes.status, 0, `${expRes.stdout}\n${expRes.stderr}`);
+    const expJson = JSON.parse(expRes.stdout);
+    assert.equal(expJson.ok, true);
+    const rawFile = readFileSync(profilePath, "utf8");
+    assert.equal(rawFile.toLowerCase().includes(resolve(homeA).toLowerCase()), false);
+    const parsedFile = JSON.parse(rawFile);
+    assert.deepEqual(parsedFile.builtinSkills, ["gh", "mindmap"]);
+    assert.equal(parsedFile.externalSources[0].source, "acme/cli-profile-pack");
+    assert.equal(parsedFile.externalSources[0].commit, c1);
+
+    // Alias `pskills profile export --preset team-starter --json`
+    const aliasExp = runPskills(["profile", "export", "--preset", "team-starter", "--json"], { env: envA });
+    assert.equal(aliasExp.status, 0, `${aliasExp.stdout}\n${aliasExp.stderr}`);
+    assert.deepEqual(JSON.parse(aliasExp.stdout).profile.builtinSkills, ["gh", "mindmap"]);
+
+    // 4. Env B: tampered SHA-256 profile fails with exit code != 0 and ZERO target writes
+    const tamperedPath = join(sandboxRoot, "tampered-profile.json");
+    const tamperedDoc = JSON.parse(rawFile);
+    tamperedDoc.externalSources[0].skills[0].artifact = `sha256:${"f".repeat(64)}`;
+    writeFileSync(tamperedPath, JSON.stringify(tamperedDoc, null, 2));
+
+    const badImp = runPskills(["import", tamperedPath, "--agents", "codex,claude", "--json"], { env: envB });
+    assert.notEqual(badImp.status, 0, "tampered profile import must exit non-zero");
+    assert.match(`${badImp.stdout}\n${badImp.stderr}`, /SHA-256 mismatch/i);
+    assert.equal(existsSync(join(homeB, ".agents", "skills", "gh")), false, "preflight failure must not write builtin skills");
+
+    // 5. Env B: dry-run then real import (`pskills profile import` + `pskills import`)
+    const dryImp = runPskills(["profile", "import", profilePath, "--agents", "codex,claude", "--dry-run", "--json"], {
+      env: envB,
+    });
+    assert.equal(dryImp.status, 0, `${dryImp.stdout}\n${dryImp.stderr}`);
+    assert.equal(existsSync(join(homeB, ".agents", "skills", "gh")), false);
+
+    const realImp = runPskills(["import", profilePath, "--agents", "codex,claude", "--json"], { env: envB });
+    assert.equal(realImp.status, 0, `${realImp.stdout}\n${realImp.stderr}`);
+    for (const sk of ["gh", "mindmap", "ext-shared-tool"]) {
+      assert.equal(existsSync(join(homeB, ".agents", "skills", sk, ".skill-receipt.json")), true);
+      assert.equal(existsSync(join(homeB, ".claude", "skills", sk, ".skill-receipt.json")), true);
+    }
+
+    // 6. pskills preset delete blocks built-in and deletes custom
+    const delBuiltin = runPskills(["preset", "delete", "friends-starter", "--json"], { env: envA });
+    assert.notEqual(delBuiltin.status, 0);
+
+    const delCustom = runPskills(["preset", "delete", "team-starter", "--json"], { env: envA });
+    assert.equal(delCustom.status, 0, `${delCustom.stdout}\n${delCustom.stderr}`);
+  } finally {
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  }
+});

@@ -10,6 +10,7 @@ import {
   StarIcon,
   TerminalIcon,
   Trash2Icon,
+  UploadIcon,
 } from "lucide-react";
 import { ApiError, api } from "~/api";
 import { copyLabels } from "~/model";
@@ -62,7 +63,11 @@ import type {
   PlanRequestState,
   PlanResponse,
   PlanVerb,
+  PresetApplyResponse,
+  ProfileExportResponse,
+  ProfileImportResponse,
   SkillDocResponse,
+  SkillPreset,
   Snapshot,
 } from "~/types";
 import { SkillIcon, SkillStatusBadges, ToneBadge } from "./SkillIcons";
@@ -2036,6 +2041,832 @@ export function ExternalSourceSheet({
               >
                 {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
                 2. 确认安装
+              </Button>
+            </>
+          )}
+        </SheetFooter>
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+export function SavePresetDialog({
+  open,
+  initialSkills,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  initialSkills: string[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [presetId, setPresetId] = useState("");
+  const [title, setTitle] = useState("");
+  const [blurb, setBlurb] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setPresetId("");
+      setTitle("");
+      setBlurb("");
+      setErrorMsg(null);
+    }
+  }, [open]);
+
+  const handleSave = async () => {
+    if (!presetId.trim()) {
+      setErrorMsg("请填写预设英文标识 ID（例如: my-daily-pack）");
+      return;
+    }
+    if (!title.trim()) {
+      setErrorMsg("请填写预设显示名称");
+      return;
+    }
+    if (initialSkills.length === 0) {
+      setErrorMsg("当前没有可保存的技能，请先勾选或安装至少 1 个技能");
+      return;
+    }
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await api.savePreset({
+        id: presetId.trim(),
+        title: title.trim(),
+        blurb: blurb.trim(),
+        skills: initialSkills,
+      });
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && !saving && onClose()}>
+      <DialogPopup className="sm:max-w-[520px] bg-white">
+        <DialogHeader>
+          <DialogTitle>保存为自定义预设组</DialogTitle>
+          <DialogDescription>
+            保存在本机 <code className="path">~/.parking-agents/presets.json</code>，支持一键复现与随配置清单导出。
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel className="flex flex-col gap-3 text-xs">
+          {errorMsg && (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>保存失败</AlertTitle>
+              <AlertDescription>{errorMsg}</AlertDescription>
+            </Alert>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="flex flex-col gap-1">
+              <label className="font-medium text-[#1a1918]">
+                预设标识 ID <span className="text-[#c83e37]">*</span>
+              </label>
+              <Input
+                value={presetId}
+                disabled={saving}
+                onChange={(e) => setPresetId(e.target.value)}
+                placeholder="例如: my-daily-pack"
+                className="h-8 bg-white font-mono"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="font-medium text-[#1a1918]">
+                显示名称 <span className="text-[#c83e37]">*</span>
+              </label>
+              <Input
+                value={title}
+                disabled={saving}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="例如: 我的主力工作台"
+                className="h-8 bg-white"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="font-medium text-[#1a1918]">场景说明（可选）</label>
+            <Input
+              value={blurb}
+              disabled={saving}
+              onChange={(e) => setBlurb(e.target.value)}
+              placeholder="简述该预设适用的工作场景"
+              className="h-8 bg-white"
+            />
+          </div>
+          <div className="rounded-lg border border-[#eae8e2] bg-[#faf9f6] p-2.5 flex flex-col gap-1.5">
+            <div className="font-medium text-[#1a1918]">包含技能 ({initialSkills.length})</div>
+            <div className="flex flex-wrap gap-1 max-h-28 overflow-auto">
+              {initialSkills.map((name) => (
+                <span key={name} className="preview-chip">
+                  {name}
+                </span>
+              ))}
+            </div>
+          </div>
+        </DialogPanel>
+        <DialogFooter variant="bare">
+          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>
+            取消
+          </Button>
+          <Button size="sm" disabled={saving || initialSkills.length === 0} onClick={() => void handleSave()}>
+            {saving ? <Spinner className="size-3.5" /> : null}
+            保存预设
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+export function PresetApplySheet({
+  preset,
+  selectedAgents,
+  model,
+  onClose,
+  onApplied,
+}: {
+  preset: SkillPreset;
+  selectedAgents: string[];
+  model: WorkspaceModel;
+  onClose: () => void;
+  onApplied: () => Promise<void>;
+}) {
+  const [syncMode, setSyncMode] = useState(false);
+  const [preview, setPreview] = useState<PresetApplyResponse | null>(null);
+  const [appliedRes, setAppliedRes] = useState<PresetApplyResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [installing, setInstalling] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  useEffect(() => {
+    if (appliedRes) return;
+    let active = true;
+    setLoading(true);
+    setErrorMsg(null);
+    api
+      .applyPreset({
+        id: preset.id,
+        agentIds: selectedAgents,
+        sync: syncMode,
+        dryRun: true,
+      })
+      .then((res) => {
+        if (active) setPreview(res);
+      })
+      .catch((err: Error) => {
+        if (active) {
+          setPreview(null);
+          setErrorMsg(err.message);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [preset.id, selectedAgents, syncMode, appliedRes]);
+
+  const handleConfirm = async () => {
+    if (!preview) return;
+    setInstalling(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.applyPreset({
+        id: preset.id,
+        agentIds: selectedAgents,
+        sync: syncMode,
+        dryRun: false,
+      });
+      setAppliedRes(res);
+      await onApplied();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const shown = appliedRes ?? preview;
+  const totalChanges = (shown?.targets ?? []).reduce(
+    (acc, t) => acc + t.created.length + t.repaired.length + t.removed.length,
+    0,
+  );
+
+  return (
+    <Sheet
+      open={true}
+      onOpenChange={(open) => {
+        if (!open && !installing) onClose();
+      }}
+    >
+      <SheetPopup
+        side="right"
+        className="sm:max-w-[580px] w-[580px] gap-0 bg-white"
+        initialFocus={titleRef}
+      >
+        <SheetHeader className="border-b border-[#eae8e2]">
+          <SheetTitle ref={titleRef} tabIndex={-1} className="flex items-center gap-2 flex-wrap outline-none">
+            <span>按预设安装 · {preset.title}</span>
+            <ToneBadge tone={preset.builtin ? "rec" : "info"}>
+              {preset.builtin ? "内置预设" : "自定义预设"}
+            </ToneBadge>
+          </SheetTitle>
+          <SheetDescription>
+            包含 {preset.skillCount} 个技能，将按物理目录去重写入所选 {selectedAgents.length} 个 Agent（
+            {formatAgentNames(selectedAgents, model.agentById) || "未选择"}）。
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-auto p-4 flex flex-col gap-3 text-xs">
+          {!appliedRes && (
+            <label className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-3 flex items-start gap-2.5 cursor-pointer">
+              <Checkbox
+                checked={syncMode}
+                disabled={loading || installing}
+                onCheckedChange={(v) => setSyncMode(Boolean(v))}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-medium text-[#1a1918]">整组对齐模式（--sync）</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  默认不勾选（仅增量补齐预设中的技能，不影响已安装的其他技能）；勾选后将同时移除不在本预设内的未修改受管副本。
+                </div>
+              </div>
+            </label>
+          )}
+
+          <div className="rounded-xl border border-[#eae8e2] bg-white p-3 flex flex-col gap-1.5">
+            <div className="sec-title">预设成员技能 ({preset.skills.length})</div>
+            <div className="flex flex-wrap gap-1">
+              {preset.skills.map((name) => (
+                <span key={name} className="preview-chip">
+                  {name}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {loading && !appliedRes && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
+              <Spinner className="size-4" /> 正在生成去重安装预览…
+            </div>
+          )}
+
+          {errorMsg && (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>预设预览或安装失败</AlertTitle>
+              <AlertDescription>{errorMsg}</AlertDescription>
+            </Alert>
+          )}
+
+          {appliedRes && (
+            <Alert variant="info">
+              <CheckIcon className="size-4" />
+              <AlertTitle>预设应用完成</AlertTitle>
+              <AlertDescription>
+                已将预设 <b>{preset.title}</b> 同步至 {appliedRes.targets.length} 处目标技能目录。
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {shown?.targets.map((t) => (
+            <div
+              key={t.key}
+              className="rounded-xl border border-[#e5e3dc] bg-white p-3 flex items-center justify-between gap-2 flex-wrap"
+            >
+              <code className="path font-semibold text-[#1a1918]">{t.display}</code>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
+                {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
+                {t.removed.length > 0 && <ToneBadge tone="warn">-{t.removed.length} 移除</ToneBadge>}
+                {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已就绪</ToneBadge>}
+                {t.skippedConflict.length > 0 && (
+                  <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <SheetFooter className="border-t border-[#eae8e2] flex-row items-center justify-end gap-2">
+          {appliedRes ? (
+            <Button onClick={onClose}>完成</Button>
+          ) : (
+            <>
+              <Button variant="ghost" disabled={installing} onClick={onClose}>
+                取消
+              </Button>
+              <Button
+                disabled={loading || installing || !preview || totalChanges === 0}
+                onClick={() => void handleConfirm()}
+              >
+                {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+                {totalChanges === 0 ? "全部已安装" : `确认安装预设 · ${totalChanges} 项变更`}
+              </Button>
+            </>
+          )}
+        </SheetFooter>
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+export function ProfileSheet({
+  selectedSkills,
+  selectedAgents,
+  model,
+  onClose,
+  onApplied,
+}: {
+  selectedSkills: string[];
+  selectedAgents: string[];
+  model: WorkspaceModel;
+  onClose: () => void;
+  onApplied: () => Promise<void>;
+}) {
+  const [tab, setTab] = useState<"export" | "import">("export");
+  const [exportScope, setExportScope] = useState<"installed" | "selected">(
+    selectedSkills.length > 0 ? "selected" : "installed",
+  );
+  const [exportRes, setExportRes] = useState<ProfileExportResponse | null>(null);
+  const [loadingExport, setLoadingExport] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+
+  const [importText, setImportText] = useState("");
+  const [scopeMode, setScopeMode] = useState<"global" | "project">("global");
+  const [projectDirInput, setProjectDirInput] = useState("");
+  const [importPreview, setImportPreview] = useState<ProfileImportResponse | null>(null);
+  const [importedRes, setImportedRes] = useState<ProfileImportResponse | null>(null);
+  const [loadingImportPreview, setLoadingImportPreview] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importErr, setImportErr] = useState<string | null>(null);
+
+  const { copied, copy } = useCopyFeedback();
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  useEffect(() => {
+    if (tab !== "export") return;
+    let active = true;
+    setLoadingExport(true);
+    setExportErr(null);
+    const body =
+      exportScope === "selected" && selectedSkills.length > 0 ? { skills: selectedSkills } : {};
+    api
+      .exportProfile(body)
+      .then((res) => {
+        if (active) setExportRes(res);
+      })
+      .catch((err: Error) => {
+        if (active) setExportErr(err.message);
+      })
+      .finally(() => {
+        if (active) setLoadingExport(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, exportScope, selectedSkills]);
+
+  const handleDownloadJson = () => {
+    if (!exportRes) return;
+    const blob = new Blob([exportRes.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "skills-profile.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportText(text);
+      setImportPreview(null);
+      setImportedRes(null);
+      setImportErr(null);
+    } catch (err) {
+      setImportErr(`读取文件失败: ${(err as Error).message}`);
+    }
+  };
+
+  const buildImportPayload = (dryRun: boolean) => ({
+    profile: importText.trim(),
+    dryRun,
+    ...(scopeMode === "project"
+      ? { projectDir: projectDirInput.trim() }
+      : { agentIds: selectedAgents }),
+  });
+
+  const handleRunImportPreview = async () => {
+    if (!importText.trim()) {
+      setImportErr("请先上传或粘贴 skills-profile.json / skills-lock.json 内容");
+      return;
+    }
+    if (scopeMode === "project" && !projectDirInput.trim()) {
+      setImportErr("选择项目作用域时，请填写目标项目根目录路径");
+      return;
+    }
+    if (scopeMode === "global" && selectedAgents.length === 0) {
+      setImportErr("全局作用域下请先勾选至少 1 个目标 Agent");
+      return;
+    }
+    setLoadingImportPreview(true);
+    setImportErr(null);
+    setImportedRes(null);
+    try {
+      const res = await api.importProfile(buildImportPayload(true));
+      setImportPreview(res);
+    } catch (err) {
+      setImportPreview(null);
+      setImportErr((err as Error).message);
+    } finally {
+      setLoadingImportPreview(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importPreview || importPreview.blocked) return;
+    setImporting(true);
+    setImportErr(null);
+    try {
+      const res = await api.importProfile(buildImportPayload(false));
+      setImportedRes(res);
+      await onApplied();
+    } catch (err) {
+      if (err instanceof ApiError && err.doctor && importPreview) {
+        setImportPreview({ ...importPreview, ok: false, blocked: err.doctor.blocked, doctor: err.doctor });
+      }
+      setImportErr((err as Error).message);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const busy = loadingExport || loadingImportPreview || importing;
+
+  return (
+    <Sheet
+      open={true}
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <SheetPopup
+        side="right"
+        className="sm:max-w-[650px] w-[650px] gap-0 bg-white"
+        initialFocus={titleRef}
+      >
+        <SheetHeader className="border-b border-[#eae8e2]">
+          <SheetTitle ref={titleRef} tabIndex={-1} className="outline-none">
+            导出 / 导入可分享配置清单（skills-profile.json）
+          </SheetTitle>
+          <SheetDescription>
+            跨 Windows / macOS 多设备或朋友间一键复现同一套技能组合；自动剔除个人主目录路径与纯本地目录，支持兼容导入社区{" "}
+            <code className="path">skills-lock.json</code>。
+          </SheetDescription>
+          <div className="pt-1.5">
+            <Tabs
+              value={tab}
+              onValueChange={(v) => {
+                if (!busy) setTab(v as "export" | "import");
+              }}
+            >
+              <TabsList className="bg-[#e8e6df]">
+                <TabsTrigger value="export" disabled={busy}>
+                  导出清单 (Export)
+                </TabsTrigger>
+                <TabsTrigger value="import" disabled={busy}>
+                  导入清单 (Import)
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-auto p-4 flex flex-col gap-3.5 text-xs">
+          {tab === "export" ? (
+            <>
+              {selectedSkills.length > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-2.5 flex-wrap">
+                  <span className="font-medium text-[#1a1918]">导出范围</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant={exportScope === "selected" ? "default" : "outline"}
+                      onClick={() => setExportScope("selected")}
+                    >
+                      当前勾选技能 ({selectedSkills.length})
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={exportScope === "installed" ? "default" : "outline"}
+                      onClick={() => setExportScope("installed")}
+                    >
+                      本机全部已装受管技能
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {loadingExport && (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
+                  <Spinner className="size-4" /> 正在扫描锁定版本并执行隐私脱敏校验…
+                </div>
+              )}
+
+              {exportErr && (
+                <Alert variant="error">
+                  <AlertTriangleIcon className="size-4" />
+                  <AlertTitle>导出失败</AlertTitle>
+                  <AlertDescription>{exportErr}</AlertDescription>
+                </Alert>
+              )}
+
+              {exportRes && (
+                <>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <ToneBadge tone="ok">
+                      内置技能 {exportRes.profile.builtinSkills.length} 项
+                    </ToneBadge>
+                    <ToneBadge tone="info">
+                      外部锁定 Git 源 {exportRes.profile.externalSources.length} 个
+                    </ToneBadge>
+                    <ToneBadge tone="muted">
+                      自定义预设 {exportRes.profile.presets.length} 个
+                    </ToneBadge>
+                    <ToneBadge tone="ok">隐私路径零泄露已校验</ToneBadge>
+                  </div>
+
+                  {exportRes.excludedLocalItems.length > 0 && (
+                    <Alert variant="warning">
+                      <AlertTriangleIcon className="size-4" />
+                      <AlertTitle>
+                        已自动剔除 {exportRes.excludedLocalItems.length} 项不可跨机或含本地路径的条目
+                      </AlertTitle>
+                      <AlertDescription>
+                        {exportRes.excludedLocalItems.map((item) => (
+                          <div key={`${item.kind}:${item.name}`}>
+                            <code className="path">{item.name}</code> ({item.kind})：{item.reason}
+                          </div>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="sec-title">skills-profile.json 预览</span>
+                      <div className="flex items-center gap-1.5">
+                        <Button size="xs" variant="outline" onClick={() => copy(exportRes.json)}>
+                          <CopyIcon className="size-3" />
+                          {copied ? "已复制" : "复制 JSON"}
+                        </Button>
+                        <Button size="xs" onClick={handleDownloadJson}>
+                          <DownloadIcon className="size-3" />
+                          下载 skills-profile.json
+                        </Button>
+                      </div>
+                    </div>
+                    <pre className="rounded-xl border border-[#eae8e2] bg-[#faf9f6] p-3 font-mono text-[11px] leading-relaxed overflow-auto max-h-[340px] text-[#1a1918]">
+                      {exportRes.json}
+                    </pre>
+                  </div>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-3.5 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-medium text-[#1a1918]">
+                    上传或粘贴配置清单（支持 skills-profile.json 与 skills-lock.json）
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#dad7ce] bg-white px-2.5 py-1 text-xs font-medium text-[#1a1918] hover:bg-[#efede7] cursor-pointer">
+                    <UploadIcon className="size-3.5" />
+                    选择 JSON 文件
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      aria-label="上传清单文件"
+                      className="sr-only"
+                      disabled={busy || Boolean(importedRes)}
+                      onChange={(e) => void handleFileUpload(e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+
+                <textarea
+                  aria-label="配置清单 JSON"
+                  value={importText}
+                  disabled={busy || Boolean(importedRes)}
+                  onChange={(e) => {
+                    setImportText(e.target.value);
+                    setImportPreview(null);
+                    setImportedRes(null);
+                    setImportErr(null);
+                  }}
+                  rows={7}
+                  placeholder='粘贴 skills-profile.json 或 skills-lock.json 内容…'
+                  className="w-full rounded-lg border border-[#dedbd3] bg-white p-2.5 font-mono text-[11.5px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#1a1918]/15"
+                />
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="font-medium text-[#1a1918]">导入目标作用域</label>
+                  <Tabs
+                    value={scopeMode}
+                    onValueChange={(v) => {
+                      if (!busy && !importedRes) {
+                        setScopeMode(v as "global" | "project");
+                        setImportPreview(null);
+                      }
+                    }}
+                  >
+                    <TabsList className="bg-[#e8e6df]">
+                      <TabsTrigger value="global" disabled={busy || Boolean(importedRes)}>
+                        全局已选 Agent（{selectedAgents.length} 个 · {model.targets.length} 处）
+                      </TabsTrigger>
+                      <TabsTrigger value="project" disabled={busy || Boolean(importedRes)}>
+                        指定项目 .agents/skills
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  {scopeMode === "project" ? (
+                    <Input
+                      value={projectDirInput}
+                      disabled={busy || Boolean(importedRes)}
+                      onChange={(e) => {
+                        setProjectDirInput(e.target.value);
+                        setImportPreview(null);
+                      }}
+                      placeholder="输入目标项目根目录绝对路径"
+                      className="h-8 bg-white mt-1"
+                    />
+                  ) : (
+                    <div className="text-[11px] text-muted-foreground">
+                      覆盖宿主：{formatAgentNames(selectedAgents, model.agentById) || "未选择"}
+                    </div>
+                  )}
+                </div>
+
+                {!importedRes && (
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="bg-white"
+                      disabled={busy}
+                      onClick={() => void handleRunImportPreview()}
+                    >
+                      {loadingImportPreview ? <Spinner className="size-3.5" /> : null}
+                      1. 预检与预览
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {importErr && (
+                <Alert variant="error">
+                  <AlertTriangleIcon className="size-4" />
+                  <AlertTitle>预检拦截（目标目录零写入）</AlertTitle>
+                  <AlertDescription>{importErr}</AlertDescription>
+                </Alert>
+              )}
+
+              {importedRes && (
+                <Alert variant="info">
+                  <CheckIcon className="size-4" />
+                  <AlertTitle>配置清单导入完成</AlertTitle>
+                  <AlertDescription>
+                    已成功安装 {(importedRes.installedSkills ?? []).length} 个锁定版本技能
+                    {(importedRes.presetsImported?.length ?? 0) > 0
+                      ? `，并同步 ${importedRes.presetsImported!.length} 个自定义预设`
+                      : ""}
+                    。
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {importPreview && (
+                <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-semibold text-[13px] text-[#1a1918]">导入预检报告</span>
+                      <ToneBadge tone="muted">{importPreview.format}</ToneBadge>
+                      {importPreview.blocked ? (
+                        <ToneBadge tone="bad">静态体检阻断</ToneBadge>
+                      ) : (
+                        <ToneBadge tone="ok">哈希与预检通过</ToneBadge>
+                      )}
+                    </div>
+                  </div>
+
+                  {importPreview.builtinSkills.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      <div className="sec-title">内置技能 ({importPreview.builtinSkills.length})</div>
+                      <div className="flex flex-wrap gap-1">
+                        {importPreview.builtinSkills.map((name) => (
+                          <span key={name} className="preview-chip">
+                            {name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {importPreview.externalSources.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="sec-title">外部锁定 Git 技能源 ({importPreview.externalSources.length})</div>
+                      {importPreview.externalSources.map((src) => (
+                        <div
+                          key={src.id}
+                          className="rounded-lg bg-[#faf9f6] border border-[#eae8e2] px-2.5 py-2 flex items-center justify-between gap-2 flex-wrap"
+                        >
+                          <div>
+                            <span className="font-semibold text-[#1a1918]">{src.source}</span>
+                            <span className="text-[11px] text-muted-foreground font-mono ml-2">
+                              @ {src.commit.slice(0, 12)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {src.skills.map((s) => (
+                              <span key={s.name} className="preview-chip">
+                                {s.name}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {importPreview.doctor.collisions.length > 0 && (
+                    <Alert variant="error">
+                      <AlertTriangleIcon className="size-4" />
+                      <AlertTitle>重名冲突阻断</AlertTitle>
+                      <AlertDescription>
+                        {importPreview.doctor.collisions.map((c) => (
+                          <div key={`${c.kind}:${c.name}:${c.target ?? ""}`}>{formatCollisionReason(c)}</div>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {!importPreview.blocked && importPreview.targets.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="sec-title">目标目录写入预览 ({importPreview.targets.length} 处)</div>
+                      {importPreview.targets.map((t) => (
+                        <div key={t.key} className="flex items-center justify-between gap-2 flex-wrap">
+                          <code className="path font-medium text-[#1a1918]">{t.display}</code>
+                          <div className="flex items-center gap-1.5">
+                            {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
+                            {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
+                            {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
+                            {t.skippedConflict.length > 0 && (
+                              <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <SheetFooter className="border-t border-[#eae8e2] flex-row items-center justify-end gap-2">
+          {importedRes ? (
+            <Button onClick={onClose}>完成</Button>
+          ) : tab === "export" ? (
+            <Button variant="outline" onClick={onClose}>
+              收起抽屉
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" disabled={busy} onClick={onClose}>
+                取消
+              </Button>
+              <Button
+                disabled={busy || !importPreview || importPreview.blocked}
+                onClick={() => void handleConfirmImport()}
+              >
+                {importing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+                2. 确认导入安装
               </Button>
             </>
           )}

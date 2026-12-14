@@ -59,6 +59,7 @@ import type {
   ExternalSourceRecord,
   PlanVerb,
   RepoSkill,
+  SkillPreset,
   Snapshot,
 } from "~/types";
 
@@ -441,6 +442,7 @@ export function BatchFloatingBar({
   recSkills,
   model,
   openPlan,
+  onSavePreset,
   overlayOpen,
 }: {
   batchMode: boolean;
@@ -451,6 +453,7 @@ export function BatchFloatingBar({
   recSkills: string[];
   model: WorkspaceModel;
   openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  onSavePreset?: (skills: string[]) => void;
   overlayOpen: boolean;
 }) {
   const scopeRef = useRef(scopeNames);
@@ -506,6 +509,15 @@ export function BatchFloatingBar({
         >
           {allInScope ? "取消全选" : `全选当前 (${scopeNames.length})`}
         </button>
+        {list.length > 0 && onSavePreset && (
+          <button
+            type="button"
+            className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-[#fbbf24] font-medium"
+            onClick={() => onSavePreset(list)}
+          >
+            保存为预设
+          </button>
+        )}
         {list.length > 0 && (
           <button
             type="button"
@@ -800,6 +812,9 @@ export function SkillsCatalogView({
   openSuite,
   openPlan,
   openExternalSource,
+  openProfile,
+  openSavePreset,
+  openPresetApply,
   onRefresh,
   searchInputRef,
   onNavigateStatus,
@@ -816,6 +831,9 @@ export function SkillsCatalogView({
   openSuite: (suiteId: string, query: string) => void;
   openPlan: (verb: PlanVerb, names: string[], label?: string, set?: string) => void;
   openExternalSource: () => void;
+  openProfile: () => void;
+  openSavePreset: (skills: string[]) => void;
+  openPresetApply: (preset: SkillPreset) => void;
   onRefresh: () => Promise<void>;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onNavigateStatus: () => void;
@@ -831,6 +849,8 @@ export function SkillsCatalogView({
   const [expandedCatIds, setExpandedCatIds] = useState<Set<string>>(() => new Set());
   const [busySourceKey, setBusySourceKey] = useState<string | null>(null);
   const [sourceNotice, setSourceNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+  const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
+  const [presetNotice, setPresetNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
   const recSkills = snapshot.catalog.recommended.skills;
   const recSuiteIdSet = useMemo(
@@ -1099,6 +1119,45 @@ export function SkillsCatalogView({
     setSelected(new Set(recSkills));
   };
 
+  const visiblePresets = useMemo(
+    () =>
+      (snapshot.presets ?? []).filter((preset) => {
+        if (viewTab !== "all" && viewTab !== "recommended") return false;
+        if (onlyIssue || drift) return false;
+        if (!normalizedQuery) return true;
+        return `${preset.id} ${preset.title} ${preset.blurb} ${preset.skills.join(" ")}`
+          .toLowerCase()
+          .includes(normalizedQuery);
+      }),
+    [snapshot.presets, viewTab, onlyIssue, drift, normalizedQuery],
+  );
+
+  const candidateSkillsForSavePreset = useMemo(() => {
+    if (selected.size > 0) return [...selected];
+    const installedNames = formalSkills
+      .filter((s) => model.statusByName[s.name]?.state === "installed")
+      .map((s) => s.name);
+    const extNames = (snapshot.externalSources ?? []).flatMap((src) =>
+      (src.skills ?? []).map((sk) => sk.name),
+    );
+    const merged = [...new Set([...installedNames, ...extNames])];
+    return merged.length > 0 ? merged : recSkills;
+  }, [selected, formalSkills, model.statusByName, snapshot.externalSources, recSkills]);
+
+  const handleDeleteCustomPreset = async (preset: SkillPreset) => {
+    setDeletingPresetId(preset.id);
+    setPresetNotice(null);
+    try {
+      await api.deletePreset(preset.id);
+      setPresetNotice({ tone: "info", text: `已删除自定义预设「${preset.title}」(${preset.id})。` });
+      await onRefresh();
+    } catch (err) {
+      setPresetNotice({ tone: "error", text: (err as Error).message });
+    } finally {
+      setDeletingPresetId(null);
+    }
+  };
+
   const singleTotalCount = snapshot.catalog.categories.reduce((acc, c) => acc + c.skills.length, 0);
 
   return (
@@ -1113,7 +1172,17 @@ export function SkillsCatalogView({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-lg bg-white text-[13px] text-[#1a1918] border-[#dad7ce] hover:bg-[#efede7]"
+              onClick={openProfile}
+            >
+              <DownloadIcon className="size-3.5" />
+              导出 / 导入清单
+            </Button>
+
             <Button
               size="sm"
               variant="outline"
@@ -1411,6 +1480,137 @@ export function SkillsCatalogView({
               查看目录问题
             </Button>
           </div>
+        )}
+
+        {visiblePresets.length > 0 && (
+          <section className="sec" aria-label="场景预设组">
+            <div className="sec-head">
+              <div className="sec-title-wrap">
+                <h2 className="sec-heading">场景预设组（Presets）</h2>
+                <span className="sec-meta">
+                  {visiblePresets.length} 组 · 一键套用勾选或按预设去重预览安装 · 自定义预设存于 ~/.parking-agents/presets.json
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="bg-white rounded-lg"
+                  onClick={() => openSavePreset(candidateSkillsForSavePreset)}
+                >
+                  <PlusIcon className="size-3" />
+                  {selected.size > 0
+                    ? `保存当前选择为预设 (${selected.size})`
+                    : "保存当前选择为预设"}
+                </Button>
+              </div>
+            </div>
+
+            {presetNotice && (
+              <Alert variant={presetNotice.tone} className="mb-3">
+                {presetNotice.tone === "error" ? (
+                  <AlertTriangleIcon className="size-4" />
+                ) : (
+                  <CheckIcon className="size-4" />
+                )}
+                <AlertTitle>{presetNotice.tone === "error" ? "预设操作异常" : "预设已更新"}</AlertTitle>
+                <AlertDescription>{presetNotice.text}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="suite-grid">
+              {visiblePresets.map((preset) => {
+                const installedInPreset = preset.skills.filter(
+                  (name) => model.statusByName[name]?.state === "installed",
+                ).length;
+                const allPresetSelected =
+                  preset.skills.length > 0 && preset.skills.every((n) => selected.has(n));
+                const isDeleting = deletingPresetId === preset.id;
+
+                return (
+                  <article
+                    key={preset.id}
+                    data-preset={preset.id}
+                    className={cn(
+                      "suite-card relative",
+                      preset.id === "friends-starter" && "suite-card-rec",
+                      allPresetSelected && "suite-card-sel",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-[15px] font-semibold text-[#1a1918] tracking-tight">
+                            {preset.title}
+                          </h3>
+                          <ToneBadge tone={preset.builtin ? "rec" : "info"}>
+                            {preset.builtin ? "内置" : "自定义"}
+                          </ToneBadge>
+                          <span className="text-[11.5px] text-[#8a867e]">
+                            {preset.skillCount} 项 · 已装 {installedInPreset}/{preset.skillCount}
+                          </span>
+                        </div>
+                        {preset.blurb && (
+                          <p className="text-[12.5px] text-[#57544f] leading-relaxed mt-1 line-clamp-2">
+                            {preset.blurb}
+                          </p>
+                        )}
+                      </div>
+                      {!preset.builtin && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          aria-label={`删除预设 ${preset.title}`}
+                          className="text-[#b42318] hover:bg-[#fef2f2] shrink-0"
+                          disabled={deletingPresetId !== null}
+                          onClick={() => void handleDeleteCustomPreset(preset)}
+                        >
+                          {isDeleting ? <Spinner className="size-3" /> : <Trash2Icon className="size-3.5" />}
+                        </Button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {preset.skills.slice(0, 5).map((name) => {
+                        const ok = model.statusByName[name]?.state === "installed";
+                        return (
+                          <span key={name} className={cn("preview-chip", ok && "preview-chip-ok")}>
+                            {name}
+                          </span>
+                        );
+                      })}
+                      {preset.skillCount > 5 && (
+                        <span className="preview-chip text-muted-foreground">
+                          +{preset.skillCount - 5}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-[#f0efe9]">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        className="rounded-lg h-7 px-2.5 text-xs bg-white"
+                        onClick={() => {
+                          setBatchMode(true);
+                          setSelected(new Set(preset.skills));
+                        }}
+                      >
+                        {allPresetSelected ? "已套用勾选" : "套用勾选"}
+                      </Button>
+                      <Button
+                        size="xs"
+                        className="rounded-lg h-7 px-2.5 text-xs"
+                        onClick={() => openPresetApply(preset)}
+                      >
+                        按预设预览安装
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
         )}
 
         {visibleSuites.length > 0 && (
@@ -1915,6 +2115,7 @@ export function SkillsCatalogView({
         recSkills={recSkills}
         model={model}
         openPlan={openPlan}
+        onSavePreset={openSavePreset}
         overlayOpen={overlayOpen}
       />
     </>

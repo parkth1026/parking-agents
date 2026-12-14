@@ -188,6 +188,19 @@ export interface CatalogDelegatedItem {
   detectedDisplay: string | null;
 }
 
+export interface SkillPreset {
+  id: string;
+  title: string;
+  blurb: string;
+  skills: string[];
+  skillCount: number;
+  builtin: boolean;
+  availableSkills: string[];
+  missingSkills: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface CatalogData {
   suites: CatalogSuite[];
   categories: CatalogCategory[];
@@ -197,6 +210,7 @@ export interface CatalogData {
     skills: string[];
   };
   delegated?: CatalogDelegatedItem[];
+  presets?: { id: string; title: string; blurb: string; skills: string[] }[];
   overrides: Record<string, { summary?: string; icon?: string }>;
 }
 
@@ -218,6 +232,7 @@ export interface Snapshot {
   backupDisplay?: string;
   repo: { root: string; skills: RepoSkill[] };
   catalog: CatalogData;
+  presets?: SkillPreset[];
   sets: Record<string, { excludes: string[] }>;
   locations: SkillLocation[];
   agents: AgentInfo[];
@@ -531,6 +546,98 @@ export interface ExternalSourceRemoveResponse {
     kind: string;
     skills: string[];
   };
+  targets: ExternalTargetMutation[];
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface PresetSaveResponse {
+  ok: boolean;
+  preset: SkillPreset;
+  presets: SkillPreset[];
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface PresetDeleteResponse {
+  ok: boolean;
+  deletedId: string;
+  presets: SkillPreset[];
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface PresetApplyResponse {
+  ok: boolean;
+  dryRun: boolean;
+  sync: boolean;
+  preset: {
+    id: string;
+    title: string;
+    builtin: boolean;
+    skills: string[];
+  };
+  scope: "global" | "project";
+  agents: string[] | null;
+  projectDir: string | null;
+  skills: string[];
+  targets: ExternalTargetMutation[];
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface ExcludedLocalItem {
+  name: string;
+  kind: string;
+  reason: string;
+}
+
+export interface SkillsProfileDocument {
+  kind: "parking-skills-profile";
+  schemaVersion: 1;
+  exportedAt: string;
+  builtinSkills: string[];
+  externalSources: {
+    source: string;
+    ref: string;
+    commit: string;
+    skills: {
+      name: string;
+      subdir: string;
+      artifact: string;
+      files: Record<string, string>;
+    }[];
+  }[];
+  presets: {
+    id: string;
+    title: string;
+    blurb: string;
+    skills: string[];
+  }[];
+  excludedLocalItems?: ExcludedLocalItem[];
+}
+
+export interface ProfileExportResponse {
+  ok: boolean;
+  profile: SkillsProfileDocument;
+  json: string;
+  excludedLocalItems: ExcludedLocalItem[];
+}
+
+export interface ProfileImportResponse {
+  ok: boolean;
+  blocked: boolean;
+  dryRun: boolean;
+  format: "parking-skills-profile" | "skills-lock";
+  builtinSkills: string[];
+  externalSources: {
+    id: string;
+    source: string;
+    label: string;
+    ref: string;
+    commit: string;
+    skills: { name: string; subdir: string; artifact: string }[];
+  }[];
+  installedSkills?: string[];
+  presetsToImport?: { id: string; title: string; blurb: string; skills: string[] }[];
+  presetsImported?: SkillPreset[];
+  doctor: ExternalDoctorReport;
   targets: ExternalTargetMutation[];
   historyEntry?: HistoryRecord | null;
 }
