@@ -74,11 +74,17 @@ export function scanCopies(targetRoot, entries, skills, cache) {
     if (entry && st.kind === "managed") entry.status = "managed";
     const { state, sourceDir, installDir, preview, allowedActions, receipt, publication, versionChanged, retired } = st;
     const retRec = retired && receipt?.source ? retiredRecord(receipt.source, name) : null;
-    const isOwn = receipt?.source ? !receipt.source.startsWith("parking-agents:skills/third-party/") : true;
+    const isLocalAdopted = Boolean(
+      receipt?.source?.startsWith("local:") && receipt?.sourceRef === "adopted",
+    );
+    const isOwn = receipt?.source
+      ? !receipt.source.startsWith("parking-agents:skills/third-party/") && !isLocalAdopted
+      : true;
     copies.push({
       name,
       state,
       retired: Boolean(retired),
+      isLocalAdopted,
       renamedTo: retRec?.renamedTo ?? null,
       isOwn,
       preservedUserFiles: st.preservedUserFiles ?? [],
@@ -101,7 +107,8 @@ export function scanCopies(targetRoot, entries, skills, cache) {
         st.foreignReason ||
         publication.error ||
         (st.sourceMismatch && receipt?.source) ||
-        (st.busy.length ? `占用中 ${st.busy.join(", ")}` : null),
+        (st.busy.length ? `占用中 ${st.busy.join(", ")}` : null) ||
+        null,
       changes: changedFiles(st),
       unknown: st.unknown.filter((p) => !st.localChanges?.added.includes(p)),
     });
@@ -109,21 +116,23 @@ export function scanCopies(targetRoot, entries, skills, cache) {
   return copies;
 }
 
-function current({ locationId, name, preview }, { allowRetired = false } = {}) {
+function current({ locationId, name, preview }, { allowRetired = false, allowLocalAdopted = false } = {}) {
   const location = findSkillLocation(locationId);
   if (!location) throw conflict("来源或目录未登记");
   const repo = discoverRepoSkills().find((s) => s.name === name);
-  if (!repo && !allowRetired) throw conflict("来源或目录未登记");
+  if (!repo && !allowRetired && !allowLocalAdopted) throw conflict("来源或目录未登记");
   const targetRoot = resolveLocationPath(location);
   const skill = repo ? resolveSkillDir(repo.dir, { name }) : null;
   const st = inspect(targetRoot, name, skill);
   if (!preview || st.preview !== preview) throw conflict("预览已变化，请刷新后重试");
-  if (!repo && !st.retired) throw conflict("来源或目录未登记");
+  if (!repo && !(allowRetired && st.retired) && !(allowLocalAdopted && st.localAdopted)) {
+    throw conflict("来源或目录未登记");
+  }
   return { location, targetRoot, skill, st };
 }
 
 export function readCopyDiff(input) {
-  const { st } = current(input, { allowRetired: true });
+  const { st } = current(input, { allowRetired: true, allowLocalAdopted: true });
   const path = input.path;
   if (st.kind !== "managed" || st.sourceMismatch || !changedFiles(st).some((f) => f.path === path)) {
     throw conflict("仅可查看已核对的变更文件");
@@ -154,18 +163,18 @@ export function readCopyDiff(input) {
 export function applyCopyAction(input) {
   const action = input.action;
   const allowRetired = action === "uninstall" || action === "archive";
-  const { location, targetRoot, skill, st } = current(input, { allowRetired });
+  const { location, targetRoot, skill, st } = current(input, { allowRetired, allowLocalAdopted: allowRetired });
   const locDisplay = displayHomePath(targetRoot);
 
   if (action === "uninstall") {
-    if (!st.retired || !st.allowedActions.includes("uninstall")) {
+    if ((!st.retired && !st.localAdopted) || !st.allowedActions.includes("uninstall")) {
       throw conflict("当前状态不允许此操作");
     }
     const result = uninstallSkill({ targetRoot, name: st.name, expectedPreview: st.preview });
     if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
     const historyEntry = appendHistoryEntry({
       verb: "uninstall",
-      summary: `卸载已退役技能 ${st.name} · ${locDisplay}`,
+      summary: `卸载${st.localAdopted ? "本地接管" : "已退役"}技能 ${st.name} · ${locDisplay}`,
       restorable: false,
     });
     return { ...result, historyEntry };
@@ -173,7 +182,7 @@ export function applyCopyAction(input) {
 
   if (action === "archive") {
     if (
-      !st.retired ||
+      (!st.retired && !st.localAdopted) ||
       (!st.localChanged && !st.preservedUserFiles?.length) ||
       st.busy.length > 0 ||
       input.confirm !== st.name

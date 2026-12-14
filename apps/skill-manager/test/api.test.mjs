@@ -950,3 +950,197 @@ test("copy: 拒绝过期预览和越界读取，仅允许显式备份后单项�
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("Issue #269 HTTP API: GET /api/foreign/inspect, POST /api/foreign/adopt, POST /api/foreign/remove & post-adopt /api/state", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-foreign-269-"));
+  const home = join(root, "home");
+  const backupDir = join(root, "backups");
+  const extDir = join(root, "external-plugin", "ext-link-skill");
+  let srv;
+  try {
+    await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: backupDir }, async () => {
+      const sharedDir = join(home, ".agents", "skills");
+      const claudeDir = join(home, ".claude", "skills");
+      mkdirSync(sharedDir, { recursive: true });
+      mkdirSync(claudeDir, { recursive: true });
+      mkdirSync(extDir, { recursive: true });
+
+      const extSkillMd = "---\nname: ext-link-skill\ndescription: External plugin skill\n---\n# Ext Plugin\n";
+      writeFileSync(join(extDir, "SKILL.md"), extSkillMd, "utf8");
+      writeFileSync(join(extDir, "index.mjs"), "export default 1;\n", "utf8");
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      symlinkSync(extDir, join(sharedDir, "ext-link-skill"), linkType);
+
+      const rawForeignDir = join(claudeDir, "custom-dir-skill");
+      mkdirSync(rawForeignDir, { recursive: true });
+      writeFileSync(
+        join(rawForeignDir, "SKILL.md"),
+        "---\nname: custom-dir-skill\ndescription: Handcrafted skill\n---\nCustom body\n",
+        "utf8",
+      );
+
+      const removableDir = join(sharedDir, "to-backup-remove");
+      mkdirSync(removableDir, { recursive: true });
+      writeFileSync(join(removableDir, "SKILL.md"), "---\nname: to-backup-remove\n---\nremove me\n", "utf8");
+
+      srv = await startServer({ port: 0, open: false });
+      const { port, token } = srv;
+      const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+      const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+      // 1. Auth & whitelist guards on /api/foreign/inspect
+      const unauth = await rawHttp({
+        port,
+        path: "/api/foreign/inspect?locationId=shared&name=ext-link-skill",
+        headers: { host: `127.0.0.1:${port}` },
+      });
+      assert.equal(unauth.status, 401);
+
+      const badLoc = await rawHttp({
+        port,
+        path: "/api/foreign/inspect?locationId=evil-loc&name=ext-link-skill",
+        headers: authHeaders,
+      });
+      assert.equal(badLoc.status, 400);
+
+      const badName = await rawHttp({
+        port,
+        path: "/api/foreign/inspect?locationId=shared&name=../escape",
+        headers: authHeaders,
+      });
+      assert.equal(badName.status, 400);
+
+      // 2. Inspect foreign-link
+      const inspectRes = await rawHttp({
+        port,
+        path: "/api/foreign/inspect?locationId=shared&name=ext-link-skill",
+        headers: authHeaders,
+      });
+      assert.equal(inspectRes.status, 200, inspectRes.body);
+      const inspected = JSON.parse(inspectRes.body);
+      assert.equal(inspected.kind, "foreign-link");
+      assert.equal(inspected.adoptable, true);
+      assert.equal(inspected.declaredName, "ext-link-skill");
+      assert.equal(inspected.description, "External plugin skill");
+      assert.equal(inspected.skillMdText, extSkillMd);
+      assert.equal(inspected.files.length, 2);
+      assert.ok(inspected.totalBytes > 0);
+      assert.match(inspected.preview, /^sha256:[a-f0-9]{64}$/);
+
+      // 3. Stale preview on POST /api/foreign/adopt returns 409 without mutating disk
+      const staleAdopt = await rawHttp({
+        port,
+        method: "POST",
+        path: "/api/foreign/adopt",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          locationId: "shared",
+          name: "ext-link-skill",
+          preview: `sha256:${"0".repeat(64)}`,
+        }),
+      });
+      assert.equal(staleAdopt.status, 409, staleAdopt.body);
+      assert.equal(lstatSync(join(sharedDir, "ext-link-skill")).isSymbolicLink(), true);
+
+      // 4. Valid POST /api/foreign/adopt converts link to physical copy while preserving external folder byte-for-byte
+      const adoptRes = await rawHttp({
+        port,
+        method: "POST",
+        path: "/api/foreign/adopt",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          locationId: "shared",
+          name: "ext-link-skill",
+          preview: inspected.preview,
+        }),
+      });
+      assert.equal(adoptRes.status, 200, adoptRes.body);
+      const adoptedBody = JSON.parse(adoptRes.body);
+      assert.equal(adoptedBody.ok, true);
+      assert.equal(adoptedBody.action, "adopted");
+      assert.ok(adoptedBody.historyEntry?.id);
+      assert.equal(lstatSync(join(sharedDir, "ext-link-skill")).isSymbolicLink(), false);
+      assert.equal(lstatSync(join(sharedDir, "ext-link-skill")).isDirectory(), true);
+      assert.equal(existsSync(join(extDir, ".skill-receipt.json")), false, "external folder must remain untouched");
+      assert.equal(readFileSync(join(extDir, "SKILL.md"), "utf8"), extSkillMd);
+
+      // Also adopt foreign-dir in claude
+      const inspectDirRes = await rawHttp({
+        port,
+        path: "/api/foreign/inspect?locationId=claude&name=custom-dir-skill",
+        headers: authHeaders,
+      });
+      assert.equal(inspectDirRes.status, 200);
+      const dirInspected = JSON.parse(inspectDirRes.body);
+      assert.equal(dirInspected.kind, "foreign-dir");
+      assert.equal(dirInspected.adoptable, true);
+
+      const adoptDirRes = await rawHttp({
+        port,
+        method: "POST",
+        path: "/api/foreign/adopt",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          locationId: "claude",
+          name: "custom-dir-skill",
+          preview: dirInspected.preview,
+        }),
+      });
+      assert.equal(adoptDirRes.status, 200, adoptDirRes.body);
+
+      // 5. Safe backup removal via POST /api/foreign/remove + history restore
+      const inspectRemRes = await rawHttp({
+        port,
+        path: "/api/foreign/inspect?locationId=shared&name=to-backup-remove",
+        headers: authHeaders,
+      });
+      const remInspected = JSON.parse(inspectRemRes.body);
+      const removeRes = await rawHttp({
+        port,
+        method: "POST",
+        path: "/api/foreign/remove",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          locationId: "shared",
+          name: "to-backup-remove",
+          preview: remInspected.preview,
+        }),
+      });
+      assert.equal(removeRes.status, 200, removeRes.body);
+      const removedBody = JSON.parse(removeRes.body);
+      assert.equal(removedBody.ok, true);
+      assert.ok(removedBody.backup?.includes("skills-backup-"));
+      assert.equal(existsSync(join(sharedDir, "to-backup-remove")), false);
+      assert.equal(existsSync(join(removedBody.backup, "SKILL.md")), true);
+      assert.equal(removedBody.historyEntry?.restorable, true);
+
+      // 6. Post-adopt GET /api/state shows synced managed copies (NOT unavailable)
+      const stateRes = await rawHttp({ port, path: "/api/state", headers: authHeaders });
+      assert.equal(stateRes.status, 200);
+      const snap = JSON.parse(stateRes.body);
+      const sharedLoc = snap.locations.find((l) => l.id === "shared");
+      const extCopy = sharedLoc.copies.find((c) => c.name === "ext-link-skill");
+      assert.ok(extCopy, "adopted skill must appear in location.copies");
+      assert.equal(extCopy.state, "synced");
+      assert.equal(extCopy.isOwn, false);
+      assert.equal(extCopy.isLocalAdopted, true);
+      assert.equal(extCopy.reason, null);
+      const extEntry = sharedLoc.entries.find((e) => e.name === "ext-link-skill");
+      assert.equal(extEntry.status, "managed");
+
+      // Restore the backed-up foreign directory via POST /api/history/restore
+      const restoreRes = await rawHttp({
+        port,
+        method: "POST",
+        path: "/api/history/restore",
+        headers: jsonHeaders,
+        body: JSON.stringify({ historyId: removedBody.historyEntry.id }),
+      });
+      assert.equal(restoreRes.status, 200, restoreRes.body);
+      assert.equal(existsSync(join(sharedDir, "to-backup-remove", "SKILL.md")), true);
+    });
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});

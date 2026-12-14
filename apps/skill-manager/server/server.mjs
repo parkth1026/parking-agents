@@ -17,14 +17,17 @@ import { fileURLToPath } from "node:url";
 import { userHome } from "../../../scripts/agent-registry.mjs";
 import { readCopyDiff, applyCopyAction } from "./copy-ops.mjs";
 import {
+  adoptForeignEntry,
   applyAgentSkills,
   buildSnapshot,
   fixDirectoryIssue,
+  inspectForeignEntry,
   installToLocations,
   planAgentSkills,
   readPrompt,
   readSkillDoc,
   readSkillIcon,
+  removeForeignEntry,
   removeFromLocation,
   restoreHistoryEntry,
   revealInFileManager,
@@ -270,6 +273,18 @@ export function createApp({ token, getPort }) {
         return sendJson(res, 200, applyAgentSkills(body));
       }
       if (route === "POST /api/issues/fix") return sendJson(res, 200, fixDirectoryIssue(await readBody(req)));
+      if (route === "GET /api/foreign/inspect") {
+        return sendJson(
+          res,
+          200,
+          inspectForeignEntry({
+            locationId: url.searchParams.get("locationId"),
+            name: url.searchParams.get("name"),
+          }),
+        );
+      }
+      if (route === "POST /api/foreign/adopt") return sendJson(res, 200, adoptForeignEntry(await readBody(req)));
+      if (route === "POST /api/foreign/remove") return sendJson(res, 200, removeForeignEntry(await readBody(req)));
       if (route === "POST /api/history/restore") return sendJson(res, 200, restoreHistoryEntry(await readBody(req)));
       if (route === "POST /api/fs/reveal") return sendJson(res, 200, revealInFileManager(await readBody(req)));
 

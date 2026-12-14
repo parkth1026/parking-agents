@@ -36,6 +36,7 @@ export interface SkillCopy {
   name: string;
   state: string;
   retired?: boolean;
+  isLocalAdopted?: boolean;
   renamedTo?: string | null;
   isOwn?: boolean;
   preservedUserFiles?: string[];
@@ -292,4 +293,61 @@ export interface RevealResponse {
   openedPath: string;
   mode: "select" | "open-dir";
   fallbackParent: boolean;
+}
+
+export type ForeignInspectKind =
+  | "foreign-link"
+  | "foreign-dir"
+  | "broken-link"
+  | "managed"
+  | "absent"
+  | "anomaly";
+
+export interface ForeignFileEntry {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+export interface ForeignInspectResponse {
+  locationId: string;
+  locationDisplay: string;
+  name: string;
+  installDir: string;
+  kind: ForeignInspectKind;
+  adoptable: boolean;
+  reasons: string[];
+  linkTarget: string | null;
+  resolvedTarget: string | null;
+  declaredName: string | null;
+  description: string | null;
+  skillMdText: string | null;
+  skillMdTruncated: boolean;
+  files: ForeignFileEntry[];
+  totalBytes: number;
+  artifact: string | null;
+  preview: string;
+}
+
+export interface ForeignAdoptResponse {
+  ok: boolean;
+  locationId: string;
+  locationDisplay: string;
+  name: string;
+  action: "adopted";
+  kind: ForeignInspectKind;
+  source: string;
+  artifact: string;
+  backup: string;
+  historyEntry: HistoryRecord;
+}
+
+export interface ForeignRemoveResponse {
+  ok: boolean;
+  locationId: string;
+  name: string;
+  action: "unlinked" | "backed-up";
+  backup: string | null;
+  linkTarget: string | null;
+  historyEntry: HistoryRecord;
 }

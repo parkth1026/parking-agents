@@ -51,7 +51,16 @@ import {
   type PerTargetSkillState,
   type WorkspaceModel,
 } from "~/model";
-import type { AgentInfo, PlanRequestState, PlanResponse, PlanVerb, SkillDocResponse, Snapshot } from "~/types";
+import type {
+  AgentInfo,
+  ForeignInspectKind,
+  ForeignInspectResponse,
+  PlanRequestState,
+  PlanResponse,
+  PlanVerb,
+  SkillDocResponse,
+  Snapshot,
+} from "~/types";
 import { SkillIcon, SkillStatusBadges, ToneBadge } from "./SkillIcons";
 
 function formatSkipReason(reason: string): string {
@@ -1340,5 +1349,280 @@ export function CliPreviewDialog({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+const FOREIGN_KIND_BADGES: Record<ForeignInspectKind, { label: string; tone: "info" | "muted" | "warn" | "ok" | "bad" }> = {
+  "foreign-link": { label: "外来软链", tone: "info" },
+  "foreign-dir": { label: "外来目录", tone: "muted" },
+  "broken-link": { label: "坏链接", tone: "warn" },
+  managed: { label: "受管副本", tone: "ok" },
+  absent: { label: "已移除", tone: "muted" },
+  anomaly: { label: "异常条目", tone: "bad" },
+};
+
+function formatByteCount(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function formatForeignBlockReason(reason: string): string {
+  if (reason === "missing SKILL.md" || reason === "missing regular SKILL.md") return "目录缺少常规 SKILL.md 文件";
+  if (reason === "dangling link target") return "软链指向的目标路径不存在（悬空断链）";
+  if (reason === "link target is not a directory") return "软链指向的目标不是目录";
+  if (reason === "link target overlaps target directory") return "软链指向与当前技能目录存在嵌套重叠";
+  if (reason === "entry is not a directory or link") return "条目是散落文件而非技能目录";
+  if (reason === "already managed by this installer") return "该条目已是受管副本";
+  if (reason.startsWith("contains non-regular entries:")) {
+    return `目录内部包含嵌套软链或非常规条目：${reason.slice("contains non-regular entries:".length).trim()}`;
+  }
+  if (reason.startsWith("files in use:")) {
+    return `部分文件正被其他进程占用：${reason.slice("files in use:".length).trim()}`;
+  }
+  return reason;
+}
+
+export function ForeignSkillSheet({
+  target,
+  onClose,
+  onCompleted,
+}: {
+  target: { locationId: string; locationDisplay: string; name: string };
+  onClose: () => void;
+  onCompleted: (notice: string) => Promise<void>;
+}) {
+  const [info, setInfo] = useState<ForeignInspectResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<"adopt" | "remove" | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showFullMd, setShowFullMd] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setErrorMsg(null);
+    setInfo(null);
+    api
+      .inspectForeign(target.locationId, target.name)
+      .then((res) => {
+        if (active) setInfo(res);
+      })
+      .catch((err: Error) => {
+        if (active) setErrorMsg(err.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [target.locationId, target.name]);
+
+  const handleAdopt = async () => {
+    if (!info?.adoptable) return;
+    setBusyAction("adopt");
+    setErrorMsg(null);
+    try {
+      await api.adoptForeign({
+        locationId: target.locationId,
+        name: target.name,
+        preview: info.preview,
+      });
+      await onCompleted(
+        `已将 ${target.locationDisplay}/${target.name} 无损接管为独立受管副本${info.kind === "foreign-link" ? "（外部源目录未改动）" : "（原目录已备份）"}。`,
+      );
+      onClose();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemove = async () => {
+    if (!info) return;
+    setBusyAction("remove");
+    setErrorMsg(null);
+    try {
+      const res = await api.removeForeign({
+        locationId: target.locationId,
+        name: target.name,
+        preview: info.preview,
+      });
+      const note =
+        res.action === "backed-up"
+          ? `已将 ${target.locationDisplay}/${target.name} 备份移出（可在「历史」页一键恢复）。`
+          : `已移除软链 ${target.locationDisplay}/${target.name}（外部源目录未改动，可在「历史」页恢复软链）。`;
+      await onCompleted(note);
+      onClose();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const badge = info ? FOREIGN_KIND_BADGES[info.kind] : null;
+
+  return (
+    <Sheet
+      open={true}
+      onOpenChange={(open) => {
+        if (!open && busyAction === null) onClose();
+      }}
+    >
+      <SheetPopup
+        side="right"
+        className="sm:max-w-[560px] w-[560px] gap-0 bg-white"
+        initialFocus={titleRef}
+      >
+        <SheetHeader className="border-b border-[#eae8e2]">
+          <SheetTitle ref={titleRef} tabIndex={-1} className="flex items-center gap-2 flex-wrap outline-none">
+            <span className="font-mono">{target.name}</span>
+            {badge && <ToneBadge tone={badge.tone}>{badge.label}</ToneBadge>}
+            {info?.adoptable && <ToneBadge tone="ok">可无损接管</ToneBadge>}
+          </SheetTitle>
+          <SheetDescription>
+            所在目录：<code className="path">{target.locationDisplay}</code>
+            {info?.declaredName && info.declaredName !== target.name ? ` · 声明名称 ${info.declaredName}` : ""}
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-auto p-4 flex flex-col gap-3.5 text-xs">
+          {loading && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground py-6">
+              <Spinner className="size-4" /> 正在只读扫描外来条目与文件清单…
+            </div>
+          )}
+
+          {errorMsg && (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>操作失败</AlertTitle>
+              <AlertDescription>{errorMsg}</AlertDescription>
+            </Alert>
+          )}
+
+          {info && (
+            <>
+              <div className="rounded-xl bg-[#faf9f6] border border-[#eae8e2] p-3 flex flex-col gap-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-muted-foreground shrink-0">本地入口</span>
+                  <LocalPath
+                    display={info.installDir}
+                    copyPath={info.installDir}
+                    reveal={{ kind: "location", locationId: target.locationId, skillName: target.name }}
+                    codeClassName="text-right break-all"
+                    className="justify-end"
+                  />
+                </div>
+                {info.linkTarget !== null && (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-muted-foreground shrink-0">软链指向</span>
+                      <code className="path text-right break-all">{info.linkTarget}</code>
+                    </div>
+                    {info.resolvedTarget && info.resolvedTarget !== info.linkTarget && (
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-muted-foreground shrink-0">物理源路径</span>
+                        <code className="path text-right break-all">{info.resolvedTarget}</code>
+                      </div>
+                    )}
+                  </>
+                )}
+                <div className="text-[11px] text-[#5c5a55] pt-1 border-t border-[#eae8e2]">
+                  {info.kind === "foreign-link"
+                    ? "接管时将在当前目录创建独立物理副本并把原软链归档至 .skills-previous-links，外部软链源目录保持 100% 原样不写入回执。"
+                    : info.kind === "foreign-dir"
+                      ? "接管时将先备份原未纳管目录，再在受管副本内写入 .skill-receipt.json；后续按档同步不会误删此本地技能。"
+                      : "此条目无法直接接管为受管副本，可执行「安全备份移除」清理目录异常。"}
+                </div>
+              </div>
+
+              {!info.adoptable && info.reasons.length > 0 && (
+                <Alert variant="warning">
+                  <AlertTriangleIcon className="size-4" />
+                  <AlertTitle>当前条目不可直接接管</AlertTitle>
+                  <AlertDescription>
+                    {info.reasons.map((r) => (
+                      <div key={r}>{formatForeignBlockReason(r)}</div>
+                    ))}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {(info.description || info.skillMdText) && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="sec-title">SKILL.md 摘要与预览</div>
+                  {info.description && (
+                    <p className="text-[13px] leading-relaxed text-[#2c2b28]">{info.description}</p>
+                  )}
+                  {info.skillMdText && (
+                    <div>
+                      <button
+                        type="button"
+                        className="text-xs text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
+                        onClick={() => setShowFullMd((v) => !v)}
+                      >
+                        {showFullMd ? "收起 SKILL.md 原文" : "展开查看 SKILL.md 原文"}
+                        {info.skillMdTruncated ? "（前 64 KiB）" : ""}
+                      </button>
+                      {showFullMd && (
+                        <pre className="mt-2 rounded-lg bg-[#faf9f6] border border-[#eae8e2] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words max-h-64 overflow-auto text-[#2c2b28]">
+                          {info.skillMdText}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {info.files.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="sec-title">
+                    文件清单（{info.files.length} 个文件 · 共 {formatByteCount(info.totalBytes)}）
+                  </div>
+                  <div className="rounded-xl border border-[#eae8e2] divide-y divide-[#f0efe9] max-h-56 overflow-auto bg-white">
+                    {info.files.map((f) => (
+                      <div key={f.path} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                        <code className="path break-all text-[#1a1918]">{f.path}</code>
+                        <span className="shrink-0 text-[11px] text-muted-foreground font-mono">
+                          {formatByteCount(f.size)} · {f.sha256.slice(0, 8)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <SheetFooter className="border-t border-[#eae8e2] flex-row items-center justify-end flex-wrap gap-2">
+          <Button variant="ghost" disabled={busyAction !== null} onClick={onClose}>
+            关闭
+          </Button>
+          {info && info.kind !== "absent" && info.kind !== "managed" && (
+            <Button
+              variant="outline"
+              className="border-[#e5a4a0] text-[#b42318] hover:bg-[#fef2f2]"
+              disabled={loading || busyAction !== null}
+              onClick={() => void handleRemove()}
+            >
+              {busyAction === "remove" ? <Spinner className="size-3.5" /> : <Trash2Icon className="size-3.5" />}
+              安全备份移除
+            </Button>
+          )}
+          {info?.adoptable && (
+            <Button disabled={loading || busyAction !== null} onClick={() => void handleAdopt()}>
+              {busyAction === "adopt" ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+              接管为独立副本
+            </Button>
+          )}
+        </SheetFooter>
+      </SheetPopup>
+    </Sheet>
   );
 }

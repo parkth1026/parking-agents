@@ -1,6 +1,8 @@
 import {
   STATE_DIR,
+  adoptSkill,
   inspect,
+  inspectForeign,
   installSkill,
   planInstall,
   resolveSkillDir,
@@ -22,9 +24,11 @@ import {
   copyFileSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -58,7 +62,7 @@ import {
   normalizePathForCompare,
   resolveSingleSkillIconFile,
 } from "../../../scripts/skill-routing.mjs";
-import { removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
+import { movePathSafe, removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
 
 export { appendHistoryEntry, backupRoot };
 
@@ -383,6 +387,120 @@ export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {})
   return { ok: true, kind, locationId, skillName, historyEntry: result.historyEntry };
 }
 
+export function inspectForeignEntry({ locationId, name } = {}) {
+  if (!locationId || typeof locationId !== "string") {
+    throw httpError(400, "缺少目录标识 locationId", "bad_request");
+  }
+  validateSkillEntryName(name);
+  const loc = resolveLocationInfo(locationById(locationId), userHome());
+  const info = inspectForeign(loc.path, name);
+  return {
+    locationId: loc.id,
+    locationDisplay: loc.display,
+    ...info,
+  };
+}
+
+export function adoptForeignEntry({ locationId, name, preview } = {}) {
+  if (!locationId || typeof locationId !== "string") {
+    throw httpError(400, "缺少目录标识 locationId", "bad_request");
+  }
+  validateSkillEntryName(name);
+  if (!preview || typeof preview !== "string") {
+    throw httpError(400, "缺少预览摘要 preview，请先检查外来条目", "bad_request");
+  }
+  const loc = resolveLocationInfo(locationById(locationId), userHome());
+  const res = adoptSkill({
+    targetRoot: loc.path,
+    name,
+    expectedPreview: preview,
+  });
+  if (res.action !== "adopted") {
+    throw httpError(
+      409,
+      res.reasons?.join("；") || "预览已变化或条目不可接管，请刷新后重试",
+      "conflict",
+    );
+  }
+  const kindNote =
+    res.kind === "foreign-link"
+      ? "外部软链已无损解耦为独立副本，外部源目录未改动"
+      : "原未纳管目录已备份保全并转为受管副本";
+  const historyEntry = appendHistoryEntry({
+    verb: "adopt",
+    summary: `接管外来技能 ${name} · ${loc.display}（${kindNote}）`,
+    restorable: false,
+  });
+  return {
+    ok: true,
+    locationId: loc.id,
+    locationDisplay: loc.display,
+    ...res,
+    historyEntry,
+  };
+}
+
+export function removeForeignEntry({ locationId, name, preview } = {}) {
+  if (!locationId || typeof locationId !== "string") {
+    throw httpError(400, "缺少目录标识 locationId", "bad_request");
+  }
+  validateSkillEntryName(name);
+  const loc = resolveLocationInfo(locationById(locationId), userHome());
+  const info = inspectForeign(loc.path, name);
+  if (preview !== undefined && preview !== null && info.preview !== preview) {
+    throw httpError(409, "预览已变化，请刷新后重试", "conflict");
+  }
+  if (info.kind === "absent") {
+    throw httpError(404, `条目不存在: ${name}`, "not_found");
+  }
+  if (info.kind === "managed") {
+    throw httpError(409, "该条目已是受管副本，请通过受管卸载操作移除", "conflict");
+  }
+  const { removed, failures } = removeSkillEntries({ target: loc.path, names: [name] });
+  if (failures.length > 0 || removed.length === 0) {
+    throw httpError(409, failures.join("；") || "移除外来条目失败", "conflict");
+  }
+  const item = removed[0];
+  const isBackedUp = item.action === "backed-up" && Boolean(item.backup);
+  const restorePayload = isBackedUp
+    ? {
+        type: "restore-foreign-entry",
+        kind: "backed-up",
+        locationId: loc.id,
+        locationPath: loc.path,
+        skillName: name,
+        backupPath: item.backup,
+      }
+    : info.linkTarget
+      ? {
+          type: "restore-foreign-entry",
+          kind: "unlinked",
+          locationId: loc.id,
+          locationPath: loc.path,
+          skillName: name,
+          linkTarget: info.linkTarget,
+        }
+      : null;
+  const summary = isBackedUp
+    ? `安全备份移除外来条目 ${name} · ${loc.display}（已移至 ${displayHomePath(item.backup)}）`
+    : `移除外来软链 ${name} · ${loc.display}（仅解除链接，外部源目录未改动）`;
+  const historyEntry = appendHistoryEntry({
+    verb: "foreign-remove",
+    summary,
+    restorable: Boolean(restorePayload),
+    restorePayload,
+  });
+  return {
+    ok: true,
+    locationId: loc.id,
+    name,
+    action: item.action,
+    backup: item.backup ?? null,
+    linkTarget: info.linkTarget,
+    historyEntry,
+  };
+}
+
 export function restoreHistoryEntry({ historyId } = {}) {
   if (!historyId || typeof historyId !== "string") {
     throw httpError(400, "缺少 historyId", "bad_request");
@@ -477,6 +595,44 @@ export function restoreHistoryEntry({ historyId } = {}) {
       copyFileSync(payload.backupPath, tmp);
     });
     detail = `已从备份恢复 ${displayHomePath(payload.path)}`;
+  } else if (payload.type === "restore-foreign-entry") {
+    validateSkillEntryName(payload.skillName);
+    const root = resolveLocationPath(locationById(payload.locationId));
+    if (root !== payload.locationPath) {
+      throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict");
+    }
+    const destPath = join(root, payload.skillName);
+    if (lstatExists(destPath)) {
+      throw httpError(409, "原位置已存在同名条目，为防覆盖已中止自动恢复", "restore_conflict");
+    }
+    if (payload.kind === "backed-up") {
+      if (typeof payload.backupPath !== "string" || !payload.backupPath) {
+        throw httpError(400, "缺少备份路径", "bad_request");
+      }
+      const absBackup = resolve(payload.backupPath);
+      const backupContainer = dirname(absBackup);
+      if (
+        resolve(dirname(backupContainer)) !== resolve(dirname(root)) ||
+        !basename(backupContainer).startsWith("skills-backup-") ||
+        lstatSync(backupContainer, { throwIfNoEntry: false })?.isSymbolicLink()
+      ) {
+        throw httpError(409, "备份目录血统校验未通过", "restore_conflict");
+      }
+      if (!lstatExists(absBackup)) {
+        throw httpError(404, `备份条目已不存在: ${payload.backupPath}`, "not_found");
+      }
+      movePathSafe(absBackup, destPath);
+      detail = `已从备份恢复外来条目 ${payload.skillName}`;
+    } else if (payload.kind === "unlinked") {
+      if (typeof payload.linkTarget !== "string" || !payload.linkTarget) {
+        throw httpError(400, "缺少原软链目标路径", "bad_request");
+      }
+      mkdirSync(root, { recursive: true });
+      symlinkSync(payload.linkTarget, destPath, process.platform === "win32" ? "junction" : "dir");
+      detail = `已恢复软链 ${payload.skillName}`;
+    } else {
+      throw httpError(400, `未知外来条目恢复类型: ${String(payload.kind)}`, "bad_request");
+    }
   } else {
     throw httpError(400, `未知恢复载荷类型: ${payload.type}`, "bad_request");
   }

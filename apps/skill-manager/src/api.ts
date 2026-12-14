@@ -2,6 +2,9 @@ import type {
   CopyRef,
   FileDiff,
   FixIssueResponse,
+  ForeignAdoptResponse,
+  ForeignInspectResponse,
+  ForeignRemoveResponse,
   IssueFixKind,
   PlanResponse,
   PlanVerb,
@@ -101,6 +104,15 @@ export const api = {
   },
   fixIssue: (body: { kind: IssueFixKind; preview?: string; locationId: string; skillName: string }) =>
     call<FixIssueResponse>("POST", "/api/issues/fix", body),
+  inspectForeign: (locationId: string, name: string) =>
+    call<ForeignInspectResponse>(
+      "GET",
+      `/api/foreign/inspect?locationId=${encodeURIComponent(locationId)}&name=${encodeURIComponent(name)}`,
+    ),
+  adoptForeign: (body: { locationId: string; name: string; preview: string }) =>
+    call<ForeignAdoptResponse>("POST", "/api/foreign/adopt", body),
+  removeForeign: (body: { locationId: string; name: string; preview?: string }) =>
+    call<ForeignRemoveResponse>("POST", "/api/foreign/remove", body),
   restoreHistory: (historyId: string) =>
     call<RestoreHistoryResponse>("POST", "/api/history/restore", { historyId }),
   readSkillDoc: (name: string) =>

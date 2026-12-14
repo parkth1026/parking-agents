@@ -6,6 +6,7 @@
  * Subcommands:
  *   pskills install [--agents a,b] [--skills s1,s2 | --set default|progress|all | --only <cat>] [--target <t>] [--dry-run] [--json]
  *   pskills remove  [--skills s1,s2] [--agents a,b] [--target <t> | --all] [--dry-run] [--json]   (alias: uninstall)
+ *   pskills adopt   --skills s1,s2 [--target <t>] [--dry-run] [--json]
  *   pskills status  [--agents a,b] [--skills s1,s2] [--json]
  *   pskills doctor  [--json]
  *   pskills list    [--set default|progress|all] [--json]
@@ -31,7 +32,7 @@ import {
   userHome,
 } from "./agent-registry.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
-import { RECEIPT_FILE, STATE_DIR, inspect, readReceipt, resolveSkillDir } from "./skill-install-copy.mjs";
+import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt, resolveSkillDir } from "./skill-install-copy.mjs";
 import { SETS, discoverRepoSkills, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
 
@@ -71,6 +72,8 @@ function usageText() {
                     --only <分类>   --target <目标>   --dry-run  --json
   remove      移除本仓受管技能副本（别名: uninstall；保留外来项与本地修改）
               选项: --skills <s1,s2>  --agents <a,b>  --target <目标>  --all  --dry-run  --json
+  adopt       只读预览或无损接管外来技能目录/软链为独立受管副本（绝不改动软链外部源目录）
+              选项: --skills <s1,s2>  --target <目标>  --dry-run  --json
   status      查看本机已识别 Agent 与技能目录安装状态
               选项: --agents <a,b>  --skills <s1,s2>  --json
   doctor      跨宿主全量健康诊断（重复读取、外来条目/软链、本地漂移、已退役副本）
@@ -529,6 +532,141 @@ function printRemoveHuman(report) {
   }
 }
 
+export function runAdoptCommand(
+  { skills = null, target = null, dryRun = false },
+  { home = userHome() } = {},
+) {
+  if (!dryRun && (!skills || skills.length === 0)) {
+    throw new CliUsageError(
+      "请显式指定待接管技能名称（例如: pskills adopt --skills <a,b> [--target <目标>]），或加 --dry-run 预览外来条目",
+    );
+  }
+
+  const locations =
+    target !== null
+      ? resolveTargetLocations(target, { mode: "uninstall", home })
+      : resolveAllUniqueLocations(home).filter((loc) => existsSync(loc.path));
+
+  const requestedSkills = skills ? [...new Set(skills)] : null;
+  const foundAnyBySkill = new Set();
+  const targets = [];
+
+  for (const loc of locations) {
+    const locExists = existsSync(loc.path);
+    if (!locExists && !(target !== null && locations.length === 1 && requestedSkills)) continue;
+
+    let candidateNames = requestedSkills;
+    if (!candidateNames) {
+      candidateNames = [];
+      for (const entry of readdirSync(loc.path, { withFileTypes: true })) {
+        if (isHostMetadata(entry.name)) continue;
+        const fullPath = join(loc.path, entry.name);
+        const lst = lstatSync(fullPath, { throwIfNoEntry: false });
+        if (lst?.isDirectory() && readReceipt(fullPath, loc.path, entry.name)) continue;
+        try {
+          assertValidSkillEntryNames([entry.name]);
+          candidateNames.push(entry.name);
+        } catch {
+          // Ignore entries with illegal install names during discovery
+        }
+      }
+      candidateNames.sort();
+    }
+
+    const adopted = [];
+    const blocked = [];
+    const entries = [];
+
+    for (const name of candidateNames) {
+      const info = inspectForeign(loc.path, name);
+      if (info.kind === "absent" && (target === null || locations.length > 1)) continue;
+      if (info.kind !== "absent") foundAnyBySkill.add(name);
+
+      if (dryRun) {
+        if (info.adoptable) {
+          adopted.push(name);
+          entries.push({ ...info, action: "would-adopt" });
+        } else {
+          blocked.push({ name, kind: info.kind, reasons: info.reasons });
+          entries.push({ ...info, action: "blocked" });
+        }
+      } else if (!info.adoptable) {
+        blocked.push({ name, kind: info.kind, reasons: info.reasons });
+        entries.push({ ...info, action: "blocked" });
+      } else {
+        const res = adoptSkill({
+          targetRoot: loc.path,
+          name,
+          expectedPreview: info.preview,
+        });
+        if (res.action === "adopted") {
+          adopted.push(name);
+          entries.push({
+            ...info,
+            action: "adopted",
+            source: res.source,
+            backup: res.backup,
+          });
+        } else {
+          blocked.push({ name, kind: info.kind, reasons: res.reasons });
+          entries.push({ ...info, action: res.action, reasons: res.reasons });
+        }
+      }
+    }
+
+    if (entries.length > 0) {
+      targets.push({
+        key: loc.key,
+        locationIds: loc.locationIds ?? [],
+        path: loc.path,
+        display: loc.display,
+        adopted,
+        blocked,
+        entries,
+        ok: blocked.length === 0,
+        error: blocked.length ? blocked.map((b) => `${b.name}: ${b.reasons.join("; ")}`).join(", ") : null,
+      });
+    }
+  }
+
+  const missing = requestedSkills ? requestedSkills.filter((n) => !foundAnyBySkill.has(n)) : [];
+  const failed =
+    requestedSkills !== null ? missing.length > 0 || targets.some((t) => !t.ok) : false;
+
+  return {
+    schemaVersion: 1,
+    ok: !failed,
+    command: "adopt",
+    dryRun,
+    skills: requestedSkills,
+    target,
+    missing,
+    targets,
+    ...(missing.length > 0 ? { error: `未在目标目录发现条目: ${missing.join(", ")}` } : {}),
+  };
+}
+
+function printAdoptHuman(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  if (report.targets.length === 0) {
+    if (report.missing?.length) {
+      console.error(`${prefix}✗ 未在目标目录发现待接管条目: ${report.missing.join(", ")}`);
+    } else {
+      console.log(`${prefix}未发现待接管外来条目。`);
+    }
+    return;
+  }
+  for (const t of report.targets) {
+    const verb = report.dryRun ? "可接管" : "已接管";
+    console.log(
+      `${prefix}${t.display.padEnd(28)} ${verb} ${t.adopted.length} 项${t.adopted.length ? `: ${t.adopted.join(", ")}` : ""}${t.blocked.length ? ` · 阻断 ${t.blocked.length} 项 (${t.error})` : ""}`,
+    );
+  }
+  if (report.missing?.length) {
+    console.error(`${prefix}✗ 未在目标目录发现: ${report.missing.join(", ")}`);
+  }
+}
+
 function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null) {
   const exists = existsSync(loc.path);
   const copies = [];
@@ -709,17 +847,17 @@ function parseSubcommandFlags(sub, rest) {
     };
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--json") opts.json = true;
-    else if (arg === "--dry-run" && (sub === "install" || sub === "remove")) opts.dryRun = true;
+    else if (arg === "--dry-run" && ["install", "remove", "adopt"].includes(sub)) opts.dryRun = true;
     else if (arg === "--all" && sub === "remove") opts.all = true;
     else if (arg === "--agents" && ["install", "remove", "status"].includes(sub)) {
       opts.agents = parseAgentList(nextVal());
-    } else if (arg === "--skills" && ["install", "remove", "status"].includes(sub)) {
+    } else if (arg === "--skills" && ["install", "remove", "adopt", "status"].includes(sub)) {
       opts.skills = parseSkillList(nextVal());
     } else if (arg === "--set" && ["install", "list"].includes(sub)) {
       opts.set = nextVal();
     } else if (arg === "--only" && sub === "install") {
       opts.only = nextVal();
-    } else if (arg === "--target" && ["install", "remove"].includes(sub)) {
+    } else if (arg === "--target" && ["install", "remove", "adopt"].includes(sub)) {
       opts.target = nextVal();
     } else {
       throw new CliUsageError(`子命令 '${sub}' 不支持参数: ${arg}`);
@@ -758,7 +896,7 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   const normalizedSub = first === "uninstall" ? "remove" : first;
-  if (!["install", "remove", "status", "doctor", "list"].includes(normalizedSub)) {
+  if (!["install", "remove", "adopt", "status", "doctor", "list"].includes(normalizedSub)) {
     console.error(`ERROR: 未知子命令 '${first}'`);
     console.error(usageText());
     return 2;
@@ -796,6 +934,13 @@ export function main(argv = process.argv.slice(2)) {
       const report = runRemoveCommand(opts);
       if (opts.json) console.log(JSON.stringify(report, null, 2));
       else printRemoveHuman(report);
+      return report.ok ? 0 : 1;
+    }
+
+    if (normalizedSub === "adopt") {
+      const report = runAdoptCommand(opts);
+      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      else printAdoptHuman(report);
       return report.ok ? 0 : 1;
     }
 

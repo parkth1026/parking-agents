@@ -699,3 +699,81 @@ test("AC-4: dual-platform (Windows + macOS/POSIX) path resolution, env overrides
     rmSync(sandbox, { recursive: true, force: true });
   }
 });
+
+test("Issue #269: pskills adopt supports --dry-run preview and lossless adoption of foreign link & foreign dir", () => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-adopt-269-"));
+  const fakeHome = join(sandboxRoot, "home");
+  const extStore = join(sandboxRoot, "external-store", "ext-skill");
+  mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+  mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+  const sharedSkills = join(fakeHome, ".agents", "skills");
+  const claudeSkills = join(fakeHome, ".claude", "skills");
+  mkdirSync(sharedSkills, { recursive: true });
+  mkdirSync(claudeSkills, { recursive: true });
+  mkdirSync(extStore, { recursive: true });
+
+  const extMd = "---\nname: ext-skill\ndescription: External symlinked skill\n---\n# Ext Skill\n";
+  writeFileSync(join(extStore, "SKILL.md"), extMd, "utf8");
+  writeFileSync(join(extStore, "tool.mjs"), "export const ok = true;\n", "utf8");
+  symlinkSync(extStore, join(sharedSkills, "ext-skill"), process.platform === "win32" ? "junction" : "dir");
+
+  const dirSkillPath = join(claudeSkills, "local-dir-skill");
+  mkdirSync(dirSkillPath, { recursive: true });
+  writeFileSync(
+    join(dirSkillPath, "SKILL.md"),
+    "---\nname: local-dir-skill\ndescription: Unmanaged directory skill\n---\nBody\n",
+    "utf8",
+  );
+
+  const env = makeIsolatedEnv(fakeHome);
+
+  try {
+    // Before adopt: doctor reports 2 foreign entries
+    const beforeDoc = runPskills(["doctor", "--json"], { env });
+    assert.equal(beforeDoc.status, 1);
+    const beforeDocJson = JSON.parse(beforeDoc.stdout);
+    assert.equal(beforeDocJson.foreignEntries.length, 2);
+
+    // 1. Dry-run preview: zero disk mutation, returns structured inspectForeign metadata
+    const dryRes = runPskills(["adopt", "--skills", "ext-skill", "--dry-run", "--json"], { env });
+    assert.equal(dryRes.status, 0, dryRes.stderr);
+    const dryJson = JSON.parse(dryRes.stdout);
+    assert.equal(dryJson.schemaVersion, 1);
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.command, "adopt");
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.targets.length, 1);
+    assert.deepEqual(dryJson.targets[0].adopted, ["ext-skill"]);
+    assert.equal(dryJson.targets[0].entries[0].kind, "foreign-link");
+    assert.equal(dryJson.targets[0].entries[0].declaredName, "ext-skill");
+    assert.equal(dryJson.targets[0].entries[0].description, "External symlinked skill");
+    assert.equal(existsSync(join(sharedSkills, "ext-skill", ".skill-receipt.json")), false, "dry-run must not mutate disk");
+
+    // 2. Actual adopt of both foreign-link and foreign-dir
+    const adoptRes = runPskills(["adopt", "--skills", "ext-skill,local-dir-skill", "--json"], { env });
+    assert.equal(adoptRes.status, 0, adoptRes.stderr);
+    const adoptJson = JSON.parse(adoptRes.stdout);
+    assert.equal(adoptJson.ok, true);
+    assert.equal(adoptJson.dryRun, false);
+    assert.equal(adoptJson.targets.length, 2);
+
+    // External symlink target remains 100% untouched (no receipt written into external store)
+    assert.equal(existsSync(join(extStore, ".skill-receipt.json")), false);
+    assert.equal(readFileSync(join(extStore, "SKILL.md"), "utf8"), extMd);
+    // Adopted targets now carry valid local: receipts
+    const extReceipt = JSON.parse(readFileSync(join(sharedSkills, "ext-skill", ".skill-receipt.json"), "utf8"));
+    assert.match(extReceipt.source, /^local:[a-f0-9]{64}\/ext-skill$/);
+    assert.equal(extReceipt.sourceRef, "adopted");
+
+    // 3. Post-adopt doctor reports 0 foreign entries and healthy: true
+    const afterDoc = runPskills(["doctor", "--json"], { env });
+    assert.equal(afterDoc.status, 0, `expected healthy doctor after adopt, got: ${afterDoc.stdout}\n${afterDoc.stderr}`);
+    const afterDocJson = JSON.parse(afterDoc.stdout);
+    assert.equal(afterDocJson.healthy, true);
+    assert.deepEqual(afterDocJson.foreignEntries, []);
+    assert.deepEqual(afterDocJson.driftedCopies, []);
+    assert.equal(afterDocJson.summary.syncedCopies, 2);
+  } finally {
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  }
+});

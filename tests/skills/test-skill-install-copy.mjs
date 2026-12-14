@@ -25,9 +25,11 @@ import {
   RECEIPT_FILE,
   STATE_DIR,
   archiveSkill,
+  adoptSkill,
   artifactHash,
   installSkill,
   inspect,
+  inspectForeign,
   planInstall,
   readReceipt,
   recover,
@@ -1381,4 +1383,273 @@ describe("link migration", () => {
       assert.notEqual(readFileSync(join(dir, "SKILL.md"), "utf8"), "after");
     });
   }
+});
+
+describe("Issue #269: inspectForeign & adoptSkill", () => {
+  test("(a) adopts external symlink/junction into managed copy without touching external source bytes", () => {
+    const targetRoot = hosts.hostA;
+    mkdirSync(targetRoot, { recursive: true });
+    const extDir = join(srcRoot, "external-tool-store", "ext-link-skill");
+    const skillMd = "---\nname: ext-link-skill\ndescription: External linked skill\n---\n# Ext Link\n";
+    writeTree(extDir, {
+      "SKILL.md": skillMd,
+      "scripts/helper.mjs": "export const x = 42;\n",
+    });
+    const beforeExtScan = scanTree(extDir);
+    const linkPath = join(targetRoot, "ext-link-skill");
+    symlinkSync(extDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+
+    const info = inspectForeign(targetRoot, "ext-link-skill");
+    assert.equal(info.kind, "foreign-link");
+    assert.equal(info.adoptable, true);
+    assert.deepEqual(info.reasons, []);
+    assert.equal(info.declaredName, "ext-link-skill");
+    assert.equal(info.description, "External linked skill");
+    assert.equal(info.skillMdText, skillMd);
+    assert.ok(info.linkTarget);
+    assert.equal(fs.realpathSync.native(info.resolvedTarget), fs.realpathSync.native(extDir));
+    assert.equal(info.files.length, 2);
+    assert.equal(
+      info.totalBytes,
+      Buffer.byteLength(skillMd) + Buffer.byteLength("export const x = 42;\n"),
+    );
+    assert.match(info.preview, /^sha256:[a-f0-9]{64}$/);
+
+    const adopted = adoptSkill({
+      targetRoot,
+      name: "ext-link-skill",
+      expectedPreview: info.preview,
+    });
+    assert.equal(adopted.action, "adopted");
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(linkPath).isDirectory(), true);
+
+    const receipt = readReceipt(linkPath, targetRoot, "ext-link-skill");
+    assert.ok(receipt, "adopted copy must have a valid receipt");
+    assert.equal(receipt.tier, 3);
+    assert.equal(receipt.sourceRef, "adopted");
+    const physExt = fs.realpathSync.native(extDir);
+    const expectedSource =
+      "local:" +
+      createHash("sha256").update(physExt).digest("hex") +
+      "/ext-link-skill";
+    assert.equal(receipt.source, expectedSource);
+
+    // Link itself was moved to .skills-previous-links
+    assert.ok(adopted.backup.includes(".skills-previous-links"));
+    assert.equal(fs.lstatSync(adopted.backup).isSymbolicLink(), true);
+
+    // External source directory is 100% untouched byte-for-byte (no .skill-receipt.json leaked)
+    assert.equal(existsSync(join(extDir, RECEIPT_FILE)), false);
+    assert.deepEqual(scanTree(extDir), beforeExtScan);
+
+    // Transaction log records op: "adopt"
+    const logRows = readFileSync(join(targetRoot, STATE_DIR, "log.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(logRows.at(-1).op, "adopt");
+    assert.equal(logRows.at(-1).name, "ext-link-skill");
+  });
+
+  test("(b) adopts unmanaged foreign-dir with preserved backup in .skill-install/backup", () => {
+    const targetRoot = hosts.hostA;
+    const rawDir = join(targetRoot, "handcrafted-skill");
+    const body = "---\nname: handcrafted-skill\ndescription: Handcrafted local skill\n---\nHello world\n";
+    writeTree(rawDir, {
+      "SKILL.md": body,
+      "references/guide.md": "step 1\n",
+    });
+
+    const info = inspectForeign(targetRoot, "handcrafted-skill");
+    assert.equal(info.kind, "foreign-dir");
+    assert.equal(info.adoptable, true);
+    assert.deepEqual(info.reasons, []);
+    assert.equal(info.declaredName, "handcrafted-skill");
+    assert.equal(info.description, "Handcrafted local skill");
+    assert.equal(info.linkTarget, null);
+    assert.equal(info.resolvedTarget, null);
+    assert.equal(info.files.length, 2);
+
+    const adopted = adoptSkill({
+      targetRoot,
+      name: "handcrafted-skill",
+      expectedPreview: info.preview,
+    });
+    assert.equal(adopted.action, "adopted");
+    const receipt = readReceipt(rawDir, targetRoot, "handcrafted-skill");
+    assert.ok(receipt);
+    assert.equal(receipt.tier, 3);
+    assert.equal(receipt.sourceRef, "adopted");
+    const expectedSource =
+      "local:" +
+      createHash("sha256").update(resolve(targetRoot, "handcrafted-skill")).digest("hex") +
+      "/handcrafted-skill";
+    assert.equal(receipt.source, expectedSource);
+
+    // Original pre-adopt directory preserved in backup without receipt
+    assert.ok(adopted.backup && existsSync(join(adopted.backup, "SKILL.md")));
+    assert.equal(existsSync(join(adopted.backup, RECEIPT_FILE)), false);
+    assert.equal(readFileSync(join(adopted.backup, "references", "guide.md"), "utf8"), "step 1\n");
+  });
+
+  test("(c) rejects missing SKILL.md, dangling link, nested symlink, and stale expectedPreview; caps huge SKILL.md safely", () => {
+    const targetRoot = hosts.hostA;
+    mkdirSync(targetRoot, { recursive: true });
+
+    // Missing SKILL.md
+    writeTree(join(targetRoot, "no-md"), { "README.md": "not a skill\n" });
+    const noMd = inspectForeign(targetRoot, "no-md");
+    assert.equal(noMd.adoptable, false);
+    assert.ok(noMd.reasons.some((r) => /SKILL\.md/i.test(r)));
+    assert.equal(adoptSkill({ targetRoot, name: "no-md" }).action, "blocked");
+
+    // Dangling link
+    symlinkSync(
+      join(srcRoot, "nonexistent-target"),
+      join(targetRoot, "dead-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const dead = inspectForeign(targetRoot, "dead-link");
+    assert.equal(dead.kind, "broken-link");
+    assert.equal(dead.adoptable, false);
+    assert.equal(adoptSkill({ targetRoot, name: "dead-link" }).action, "blocked");
+
+    // Nested symlink inside foreign skill directory
+    const nestedDir = join(targetRoot, "nested-link-skill");
+    const someTarget = join(srcRoot, "some-target");
+    writeTree(someTarget, { "secret.txt": "nope" });
+    writeTree(nestedDir, { "SKILL.md": "---\nname: nested-link-skill\n---\n" });
+    symlinkSync(someTarget, join(nestedDir, "sublink"), process.platform === "win32" ? "junction" : "dir");
+    const nestedInfo = inspectForeign(targetRoot, "nested-link-skill");
+    assert.equal(nestedInfo.adoptable, false);
+    assert.ok(nestedInfo.reasons.length > 0);
+    assert.equal(adoptSkill({ targetRoot, name: "nested-link-skill" }).action, "blocked");
+
+    // Stale expectedPreview & >64KiB SKILL.md preview cap
+    const bigSkillDir = join(targetRoot, "big-skill");
+    const hugeMd = "---\nname: big-skill\ndescription: Large markdown\n---\n" + "知".repeat(30000);
+    writeTree(bigSkillDir, { "SKILL.md": hugeMd });
+    const bigInfo = inspectForeign(targetRoot, "big-skill");
+    assert.equal(bigInfo.adoptable, true);
+    assert.ok(Buffer.byteLength(bigInfo.skillMdText, "utf8") <= 64 * 1024);
+    assert.equal(bigInfo.skillMdText.includes("\uFFFD"), false, "UTF-8 truncation must not split multibyte char");
+
+    writeFileSync(join(bigSkillDir, "extra.md"), "concurrent edit\n");
+    const staleRes = adoptSkill({ targetRoot, name: "big-skill", expectedPreview: bigInfo.preview });
+    assert.equal(staleRes.action, "blocked");
+    assert.match(staleRes.reasons[0], /preview changed; inspect again/);
+    assert.equal(existsSync(join(bigSkillDir, RECEIPT_FILE)), false);
+  });
+
+  test("(d) post-adopt local: copy reports synced via inspect(..., null), local-changed on edit, and survives sync-set", () => {
+    const targetRoot = hosts.hostA;
+    const repo = join(srcRoot, "fake-repo");
+    const repoSkillDir = join(repo, "skills", "pub", "official-skill");
+    writeTree(repoSkillDir, { "SKILL.md": "---\nname: official-skill\n---\nofficial\n" });
+    writeTree(repo, {
+      "config/skill-manifest.json": JSON.stringify({ "skills/pub/official-skill": ["SKILL.md"] }),
+      "config/skill-lifecycle.json": JSON.stringify({ schemaVersion: 1, retired: [] }),
+    });
+    const official = resolveSkillDir(repoSkillDir, { root: repo });
+    assert.equal(installSkill({ targetRoot, skill: official, root: repo }).action, "installed");
+
+    // Adopt a foreign skill in the same targetRoot
+    const foreignDir = join(targetRoot, "my-adopted");
+    writeTree(foreignDir, { "SKILL.md": "---\nname: my-adopted\n---\nadopted v1\n" });
+    const pre = inspectForeign(targetRoot, "my-adopted");
+    assert.equal(adoptSkill({ targetRoot, name: "my-adopted", expectedPreview: pre.preview }).action, "adopted");
+
+    // inspect(..., null) treats standalone local: copy as synced (NOT unavailable)
+    const stClean = inspect(targetRoot, "my-adopted", null, undefined, { root: repo });
+    assert.equal(stClean.kind, "managed");
+    assert.equal(stClean.state, "synced");
+    assert.deepEqual(stClean.states, []);
+    assert.ok(stClean.allowedActions.includes("uninstall"));
+
+    // status({ targetRoot }) without passing `my-adopted` in skills also discovers it as synced
+    const allRows = status({ targetRoot, skills: [official] });
+    const adoptedRow = allRows.find((r) => r.name === "my-adopted");
+    assert.ok(adoptedRow);
+    assert.equal(adoptedRow.state, "synced");
+
+    // copyBatch({ verb: "sync-set" }) NEVER sweeps adopted local: copies
+    const batch = copyBatch({
+      target: targetRoot,
+      all: [official],
+      selected: ["official-skill"],
+      verb: "sync-set",
+      root: repo,
+    });
+    assert.deepEqual(batch.removed, []);
+    assert.equal(existsSync(join(targetRoot, "my-adopted", "SKILL.md")), true);
+
+    // Local edit transitions inspect(..., null) to local-changed and blocks unforced uninstall
+    writeFileSync(join(targetRoot, "my-adopted", "SKILL.md"), "---\nname: my-adopted\n---\nlocal edit\n");
+    const stEdited = inspect(targetRoot, "my-adopted", null, undefined, { root: repo });
+    assert.equal(stEdited.state, "local-changed");
+    assert.equal(uninstallSkill({ targetRoot, name: "my-adopted", root: repo }).action, "blocked");
+
+    // Restoring original bytes returns to synced and allows clean uninstall
+    writeFileSync(join(targetRoot, "my-adopted", "SKILL.md"), "---\nname: my-adopted\n---\nadopted v1\n");
+    const stRestored = inspect(targetRoot, "my-adopted", null, undefined, { root: repo });
+    assert.equal(stRestored.state, "synced");
+    assert.equal(
+      uninstallSkill({ targetRoot, name: "my-adopted", expectedPreview: stRestored.preview, root: repo }).action,
+      "uninstalled",
+    );
+  });
+
+  test("(e) crash recovery rolls forward cleanly for both foreign-link and foreign-dir adoption", () => {
+    const targetRoot = hosts.hostA;
+    mkdirSync(targetRoot, { recursive: true });
+
+    // 1. foreign-dir crash at after-backup -> recover rolls forward
+    const fDir = join(targetRoot, "crash-dir");
+    writeTree(fDir, { "SKILL.md": "---\nname: crash-dir\n---\nv1\n" });
+    const procDir = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { adoptSkill } from "./scripts/skill-install-copy.mjs"; adoptSkill(${JSON.stringify({ targetRoot, name: "crash-dir" })});`,
+      ],
+      {
+        cwd: resolve(dirname(script), ".."),
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, SKILL_INSTALL_COPY_CRASH_AT: "after-backup" },
+      },
+    );
+    assert.equal(procDir.status, 86, procDir.stderr);
+    const recDir = recover({ targetRoot });
+    assert.deepEqual(recDir.pending, []);
+    assert.deepEqual(recDir.actions, [{ name: "crash-dir", result: "rolled-forward" }]);
+    assert.equal(inspect(targetRoot, "crash-dir", null).state, "synced");
+
+    // 2. foreign-link crash at after-backup -> recover rolls forward while keeping link backup & leaving ext source untouched
+    const extSrc = join(srcRoot, "crash-ext-src");
+    writeTree(extSrc, { "SKILL.md": "---\nname: crash-link\n---\next\n" });
+    symlinkSync(extSrc, join(targetRoot, "crash-link"), process.platform === "win32" ? "junction" : "dir");
+    const procLink = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { adoptSkill } from "./scripts/skill-install-copy.mjs"; adoptSkill(${JSON.stringify({ targetRoot, name: "crash-link" })});`,
+      ],
+      {
+        cwd: resolve(dirname(script), ".."),
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, SKILL_INSTALL_COPY_CRASH_AT: "after-backup" },
+      },
+    );
+    assert.equal(procLink.status, 86, procLink.stderr);
+    const recLink = recover({ targetRoot });
+    assert.deepEqual(recLink.pending, []);
+    assert.deepEqual(recLink.actions, [{ name: "crash-link", result: "rolled-forward" }]);
+    assert.equal(inspect(targetRoot, "crash-link", null).state, "synced");
+    assert.equal(existsSync(join(extSrc, RECEIPT_FILE)), false);
+  });
 });

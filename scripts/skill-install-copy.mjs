@@ -83,6 +83,55 @@ function validateName(name) {
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 const byUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+const MAX_SKILL_MD_BYTES = 64 * 1024;
+
+function capUtf8(buf, maxBytes = MAX_SKILL_MD_BYTES) {
+  if (buf.length <= maxBytes) return { text: buf.toString("utf8"), truncated: false };
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return { text: buf.subarray(0, end).toString("utf8"), truncated: true };
+}
+
+function parseSkillMdMeta(mdText) {
+  const clean = String(mdText ?? "").replace(/^\uFEFF/, "");
+  const fmMatch = clean.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch) return { declaredName: null, description: null };
+  const lines = fmMatch[1].split(/\r?\n/);
+  const readKey = (key) => {
+    const re = new RegExp(`^${key}:\\s*(.*)$`);
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = lines[i].match(re);
+      if (!m) continue;
+      const inline = m[1].trim();
+      if (inline && !/^[|>][-+]?$/.test(inline)) {
+        return inline.replace(/^["']|["']$/g, "").trim() || null;
+      }
+      const block = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (/^[a-zA-Z0-9_-]+:/.test(lines[j])) break;
+        const trimmed = lines[j].trim();
+        if (trimmed) block.push(trimmed);
+      }
+      return block.join(" ").replace(/^["']|["']$/g, "").trim() || null;
+    }
+    return null;
+  };
+  return { declaredName: readKey("name"), description: readKey("description") };
+}
+
+function stripWinPrefix(raw) {
+  const s = String(raw ?? "");
+  if (/^(?:\\\\\?|\\\?\?)\\UNC\\/i.test(s)) return "\\\\" + s.replace(/^(?:\\\\\?|\\\?\?)\\UNC\\/i, "");
+  return s.replace(/^(?:\\\\\?|\\\?\?)\\/, "");
+}
+
+function resolveLinkPath(linkPath, rawTarget) {
+  const cleaned = stripWinPrefix(rawTarget);
+  if (/^\\\\[^\\]+\\[^\\]+/.test(cleaned) || /^[a-zA-Z]:[\\/]/.test(cleaned) || isAbsolute(cleaned)) {
+    return resolve(cleaned);
+  }
+  return resolve(dirname(linkPath), cleaned);
+}
 
 // --- hashing -----------------------------------------------------------------
 
@@ -185,6 +234,12 @@ function matches(dir, root, name, expected) {
   if (!expected || entryKind(dir) !== "dir") return false;
   const receipt = readReceipt(dir, root, name);
   return receipt && snapshot(receipt, scanTree(dir, { strict: false })) === expected;
+}
+
+function matchesUnmanagedDir(dir, expectedArtifact) {
+  if (!expectedArtifact || entryKind(dir) !== "dir" || entryKind(join(dir, RECEIPT_FILE)) !== "absent") return false;
+  const tree = scanTree(dir, { strict: false });
+  return !tree.irregular.length && !tree.busy.length && tree.artifact === expectedArtifact;
 }
 
 function changes(before, after, busy = []) {
@@ -325,6 +380,9 @@ function preservedFilesFor(receiptSource, root = repoRoot) {
   return new Set(list.filter(p => safePath(p)));
 }
 
+const isAdoptedLocal = (receipt) =>
+  Boolean(receipt?.source?.startsWith("local:") && receipt?.sourceRef === "adopted");
+
 // Pass one new Map per read-only refresh across all target locations.
 // Mutations never accept that cache.
 export function inspect(targetRoot, name, skill = null, cache, { root } = {}) {
@@ -337,12 +395,16 @@ export function inspect(targetRoot, name, skill = null, cache, { root } = {}) {
   try {
     const kind = entryKind(installDir);
     const receipt = kind === "dir" ? readReceipt(installDir) : null;
+    const standaloneLocal = !skill && isAdoptedLocal(receipt);
     const selected = (receipt?.included?.length || receipt?.excluded?.length) && receipt.source === skill?.source
       ? { ...skill, previousIncludes: receipt.included, previousExcludes: receipt.excluded } : skill;
-    const src = skill && overlapsSource(targetRoot, skill)
-      ? { error: "source and installation overlap" } : sourceManifest(selected, cache);
+    const src = standaloneLocal
+      ? {}
+      : skill && overlapsSource(targetRoot, skill)
+        ? { error: "source and installation overlap" } : sourceManifest(selected, cache);
     st.publication = src;
-    st.sourceArtifact = src.error ? null : src.artifact;
+    st.sourceArtifact = src.error ? null : (src.artifact ?? null);
+    if (standaloneLocal) st.localAdopted = true;
     if (src.delegated) return { ...st, kind: "delegated", state: "delegated", allowedActions: [] };
     if (kind === "absent") {
       st.states.push(DRIFT.MISSING);
@@ -395,6 +457,10 @@ function compare(st, skill, actual, root = repoRoot) {
   if (st.unknown.length) st.states.push(DRIFT.UNKNOWN_FILES);
   st.localChanged = st.states.length > 0;
   if (skill && (skill.source !== receipt.source || skill.name !== st.name)) st.sourceMismatch = skill.source;
+  if (!skill && isAdoptedLocal(receipt)) {
+    st.aligned = !st.localChanged && !actual.irregular.length && !actual.busy.length;
+    return;
+  }
   if (src.error || st.sourceMismatch) {
     st.states.push(DRIFT.SOURCE_UNREACHABLE);
     return;
@@ -410,6 +476,168 @@ function compare(st, skill, actual, root = repoRoot) {
 
 /** Local drift that a replacement or removal would destroy irrecoverably. */
 const destroysLocalBytes = (st) => st.modified.length > 0 || st.unknown.length > 0;
+
+/** Read-only inspection of a foreign link/directory candidate for adoption (#269). */
+export function inspectForeign(targetRoot, name) {
+  validateName(name);
+  const root = resolve(targetRoot);
+  const installDir = join(root, name);
+  const res = {
+    name,
+    installDir,
+    kind: "absent",
+    adoptable: false,
+    reasons: [],
+    linkTarget: null,
+    resolvedTarget: null,
+    declaredName: null,
+    description: null,
+    skillMdText: null,
+    skillMdTruncated: false,
+    files: [],
+    totalBytes: 0,
+    artifact: null,
+    busy: [],
+    preview: "",
+  };
+  const finalize = () => {
+    res.preview =
+      "sha256:" +
+      sha256(
+        JSON.stringify([
+          res.installDir,
+          res.name,
+          res.kind,
+          res.adoptable,
+          res.reasons,
+          res.linkTarget,
+          res.resolvedTarget,
+          res.artifact,
+        ]),
+      );
+    return res;
+  };
+
+  let ek;
+  try {
+    ek = entryKind(installDir);
+  } catch (err) {
+    res.kind = "anomaly";
+    res.reasons.push(err.message);
+    if (BUSY_CODES.has(err.code)) res.busy.push(name);
+    return finalize();
+  }
+
+  if (ek === "absent") {
+    res.kind = "absent";
+    res.reasons.push("entry does not exist");
+    return finalize();
+  }
+
+  let scanDir = null;
+  if (ek === "link") {
+    res.linkTarget = readlinkSync(installDir);
+    res.resolvedTarget = resolveLinkPath(installDir, res.linkTarget);
+    let realTarget;
+    try {
+      realTarget = resolve(realpathSync.native(installDir));
+      res.resolvedTarget = realTarget;
+    } catch (err) {
+      res.kind = "broken-link";
+      res.reasons.push(err.code === "ENOENT" ? "dangling link target" : err.message);
+      return finalize();
+    }
+    let targetSt;
+    try {
+      targetSt = statSync(realTarget);
+    } catch (err) {
+      res.kind = "broken-link";
+      res.reasons.push(err.message);
+      return finalize();
+    }
+    if (!targetSt.isDirectory()) {
+      res.kind = "broken-link";
+      res.reasons.push("link target is not a directory");
+      return finalize();
+    }
+    if (entryKind(join(realTarget, "SKILL.md")) === "absent") {
+      res.kind = "broken-link";
+      res.reasons.push("missing SKILL.md");
+      return finalize();
+    }
+    res.kind = "foreign-link";
+    const physRoot = physical(root);
+    const insideDir = (base, candidate) => {
+      const rel = relative(base, candidate);
+      return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep));
+    };
+    if (insideDir(realTarget, physRoot) || insideDir(physRoot, realTarget)) {
+      res.reasons.push("link target overlaps target directory");
+    }
+    scanDir = realTarget;
+  } else if (ek === "dir") {
+    const receipt = readReceipt(installDir, root, name);
+    if (receipt) {
+      res.kind = "managed";
+      res.reasons.push("already managed by this installer");
+      return finalize();
+    }
+    if (entryKind(join(installDir, RECEIPT_FILE)) !== "absent") {
+      res.kind = "anomaly";
+      res.reasons.push(`contains invalid ${RECEIPT_FILE}`);
+      return finalize();
+    }
+    if (entryKind(join(installDir, "SKILL.md")) === "absent") {
+      res.kind = "anomaly";
+      res.reasons.push("missing SKILL.md");
+      return finalize();
+    }
+    res.kind = "foreign-dir";
+    scanDir = installDir;
+  } else {
+    res.kind = "anomaly";
+    res.reasons.push("entry is not a directory or link");
+    return finalize();
+  }
+
+  const tree = scanTree(scanDir, { strict: false });
+  res.files = tree.files;
+  res.totalBytes = tree.files.reduce((sum, f) => sum + f.size, 0);
+  res.artifact = tree.artifact;
+  res.busy = [...tree.busy];
+
+  if (!tree.files.some((f) => f.path === "SKILL.md")) {
+    res.reasons.push("missing regular SKILL.md");
+  } else {
+    try {
+      const rawMd = readFileSync(join(scanDir, "SKILL.md"));
+      const capped = capUtf8(rawMd);
+      res.skillMdText = capped.text;
+      res.skillMdTruncated = capped.truncated;
+      const meta = parseSkillMdMeta(capped.text);
+      res.declaredName = meta.declaredName;
+      res.description = meta.description;
+    } catch (err) {
+      if (BUSY_CODES.has(err.code)) {
+        if (!res.busy.includes("SKILL.md")) res.busy.push("SKILL.md");
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  for (const f of tree.files) {
+    if (!safePath(f.path)) res.reasons.push(`unsafe file path: ${f.path}`);
+  }
+  if (tree.irregular.length > 0) {
+    res.reasons.push(`contains non-regular entries: ${tree.irregular.join(", ")}`);
+  }
+  if (res.busy.length > 0) {
+    res.reasons.push(`files in use: ${res.busy.join(", ")}`);
+  }
+  res.adoptable = res.reasons.length === 0;
+  return finalize();
+}
 
 export function status({ targetRoot, hosts, host, skills = [], names = [], cache = new Map(), discover = true }) {
   targetRoot = resolveTarget({ targetRoot, hosts, host });
@@ -627,7 +855,7 @@ function writeJournal(path, transaction) {
 
 function validJournal(j, file) {
   if (j?.schemaVersion !== SCHEMA_VERSION || file !== j.name + ".json" ||
-      !["install", "update", "repair", "uninstall", "migrate"].includes(j.op) ||
+      !["install", "update", "repair", "uninstall", "migrate", "adopt"].includes(j.op) ||
       !HASH_RE.test(j.artifact) || typeof j.keepBackup !== "boolean") return false;
   const { checksum, ...transaction } = j;
   if (sha256(JSON.stringify(transaction)) !== checksum) return false;
@@ -637,6 +865,11 @@ function validJournal(j, file) {
       !/^[a-z0-9]+-[a-f0-9]{8}$/.test(id.slice(j.name.length + 1))) return false;
   if (j.op === "migrate") return j.staged === id && j.backup === id && j.keepBackup &&
     typeof j.link === "string" && j.link.length > 0 && HASH_RE.test(j.after);
+  if (j.op === "adopt") {
+    if (j.staged !== id || j.backup !== id || !j.keepBackup || !HASH_RE.test(j.after)) return false;
+    if (j.link !== undefined) return typeof j.link === "string" && j.link.length > 0 && j.before === null;
+    return HASH_RE.test(j.before);
+  }
   const removes = j.op === "uninstall";
   const creates = j.op === "install";
   return j.staged === (removes ? null : id) && j.backup === (creates ? null : id) &&
@@ -675,13 +908,20 @@ export function retireLink({ targetRoot, name, link }) {
 function recoverOne(root, j) {
   const target = join(root, j.name);
   const staged = j.staged && stateDir(root, "staging", j.staged);
-  const backup = j.op === "migrate" ? linkBackup(root, j.backup) : j.backup && stateDir(root, j.op === "uninstall" ? "trash" : "backup", j.backup);
+  const isLinkOp = j.op === "migrate" || (j.op === "adopt" && Boolean(j.link));
+  const isAdoptDir = j.op === "adopt" && !j.link;
+  const backup = isLinkOp ? linkBackup(root, j.backup) : j.backup && stateDir(root, j.op === "uninstall" ? "trash" : "backup", j.backup);
   const hasTarget = entryKind(target) !== "absent";
   const hasStage = staged && entryKind(staged) !== "absent";
   const hasBackup = backup && entryKind(backup) !== "absent";
-  const valid = (dir, expected) => j.op === "migrate" && expected === j.before
-    ? sameLink(dir, j.link) : matches(dir, root, j.name, expected);
-  if (j.op === "migrate" && !hasBackup && hasTarget && !sameLink(target, j.link)) return null;
+  const valid = (dir, expected) => {
+    if (expected === j.before) {
+      if (isLinkOp) return sameLink(dir, j.link);
+      if (isAdoptDir) return matchesUnmanagedDir(dir, j.before);
+    }
+    return matches(dir, root, j.name, expected);
+  };
+  if (isLinkOp && !hasBackup && hasTarget && !sameLink(target, j.link)) return null;
   if (hasBackup && !valid(backup, j.before)) return null;
   if (hasStage && !valid(staged, j.after)) return null;
 
@@ -935,6 +1175,147 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
   });
 }
 
+/**
+ * Adopt a foreign symlink/junction or unmanaged skill directory into an
+ * independent managed copy with a `local:` receipt (#269).
+ * External symlink targets are never mutated byte-for-byte.
+ */
+export function adoptSkill({ targetRoot, hosts, host = null, name, expectedPreview }) {
+  validateName(name);
+  targetRoot = resolveTarget({ targetRoot, hosts, host });
+  if (!existsSync(targetRoot)) {
+    return expectedPreview !== undefined ? stale(name) : { name, action: "blocked", reasons: ["entry does not exist"] };
+  }
+  return withLock(targetRoot, name, () => {
+    const foreign = inspectForeign(targetRoot, name);
+    if (expectedPreview !== undefined && foreign.preview !== expectedPreview) return stale(name);
+    if (!foreign.adoptable) {
+      if (foreign.busy.length) {
+        return { name, action: "deferred", reasons: foreign.reasons, code: "EBUSY" };
+      }
+      return { name, action: "blocked", reasons: foreign.reasons.length ? foreign.reasons : [`cannot adopt ${foreign.kind}`] };
+    }
+
+    const isLink = foreign.kind === "foreign-link";
+    const target = join(targetRoot, name);
+    const physicalSourceDir = isLink ? resolve(realpathSync.native(target)) : resolve(targetRoot, name);
+    const source = isLink
+      ? `local:${sha256(physicalSourceDir)}/${basename(physicalSourceDir)}`
+      : `local:${sha256(physicalSourceDir)}/${name}`;
+    const copyFromDir = isLink ? physicalSourceDir : target;
+
+    const receipt = {
+      schemaVersion: SCHEMA_VERSION,
+      installer: INSTALLER_ID,
+      name,
+      tier: 3,
+      source,
+      sourceRef: "adopted",
+      target: { root: resolve(targetRoot), host },
+      hashes: { upstream: null, rules: null, artifact: foreign.artifact },
+      files: foreign.files,
+      included: [],
+      excluded: [],
+      installedAt: new Date().toISOString(),
+    };
+
+    const id = `${name}-${token()}`;
+    const staged = stateDir(targetRoot, "staging", id);
+    mkdirSync(staged, { recursive: true });
+    let stagedScan;
+    try {
+      copyTree(copyFromDir, staged, foreign.files);
+      stagedScan = scanTree(staged, { strict: false });
+      const recheck = inspectForeign(targetRoot, name);
+      if (
+        recheck.preview !== foreign.preview ||
+        stagedScan.artifact !== foreign.artifact ||
+        stagedScan.irregular.length ||
+        stagedScan.busy.length
+      ) {
+        rmSync(staged, { recursive: true, force: true });
+        return stale(name);
+      }
+      writeFileSync(join(staged, RECEIPT_FILE), JSON.stringify(receipt, null, 2) + "\n");
+    } catch (err) {
+      rmSync(staged, { recursive: true, force: true });
+      if (BUSY_CODES.has(err.code)) return { name, action: "deferred", reasons: ["in use; entry kept"], code: err.code };
+      if (err.code === "ENOENT") return stale(name);
+      throw err;
+    }
+
+    const journal = stateDir(targetRoot, "journal", `${name}.json`);
+    const transaction = {
+      schemaVersion: SCHEMA_VERSION,
+      op: "adopt",
+      name,
+      staged: id,
+      backup: id,
+      keepBackup: true,
+      source,
+      sourceRef: "adopted",
+      artifact: foreign.artifact,
+      ...(isLink ? { link: foreign.linkTarget } : {}),
+      before: isLink ? null : foreign.artifact,
+      after: snapshot(receipt, stagedScan),
+    };
+    writeJournal(journal, transaction);
+
+    const backup = isLink ? linkBackup(targetRoot, id) : stateDir(targetRoot, "backup", id);
+    mkdirSync(dirname(backup), { recursive: true });
+    const err = tryRename(target, backup);
+    if (err) {
+      rmSync(staged, { recursive: true, force: true });
+      rmSync(journal, { force: true });
+      if (BUSY_CODES.has(err.code)) {
+        return { name, action: "deferred", reasons: [`entry kept: ${err.code} renaming original entry`], code: err.code };
+      }
+      throw err;
+    }
+    crashPoint("after-backup");
+    if (isLink ? !sameLink(backup, transaction.link) : !matchesUnmanagedDir(backup, transaction.before)) {
+      renameSync(backup, target);
+      rmSync(staged, { recursive: true });
+      unlinkSync(journal);
+      return { name, action: "blocked", reasons: ["entry changed during staging"] };
+    }
+
+    const swapErr = trySwapStaged(staged, target);
+    if (swapErr) {
+      const back = tryRename(backup, target);
+      if (back) {
+        return {
+          name,
+          action: "blocked",
+          reasons: [`swap failed (${swapErr.code}) and rollback failed (${back.code}); journal kept for recover`],
+        };
+      }
+      rmSync(staged, { recursive: true, force: true });
+      rmSync(journal, { force: true });
+      if (BUSY_CODES.has(swapErr.code)) {
+        return { name, action: "deferred", reasons: [`entry kept: ${swapErr.code} moving adopted copy into place`], code: swapErr.code };
+      }
+      throw swapErr;
+    }
+    crashPoint("after-swap");
+    logCommit(targetRoot, transaction);
+    rmSync(journal, { force: true });
+    return {
+      name,
+      action: "adopted",
+      kind: foreign.kind,
+      source,
+      reasons: [],
+      artifact: foreign.artifact,
+      installedSnapshot: transaction.after,
+      backup,
+      ...(isLink
+        ? { linkTarget: foreign.linkTarget, resolvedTarget: foreign.resolvedTarget }
+        : { backupArtifact: transaction.before }),
+    };
+  });
+}
+
 export function relocateBackupDir({ backupSrc, backupDest, targetRoot, name, expectedSnapshot }) {
   const src = resolve(backupSrc);
   const dest = resolve(backupDest);
@@ -1013,8 +1394,8 @@ export function archiveSkill({ targetRoot, hosts, host, name, backupDest = null,
   return withLock(targetRoot, name, () => {
     const st = inspect(targetRoot, name, null, undefined, { root });
     if (expectedPreview !== undefined && st.preview !== expectedPreview) return stale(name);
-    if (st.kind !== "managed" || !st.retired) {
-      return { name, action: "blocked", reasons: ["仅已退役的受管副本可执行备份归档"] };
+    if (st.kind !== "managed" || (!st.retired && !st.localAdopted)) {
+      return { name, action: "blocked", reasons: ["仅已退役或本地接管的受管副本可执行备份归档"] };
     }
     if (!st.localChanged && !st.preservedUserFiles?.length) {
       return { name, action: "blocked", reasons: ["无本地修改的退役副本请直接执行卸载"] };
