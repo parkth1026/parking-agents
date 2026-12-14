@@ -1,8 +1,14 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { posix, win32 } from "node:path";
 
-export const userHome = () => process.env.PARKING_AGENTS_HOME || homedir();
+export function userHome(env = process.env, platform = process.platform) {
+  if (env === process.env) return process.env.PARKING_AGENTS_HOME || homedir();
+  const explicit = env?.PARKING_AGENTS_HOME?.trim();
+  if (explicit) return explicit;
+  const primary = platform === "win32" ? env?.USERPROFILE?.trim() || env?.HOME?.trim() : env?.HOME?.trim() || env?.USERPROFILE?.trim();
+  return primary || homedir();
+}
 
 export function stripWinDevicePrefix(raw) {
   const s = String(raw);
@@ -35,34 +41,76 @@ export function displayHomePath(p, home = userHome()) {
   return full;
 }
 
-function expandPath(raw, home = userHome()) {
+function isWinStylePath(p) {
+  const s = String(p ?? "");
+  return /^[a-zA-Z]:[\\/]/.test(s) || /^\\\\[^\\]+\\[^\\]+/.test(s) || s.includes("\\");
+}
+
+function isPosixStylePath(p) {
+  const s = String(p ?? "");
+  return s.startsWith("/") && !s.startsWith("//");
+}
+
+function pathOpsFor(platform, samplePath = "") {
+  if (isWinStylePath(samplePath)) return win32;
+  if (isPosixStylePath(samplePath) && platform !== "win32") return posix;
+  return platform === "win32" ? win32 : posix;
+}
+
+function isAnyAbsolute(cleaned) {
+  return (
+    cleaned.startsWith("/") ||
+    /^[a-zA-Z]:[\\/]/.test(cleaned) ||
+    /^\\\\[^\\]+\\[^\\]+/.test(cleaned)
+  );
+}
+
+function resolveContext(homeOrOptions, maybeOptions) {
+  const hasObjFirst = typeof homeOrOptions === "object" && homeOrOptions !== null;
+  const opts = (hasObjFirst ? homeOrOptions : maybeOptions) ?? {};
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const explicitHome = hasObjFirst ? opts.home : homeOrOptions;
+  const home = explicitHome ?? userHome(env, platform);
+  return { home, platform, env, appDirs: opts.appDirs };
+}
+
+function expandPath(raw, home = userHome(), platform = process.platform) {
   if (!raw) return null;
   const cleaned = stripWinDevicePrefix(raw);
+  const ops = pathOpsFor(platform, home || cleaned);
   if (cleaned === "~") return home;
-  if (cleaned.startsWith("~/") || cleaned.startsWith("~\\")) return join(home, cleaned.slice(2));
+  if (cleaned.startsWith("~/") || cleaned.startsWith("~\\")) return ops.join(home, cleaned.slice(2));
   if (/^\\\\[^\\]+\\[^\\]+/.test(cleaned)) return cleaned;
-  return isAbsolute(cleaned) ? cleaned : resolve(home, cleaned);
+  return isAnyAbsolute(cleaned) ? cleaned : ops.resolve(home, cleaned);
 }
 
 export function resolveConfigRoot(
   { defaultSegments, envVars = [], envFileVars = [], xdgSubpath = null },
-  home = userHome(),
+  homeOrOptions,
+  maybeOptions,
 ) {
+  const { home, platform, env } = resolveContext(homeOrOptions, maybeOptions);
+  const ops = pathOpsFor(platform, home);
   for (const name of envVars) {
-    const val = process.env[name]?.trim();
-    if (val) return { dir: expandPath(val, home), viaEnv: name };
+    const val = env?.[name]?.trim();
+    if (val) return { dir: expandPath(val, home, platform), viaEnv: name };
   }
   for (const name of envFileVars) {
-    const val = process.env[name]?.trim();
-    if (val) return { dir: dirname(expandPath(val, home)), viaEnv: name };
-  }
-  if (xdgSubpath) {
-    const xdg = process.env.XDG_CONFIG_HOME?.trim();
-    if (xdg) {
-      return { dir: join(expandPath(xdg, home), ...xdgSubpath), viaEnv: "XDG_CONFIG_HOME" };
+    const val = env?.[name]?.trim();
+    if (val) {
+      const expanded = expandPath(val, home, platform);
+      return { dir: pathOpsFor(platform, expanded).dirname(expanded), viaEnv: name };
     }
   }
-  return { dir: join(home, ...defaultSegments), viaEnv: null };
+  if (xdgSubpath) {
+    const xdg = env?.XDG_CONFIG_HOME?.trim();
+    if (xdg) {
+      const xdgBase = expandPath(xdg, home, platform);
+      return { dir: pathOpsFor(platform, xdgBase).join(xdgBase, ...xdgSubpath), viaEnv: "XDG_CONFIG_HOME" };
+    }
+  }
+  return { dir: ops.join(home, ...defaultSegments), viaEnv: null };
 }
 
 /**
@@ -223,6 +271,13 @@ export const SKILL_LOCATIONS = [
     defaultSegments: [".lingma", "skills"],
     shared: false,
   },
+  {
+    id: "windsurf",
+    label: "~/.codeium/windsurf/skills",
+    shortLabel: "Windsurf",
+    defaultSegments: [".codeium", "windsurf", "skills"],
+    shared: false,
+  },
 ];
 
 const LOCATION_BY_ID = new Map();
@@ -235,17 +290,18 @@ export function findSkillLocation(id) {
   return LOCATION_BY_ID.get(id) ?? null;
 }
 
-export function resolveLocationInfo(locOrId, home = userHome()) {
+export function resolveLocationInfo(locOrId, homeOrOptions, maybeOptions) {
+  const { home, platform, env } = resolveContext(homeOrOptions, maybeOptions);
   const loc = typeof locOrId === "string" ? findSkillLocation(locOrId) : locOrId;
   if (!loc) throw new Error(`未知技能目录: ${locOrId}`);
   let path;
   let viaEnv = null;
   if (loc.root) {
-    const resolved = resolveConfigRoot(loc.root, home);
-    path = join(resolved.dir, ...(loc.subpath ?? []));
+    const resolved = resolveConfigRoot(loc.root, home, { platform, env });
+    path = pathOpsFor(platform, resolved.dir).join(resolved.dir, ...(loc.subpath ?? []));
     viaEnv = resolved.viaEnv;
   } else {
-    path = join(home, ...loc.defaultSegments);
+    path = pathOpsFor(platform, home).join(home, ...loc.defaultSegments);
   }
   return {
     id: loc.id,
@@ -253,15 +309,15 @@ export function resolveLocationInfo(locOrId, home = userHome()) {
     shortLabel: loc.shortLabel ?? loc.label,
     path,
     display: displayHomePath(path, home),
-    normalizedKey: normalizeLocationKey(path),
+    normalizedKey: normalizeLocationKey(path, platform),
     viaEnv,
     shared: Boolean(loc.shared),
     cliTarget: loc.cliTarget ?? null,
   };
 }
 
-export function resolveLocationPath(locOrId, home = userHome()) {
-  return resolveLocationInfo(locOrId, home).path;
+export function resolveLocationPath(locOrId, homeOrOptions, maybeOptions) {
+  return resolveLocationInfo(locOrId, homeOrOptions, maybeOptions).path;
 }
 
 const RAW_AGENTS = [
@@ -277,6 +333,8 @@ const RAW_AGENTS = [
     confidence: "verified",
     configRoot: { defaultSegments: [".claude"], envVars: ["CLAUDE_CONFIG_DIR"] },
     detectPaths: [[".claude"]],
+    winAppData: [["Claude Code"]],
+    winLocalAppData: [["claude-cli-nodejs"]],
     reads: [{ locationId: "claude", conditional: null, shadowsShared: false }],
     skillNote: "只读 ~/.claude/skills，不读共享目录。",
     decisionNote: null,
@@ -307,6 +365,8 @@ const RAW_AGENTS = [
     configRoot: { defaultSegments: [".codex"], envVars: ["CODEX_HOME"] },
     detectPaths: [[".codex"]],
     detectAbsPosix: ["/etc/codex"],
+    darwinApps: ["Codex.app"],
+    winAppData: [["Codex"]],
     reads: [
       { locationId: "codex", conditional: null, shadowsShared: false },
       { locationId: "shared", conditional: null, shadowsShared: false },
@@ -338,6 +398,9 @@ const RAW_AGENTS = [
     confidence: "local-only",
     configRoot: { defaultSegments: [".cursor"], envVars: ["CURSOR_CONFIG_DIR"] },
     detectPaths: [[".cursor"]],
+    darwinApps: ["Cursor.app"],
+    winAppData: [["Cursor"]],
+    winLocalAppData: [["cursor-agent"], ["Programs", "cursor", "Cursor.exe"]],
     reads: [
       { locationId: "cursor", conditional: null, shadowsShared: false },
       { locationId: "shared", conditional: null, shadowsShared: false },
@@ -486,7 +549,10 @@ const RAW_AGENTS = [
     evidenceLevel: "verified",
     confidence: "verified",
     configRoot: { defaultSegments: [".gemini", "config"] },
-    detectPaths: [[".gemini", "config"]],
+    detectPaths: [[".gemini", "config"], [".gemini", "antigravity"], [".gemini", "antigravity-cli"]],
+    darwinApps: ["Antigravity.app"],
+    winAppData: [["Antigravity"]],
+    winLocalAppData: [["Programs", "antigravity", "Antigravity.exe"]],
     reads: [
       { locationId: "antigravity", conditional: null, shadowsShared: false },
       { locationId: "shared", conditional: null, shadowsShared: true },
@@ -518,7 +584,9 @@ const RAW_AGENTS = [
     confidence: "verified-local",
     configRoot: { defaultSegments: [".zcode"] },
     detectPaths: [[".zcode"]],
+    darwinApps: ["ZCode.app"],
     detectAbsDarwin: ["/Applications/ZCode.app"],
+    winAppData: [["ZCode"]],
     reads: [
       { locationId: "zcode", conditional: null, shadowsShared: false },
       { locationId: "shared", conditional: null, shadowsShared: false },
@@ -596,6 +664,8 @@ const RAW_AGENTS = [
     confidence: "verified-local",
     configRoot: { defaultSegments: [".workbuddy"] },
     detectPaths: [[".workbuddy", "skills"]],
+    darwinApps: ["WorkBuddy.app"],
+    winAppData: [["WorkBuddy"]],
     reads: [{ locationId: "workbuddy", conditional: null, shadowsShared: false }],
     skillNote: "上游未收录；是否兼读 ~/.agents/skills 未核实，保守写入专属目录。",
     promptNote: "本机 ~/.workbuddy/ 下存在 SOUL.md / USER.md 等，官方未确认通用 System Prompt 契约，暂不开放盲写。",
@@ -641,6 +711,8 @@ const RAW_AGENTS = [
     confidence: "unverified",
     configRoot: { defaultSegments: [".trae"] },
     detectPaths: [[".trae"]],
+    darwinApps: ["Trae.app"],
+    winAppData: [["Trae"]],
     reads: [{ locationId: "trae", conditional: null, shadowsShared: false }],
     skillNote: "上游登记写 ~/.trae/skills；未实机核实，默认不勾需手动启用。",
     decisionNote: null,
@@ -659,6 +731,8 @@ const RAW_AGENTS = [
     confidence: "unverified",
     configRoot: { defaultSegments: [".trae-cn"] },
     detectPaths: [[".trae-cn"]],
+    darwinApps: ["Trae CN.app"],
+    winAppData: [["Trae CN"]],
     reads: [{ locationId: "trae-cn", conditional: null, shadowsShared: false }],
     skillNote: "上游登记写 ~/.trae-cn/skills；未实机核实，默认不勾需手动启用。",
     decisionNote: null,
@@ -719,6 +793,26 @@ const RAW_AGENTS = [
     instructionFiles: [],
     evidence: ["skills@1.10.1 上游登记表"],
   },
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    market: "intl",
+    writeMode: "own",
+    ownLocationId: "windsurf",
+    upstreamWrite: "own",
+    optIn: true,
+    evidenceLevel: "upstream",
+    confidence: "unverified",
+    configRoot: { defaultSegments: [".codeium", "windsurf"] },
+    detectPaths: [[".codeium", "windsurf"]],
+    darwinApps: ["Windsurf.app"],
+    winAppData: [["Windsurf"]],
+    reads: [{ locationId: "windsurf", conditional: null, shadowsShared: false }],
+    skillNote: "上游登记写 ~/.codeium/windsurf/skills；未实机核实，默认不勾需手动启用。",
+    decisionNote: null,
+    instructionFiles: [],
+    evidence: ["skills@1.10.1 上游登记表"],
+  },
 ];
 
 export const AGENTS = RAW_AGENTS.map((agent) => ({
@@ -758,21 +852,26 @@ export function findPromptAgent(id) {
   return PROMPT_AGENT_BY_ID.get(id) ?? null;
 }
 
-export function resolveInstructionPath(agent, file, home = userHome()) {
-  if (file.fromHome) return join(home, ...file.rel);
-  const { dir } = resolveConfigRoot(agent.configRoot, home);
-  return join(dir, ...file.rel);
+export function resolveInstructionPath(agent, file, homeOrOptions, maybeOptions) {
+  const { home, platform, env } = resolveContext(homeOrOptions, maybeOptions);
+  if (file.fromHome) return pathOpsFor(platform, home).join(home, ...file.rel);
+  const { dir } = resolveConfigRoot(agent.configRoot, home, { platform, env });
+  return pathOpsFor(platform, dir).join(dir, ...file.rel);
 }
 
 /**
  * 检测本机是否安装/使用该 Agent。
- * 优先检查显式环境变量（排除默认 XDG_CONFIG_HOME 仅父目录存在时的干扰）指向的路径；
- * 否则依次检查 detectPaths 与平台特定绝对路径。
+ * 支持注入 `{ platform, env, appDirs }` 以便在任意操作系统确定性单测 Windows 与 macOS 探测信号。
+ * 优先检查显式环境变量指向的路径；否则依次检查 detectPaths 与平台特定安装目录（macOS `.app` / Windows `%APPDATA%`）。
  */
-export function detectAgent(agent, home = userHome()) {
-  const { dir, viaEnv } = resolveConfigRoot(agent.configRoot, home);
+export function detectAgent(agent, homeOrOptions, maybeOptions) {
+  const { home, platform, env, appDirs } = resolveContext(homeOrOptions, maybeOptions);
+  const homeOps = pathOpsFor(platform, home);
+  const isSandboxed = Boolean(env?.PARKING_AGENTS_HOME?.trim());
+
+  const { dir, viaEnv } = resolveConfigRoot(agent.configRoot, home, { platform, env });
   if (viaEnv) {
-    const probe = agent.envDetectSubpath ? join(dir, ...agent.envDetectSubpath) : dir;
+    const probe = agent.envDetectSubpath ? pathOpsFor(platform, dir).join(dir, ...agent.envDetectSubpath) : dir;
     if (existsSync(probe)) {
       return {
         detected: true,
@@ -783,20 +882,81 @@ export function detectAgent(agent, home = userHome()) {
     }
   }
   for (const segs of agent.detectPaths ?? []) {
-    const p = join(home, ...segs);
+    const p = homeOps.join(home, ...segs);
     if (existsSync(p)) {
       const sig = `~/${segs.join("/")}`;
       return { detected: true, reason: sig, signal: sig, viaEnv: null };
     }
   }
-  if (process.platform !== "win32") {
+  if (platform !== "win32" && !isSandboxed && !Array.isArray(appDirs)) {
     for (const abs of agent.detectAbsPosix ?? []) {
       if (existsSync(abs)) return { detected: true, reason: abs, signal: abs, viaEnv: null };
     }
   }
-  if (process.platform === "darwin") {
-    for (const abs of agent.detectAbsDarwin ?? []) {
-      if (existsSync(abs)) return { detected: true, reason: abs, signal: abs, viaEnv: null };
+  if (platform === "darwin") {
+    const effectiveAppDirs = Array.isArray(appDirs)
+      ? appDirs
+      : isSandboxed
+        ? [homeOps.join(home, "Applications")]
+        : ["/Applications", homeOps.join(home, "Applications")];
+    for (const appDir of effectiveAppDirs) {
+      if (!appDir) continue;
+      const appOps = pathOpsFor(platform, appDir);
+      for (const appName of agent.darwinApps ?? []) {
+        const p = appOps.join(appDir, appName);
+        if (existsSync(p)) {
+          const sig = displayHomePath(p, home);
+          return { detected: true, reason: sig, signal: sig, viaEnv: null };
+        }
+      }
+    }
+    if (!Array.isArray(appDirs) && !isSandboxed) {
+      for (const abs of agent.detectAbsDarwin ?? []) {
+        if (existsSync(abs)) return { detected: true, reason: abs, signal: abs, viaEnv: null };
+      }
+    }
+  }
+  if (platform === "win32") {
+    const isInsideHome = (candidate) => {
+      if (!candidate) return false;
+      const h = toPosixPath(home).toLowerCase();
+      const c = toPosixPath(candidate).toLowerCase();
+      return c === h || c.startsWith(h + "/");
+    };
+    const rawAppData = env?.APPDATA?.trim();
+    const useExplicitAppData = Boolean(rawAppData && (!isSandboxed || isInsideHome(rawAppData)));
+    const roamingDir = useExplicitAppData
+      ? expandPath(rawAppData, home, platform)
+      : homeOps.join(home, "AppData", "Roaming");
+    for (const segs of agent.winAppData ?? []) {
+      const p = pathOpsFor(platform, roamingDir).join(roamingDir, ...segs);
+      if (existsSync(p)) {
+        const sig = displayHomePath(p, home);
+        return {
+          detected: true,
+          reason: useExplicitAppData ? `${sig}（APPDATA）` : sig,
+          signal: sig,
+          viaEnv: useExplicitAppData ? "APPDATA" : null,
+        };
+      }
+    }
+
+    const rawLocalAppData = env?.LOCALAPPDATA?.trim();
+    const useExplicitLocalAppData = Boolean(rawLocalAppData && (!isSandboxed || isInsideHome(rawLocalAppData)));
+    const localDir = useExplicitLocalAppData
+      ? expandPath(rawLocalAppData, home, platform)
+      : homeOps.join(home, "AppData", "Local");
+    for (const segs of agent.winLocalAppData ?? []) {
+      const p = pathOpsFor(platform, localDir).join(localDir, ...segs);
+      if (existsSync(p)) {
+        const sig = displayHomePath(p, home);
+        return {
+          detected: true,
+          reason: useExplicitLocalAppData ? `${sig}（LOCALAPPDATA）` : sig,
+          signal: sig,
+          viaEnv: useExplicitLocalAppData ? "LOCALAPPDATA" : null,
+        };
+      }
     }
   }
   return {
@@ -823,15 +983,16 @@ export function deriveDefaultAgentIdsFromDetections(detectedAgentIds) {
   return AGENTS.filter((a) => set.has(a.id)).map((a) => a.id);
 }
 
-export function resolveDefaultAgentIds(home = userHome()) {
-  const detectedIds = AGENTS.filter((a) => !a.optIn && detectAgent(a, home).detected).map((a) => a.id);
+export function resolveDefaultAgentIds(homeOrOptions, maybeOptions) {
+  const ctx = resolveContext(homeOrOptions, maybeOptions);
+  const detectedIds = AGENTS.filter((a) => !a.optIn && detectAgent(a, ctx.home, ctx).detected).map((a) => a.id);
   return deriveDefaultAgentIdsFromDetections(detectedIds);
 }
 
-function resolveAllLocationsMap(home) {
+function resolveAllLocationsMap(home, options) {
   const byId = new Map();
   for (const loc of SKILL_LOCATIONS) {
-    const info = resolveLocationInfo(loc, home);
+    const info = resolveLocationInfo(loc, home, options);
     byId.set(loc.id, info);
     for (const alias of loc.aliases ?? []) byId.set(alias, info);
   }
@@ -894,8 +1055,9 @@ function upsertUniqueLocation(byKey, info, demandedByAgentId = null) {
   return entry;
 }
 
-export function resolveLocationReaders(targetKey, home = userHome()) {
-  const locById = resolveAllLocationsMap(home);
+export function resolveLocationReaders(targetKey, homeOrOptions, maybeOptions) {
+  const ctx = resolveContext(homeOrOptions, maybeOptions);
+  const locById = resolveAllLocationsMap(ctx.home, ctx);
   return buildReadersIndex(locById).get(targetKey) ?? [];
 }
 
@@ -905,11 +1067,12 @@ export function resolveLocationReaders(targetKey, home = userHome()) {
  *   - writeMode === "own" 的宿主映射至各自 ownLocationId；
  *   - 按平台 normalizedKey 合并物理重合路径（例如 CLAUDE_CONFIG_DIR 指向 ~/.agents 时合并为 1 条目标）。
  */
-export function deriveWriteTargets(agentIds, home = userHome()) {
+export function deriveWriteTargets(agentIds, homeOrOptions, maybeOptions) {
   if (!Array.isArray(agentIds)) {
     throw Object.assign(new Error("agents 必须是数组"), { status: 400, code: "bad_request" });
   }
-  const locById = resolveAllLocationsMap(home);
+  const ctx = resolveContext(homeOrOptions, maybeOptions);
+  const locById = resolveAllLocationsMap(ctx.home, ctx);
   const readersByKey = buildReadersIndex(locById);
   const byKey = new Map();
 
@@ -938,8 +1101,9 @@ export function deriveWriteTargets(agentIds, home = userHome()) {
  * 识别在本次写入目标集合下会同时无条件读取 ≥2 个物理写入位置的已选 Agent（如 Cursor 同时读共享与 ~/.claude/skills）。
  * shadowsShared === true（如 Antigravity 同名私有优先不重复）与 conditional 条件读取不计入重复风险。
  */
-export function detectDuplicateReadRisks(targets, agentIds, home = userHome()) {
-  const locById = resolveAllLocationsMap(home);
+export function detectDuplicateReadRisks(targets, agentIds, homeOrOptions, maybeOptions) {
+  const ctx = resolveContext(homeOrOptions, maybeOptions);
+  const locById = resolveAllLocationsMap(ctx.home, ctx);
   const targetKeys = new Set(targets.map((t) => t.key));
   const risks = [];
   for (const rawId of agentIds ?? []) {
@@ -949,7 +1113,7 @@ export function detectDuplicateReadRisks(targets, agentIds, home = userHome()) {
     const seenKeys = new Set();
     for (const r of agent.reads) {
       if (r.conditional || r.shadowsShared) continue;
-      const info = locById.get(r.locationId) ?? resolveLocationInfo(r.locationId, home);
+      const info = locById.get(r.locationId) ?? resolveLocationInfo(r.locationId, ctx.home, ctx);
       if (targetKeys.has(info.normalizedKey) && !seenKeys.has(info.normalizedKey)) {
         seenKeys.add(info.normalizedKey);
         hitLocs.push(r.locationId);
@@ -962,10 +1126,11 @@ export function detectDuplicateReadRisks(targets, agentIds, home = userHome()) {
   return risks;
 }
 
-export function resolveAllUniqueLocations(home = userHome()) {
+export function resolveAllUniqueLocations(homeOrOptions, maybeOptions) {
+  const ctx = resolveContext(homeOrOptions, maybeOptions);
   const byKey = new Map();
   for (const loc of SKILL_LOCATIONS) {
-    upsertUniqueLocation(byKey, resolveLocationInfo(loc, home));
+    upsertUniqueLocation(byKey, resolveLocationInfo(loc, ctx.home, ctx));
   }
   return [...byKey.values()];
 }

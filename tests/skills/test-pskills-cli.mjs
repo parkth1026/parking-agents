@@ -1,0 +1,701 @@
+#!/usr/bin/env node
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  AGENTS,
+  SKILL_LOCATIONS,
+  detectAgent,
+  findAgent,
+  resolveConfigRoot,
+  resolveInstructionPath,
+  resolveLocationInfo,
+  resolveLocationPath,
+} from "../../scripts/agent-registry.mjs";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const pskillsPath = join(repoRoot, "scripts", "pskills.mjs");
+
+function makeIsolatedEnv(homeDir, extra = {}) {
+  const env = {
+    ...process.env,
+    USERPROFILE: homeDir,
+    HOME: homeDir,
+    PARKING_AGENTS_HOME: homeDir,
+    PARKING_AGENTS_BACKUP_DIR: join(homeDir, ".parking-agents", "backups"),
+    APPDATA: join(homeDir, "AppData", "Roaming"),
+    LOCALAPPDATA: join(homeDir, "AppData", "Local"),
+    XDG_CONFIG_HOME: "",
+  };
+  for (const loc of SKILL_LOCATIONS) {
+    for (const k of [...(loc.root?.envVars ?? []), ...(loc.root?.envFileVars ?? [])]) env[k] = "";
+  }
+  for (const agent of AGENTS) {
+    for (const k of [...(agent.configRoot?.envVars ?? []), ...(agent.configRoot?.envFileVars ?? [])]) env[k] = "";
+  }
+  return { ...env, ...extra };
+}
+
+function runPskills(args, { env, cwd = repoRoot, timeout = 15000 } = {}) {
+  return spawnSync(process.execPath, [pskillsPath, ...args], {
+    cwd,
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout,
+    windowsHide: true,
+  });
+}
+
+function spawnWithOpenStdin(command, args, { cwd = repoRoot, env = process.env, timeoutMs = 4000 } = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.stdin.end();
+      } catch {}
+      try {
+        child.kill();
+      } catch {}
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk) => stderrChunks.push(chunk));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolvePromise({
+        status: code,
+        signal,
+        timedOut,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
+test("AC-1: Windows .cmd launchers do not pause or block when invoked with arguments", { skip: process.platform !== "win32" }, async () => {
+  const cases = [
+    { file: "manage-skills.cmd", args: ["--unknown-flag"], expectedStatus: 2 },
+    { file: "install-skills.cmd", args: ["--list"], expectedStatus: 0 },
+    { file: "uninstall-skills.cmd", args: ["--unknown-flag"], expectedStatus: 2 },
+  ];
+
+  for (const c of cases) {
+    const cmdPath = join(repoRoot, c.file);
+
+    // 1. Closed stdin (stdio: ["ignore", "pipe", "pipe"], timeout 10s): must not run `pause` or print key-wait prompt
+    const closedRes = spawnSync("cmd.exe", ["/d", "/c", cmdPath, ...c.args], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 10000,
+      windowsHide: true,
+    });
+    assert.equal(closedRes.error, undefined, `${c.file} with closed stdin errored: ${closedRes.error?.message}`);
+    assert.equal(closedRes.status, c.expectedStatus, `${c.file} ${c.args.join(" ")} exit code mismatch`);
+    const combinedClosed = `${closedRes.stdout ?? ""}\n${closedRes.stderr ?? ""}`;
+    assert.doesNotMatch(
+      combinedClosed,
+      /Press any key to continue|请按任意键继续/i,
+      `${c.file} ${c.args.join(" ")} emitted a pause prompt when called with arguments`,
+    );
+
+    // 2. Open stdin pipe (simulates interactive terminal without keypress): must exit immediately without hanging on pause
+    const openRes = await spawnWithOpenStdin("cmd.exe", ["/d", "/c", cmdPath, ...c.args], { timeoutMs: 4000 });
+    assert.equal(
+      openRes.timedOut,
+      false,
+      `${c.file} ${c.args.join(" ")} hung waiting on stdin (unconditional pause)`,
+    );
+    assert.equal(openRes.status, c.expectedStatus, `${c.file} ${c.args.join(" ")} open-stdin exit code mismatch`);
+  }
+});
+
+test("AC-1: macOS .command launchers gate all read prompts on zero arguments and propagate exit codes", async () => {
+  const launchers = ["install-skills.command", "uninstall-skills.command", "manage-skills.command"];
+
+  for (const name of launchers) {
+    const content = readFileSync(join(repoRoot, name), "utf8");
+    const lines = content.split(/\r?\n/);
+
+    // Every `read` invocation must live inside an `if ... [ $# -eq 0 ]` block
+    let inZeroArgGuard = false;
+    let readCount = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (/^if\b.*\[\s*\$#\s*-eq\s*0\s*\]/.test(trimmed)) {
+        inZeroArgGuard = true;
+      } else if (trimmed === "fi") {
+        inZeroArgGuard = false;
+      } else if (/^read\b/.test(trimmed)) {
+        readCount += 1;
+        assert.equal(
+          inZeroArgGuard,
+          true,
+          `${name}:${i + 1} has unguarded '${trimmed}' outside '[ $# -eq 0 ]'`,
+        );
+      }
+    }
+    assert.ok(readCount >= 2, `${name} should retain zero-arg double-click read guards`);
+    assert.match(content, /exit "\$status"\s*$/, `${name} must propagate exit "$status"`);
+  }
+
+  if (process.platform !== "win32") {
+    const posixCases = [
+      { file: "manage-skills.command", args: ["--unknown-flag"], expectedStatus: 2 },
+      { file: "install-skills.command", args: ["--list"], expectedStatus: 0 },
+      { file: "uninstall-skills.command", args: ["--unknown-flag"], expectedStatus: 2 },
+    ];
+    for (const c of posixCases) {
+      const scriptPath = join(repoRoot, c.file);
+      const closedRes = spawnSync("bash", [scriptPath, ...c.args], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 10000,
+      });
+      assert.equal(closedRes.status, c.expectedStatus, `${c.file} exit code mismatch`);
+      assert.doesNotMatch(`${closedRes.stdout}\n${closedRes.stderr}`, /Press any key to close/i);
+
+      const openRes = await spawnWithOpenStdin("bash", [scriptPath, ...c.args], { timeoutMs: 4000 });
+      assert.equal(openRes.timedOut, false, `${c.file} hung on open stdin`);
+      assert.equal(openRes.status, c.expectedStatus);
+    }
+  }
+});
+
+test("AC-2: package.json registers bin entries for pskills and parking-skills", () => {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  assert.equal(pkg.bin?.pskills, "./scripts/pskills.mjs");
+  assert.equal(pkg.bin?.["parking-skills"], "./scripts/pskills.mjs");
+  assert.equal(existsSync(pskillsPath), true, "scripts/pskills.mjs must exist on disk");
+});
+
+test("AC-2: pskills --version, --help, list, install, status, remove, ui, and non-TTY zero-hang safety", async () => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-ac2-"));
+  const fakeHome = join(sandboxRoot, "home");
+  mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+  mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+  const env = makeIsolatedEnv(fakeHome);
+
+  try {
+    // 1. --version / -v and --help / -h
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    const verRes = runPskills(["--version"], { env });
+    assert.equal(verRes.status, 0, verRes.stderr);
+    assert.ok(verRes.stdout.includes(pkg.version), `expected version ${pkg.version}, got: ${verRes.stdout}`);
+
+    const helpRes = runPskills(["--help"], { env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    for (const verb of ["install", "remove", "status", "doctor", "list", "ui"]) {
+      assert.ok(helpRes.stdout.includes(verb), `--help output missing verb '${verb}'`);
+    }
+
+    // 2. list --json (and --set default)
+    const listRes = runPskills(["list", "--set", "default", "--json"], { env });
+    assert.equal(listRes.status, 0, listRes.stderr);
+    const listJson = JSON.parse(listRes.stdout);
+    assert.equal(listJson.schemaVersion, 1);
+    assert.equal(listJson.set, "default");
+    assert.ok(Array.isArray(listJson.skills) && listJson.skills.length > 10);
+    assert.ok(listJson.skills.some((s) => s.name === "story-workflow"));
+    assert.equal(
+      listJson.skills.some((s) => s.category === "deprecated" || s.category === "in-progress"),
+      false,
+      "default set must exclude deprecated and in-progress skills",
+    );
+
+    // 3. install --dry-run --json (zero disk mutation)
+    const dryInstall = runPskills(
+      ["install", "--agents", "codex,claude", "--skills", "story-workflow", "--dry-run", "--json"],
+      { env },
+    );
+    assert.equal(dryInstall.status, 0, dryInstall.stderr);
+    const dryJson = JSON.parse(dryInstall.stdout);
+    assert.equal(dryJson.schemaVersion, 1);
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.targets.length, 2, "codex (shared) + claude (own) should derive 2 physical targets");
+    for (const t of dryJson.targets) {
+      const rel = relative(fakeHome, t.path);
+      assert.ok(!isAbsolute(rel) && !rel.startsWith(".."), `target escaped sandbox: ${t.path}`);
+    }
+    assert.equal(existsSync(join(fakeHome, ".agents", "skills", "story-workflow")), false);
+    assert.equal(existsSync(join(fakeHome, ".claude", "skills", "story-workflow")), false);
+
+    // 4. install --agents codex --skills story-workflow --json (real copy install)
+    const realInstall = runPskills(
+      ["install", "--agents", "codex", "--skills", "story-workflow", "--json"],
+      { env },
+    );
+    assert.equal(realInstall.status, 0, realInstall.stderr);
+    const installJson = JSON.parse(realInstall.stdout);
+    assert.equal(installJson.ok, true);
+    assert.equal(installJson.dryRun, false);
+    assert.deepEqual(installJson.targets[0].created, ["story-workflow"]);
+    assert.equal(existsSync(join(fakeHome, ".agents", "skills", "story-workflow", ".skill-receipt.json")), true);
+
+    // 5. status --json (and filtering by --agents / --skills)
+    const statusRes = runPskills(["status", "--agents", "codex", "--skills", "story-workflow", "--json"], { env });
+    assert.equal(statusRes.status, 0, statusRes.stderr);
+    const statusJson = JSON.parse(statusRes.stdout);
+    assert.equal(statusJson.schemaVersion, 1);
+    assert.ok(statusJson.agents.some((a) => a.id === "codex" && a.detected === true));
+    const sharedLoc = statusJson.locations.find((l) => l.locationIds.includes("shared"));
+    assert.ok(sharedLoc, "status should include shared location read/written by codex");
+    assert.ok(sharedLoc.copies.some((c) => c.name === "story-workflow" && c.state === "synced"));
+
+    // 6. remove (and alias uninstall) --skills story-workflow --json
+    const dryRemove = runPskills(["uninstall", "--skills", "story-workflow", "--dry-run", "--json"], { env });
+    assert.equal(dryRemove.status, 0, dryRemove.stderr);
+    assert.equal(existsSync(join(fakeHome, ".agents", "skills", "story-workflow", "SKILL.md")), true);
+
+    const realRemove = runPskills(["remove", "--skills", "story-workflow", "--json"], { env });
+    assert.equal(realRemove.status, 0, realRemove.stderr);
+    const removeJson = JSON.parse(realRemove.stdout);
+    assert.equal(removeJson.ok, true);
+    assert.deepEqual(removeJson.targets[0].removed, ["story-workflow"]);
+    assert.equal(existsSync(join(fakeHome, ".agents", "skills", "story-workflow")), false);
+
+    // 7. ui subcommand argument forwarding (--help exits 0 without blocking)
+    const uiHelp = runPskills(["ui", "--help"], { env });
+    assert.equal(uiHelp.status, 0, uiHelp.stderr);
+    assert.ok(uiHelp.stdout.includes("--port") && uiHelp.stdout.includes("--no-open"));
+
+    // 8. Non-TTY zero-hang safety: open stdin pipe WITHOUT required mutation args fails fast (exit 2, no hang)
+    for (const badInvocation of [[], ["install"], ["remove"], ["uninstall"]]) {
+      const openRes = await spawnWithOpenStdin(process.execPath, [pskillsPath, ...badInvocation], {
+        env,
+        timeoutMs: 3000,
+      });
+      assert.equal(openRes.timedOut, false, `pskills ${badInvocation.join(" ")} hung on open non-TTY stdin`);
+      assert.equal(
+        openRes.status,
+        2,
+        `pskills ${badInvocation.join(" ")} should exit 2 without required args, got ${openRes.status}`,
+      );
+    }
+  } finally {
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  }
+});
+
+function writeSyntheticManagedCopy(targetRoot, { name, source, body, tier = 3, sourceRef = "0914170" }) {
+  const dir = join(targetRoot, name);
+  mkdirSync(dir, { recursive: true });
+  const sha = createHash("sha256").update(Buffer.from(body, "utf8")).digest("hex");
+  const art = "sha256:" + createHash("sha256").update(`SKILL.md\0${sha}\n`, "utf8").digest("hex");
+  writeFileSync(join(dir, "SKILL.md"), body, "utf8");
+  writeFileSync(
+    join(dir, ".skill-receipt.json"),
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        installer: "parking-agents/skill-install-copy",
+        name,
+        tier,
+        source,
+        sourceRef,
+        target: { root: targetRoot, host: null },
+        hashes: { upstream: null, rules: null, artifact: art },
+        files: [{ path: "SKILL.md", size: Buffer.byteLength(body, "utf8"), sha256: sha }],
+        included: [],
+        excluded: [],
+        installedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  return dir;
+}
+
+test("AC-3: pskills doctor [--json] & exported runDoctor detect all 4 anomaly categories and respect shadowsShared", async () => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-ac3-"));
+  const cleanHome = join(sandboxRoot, "clean-home");
+  const dirtyHome = join(sandboxRoot, "dirty-home");
+  mkdirSync(join(cleanHome, ".codex"), { recursive: true });
+  mkdirSync(join(cleanHome, ".claude"), { recursive: true });
+
+  try {
+    // Part A: Healthy sandbox -> exit 0, healthy: true, 0 anomalies (Claude + Codex standard install is NOT a duplicate)
+    const cleanEnv = makeIsolatedEnv(cleanHome);
+    const seedClean = runPskills(["install", "--agents", "codex,claude", "--skills", "story-workflow", "--json"], {
+      env: cleanEnv,
+    });
+    assert.equal(seedClean.status, 0, seedClean.stderr);
+    // Also place same skill in Antigravity private dir (~/.gemini/config/skills) — shadowsShared=true must NOT flag duplicate!
+    mkdirSync(join(cleanHome, ".gemini", "config"), { recursive: true });
+    const seedAgy = runPskills(["install", "--target", "gemini", "--skills", "story-workflow", "--json"], {
+      env: cleanEnv,
+    });
+    assert.equal(seedAgy.status, 0, seedAgy.stderr);
+
+    const cleanDoc = runPskills(["doctor", "--json"], { env: cleanEnv });
+    assert.equal(cleanDoc.status, 0, `healthy doctor should exit 0, got ${cleanDoc.status}: ${cleanDoc.stderr}`);
+    const cleanReport = JSON.parse(cleanDoc.stdout);
+    assert.equal(cleanReport.schemaVersion, 1);
+    assert.equal(cleanReport.healthy, true);
+    assert.deepEqual(cleanReport.duplicateReads, []);
+    assert.deepEqual(cleanReport.foreignEntries, []);
+    assert.deepEqual(cleanReport.driftedCopies, []);
+    assert.deepEqual(cleanReport.retiredCopies, []);
+
+    // Part B: Dirty sandbox with all 4 anomaly categories
+    mkdirSync(join(dirtyHome, ".codex"), { recursive: true });
+    mkdirSync(join(dirtyHome, ".claude"), { recursive: true });
+    mkdirSync(join(dirtyHome, ".cursor"), { recursive: true }); // Cursor + Claude triggers route-risk AND on-disk duplicate
+    const dirtyEnv = makeIsolatedEnv(dirtyHome);
+
+    const sharedSkills = join(dirtyHome, ".agents", "skills");
+    const claudeSkills = join(dirtyHome, ".claude", "skills");
+    const codexSkills = join(dirtyHome, ".codex", "skills");
+
+    // Seed real managed installs first (all self-developed skills so CLI tests stay decoupled from third-party locks)
+    assert.equal(
+      runPskills(
+        [
+          "install",
+          "--agents",
+          "codex,claude",
+          "--skills",
+          "story-workflow,ceo-copilot,lixiang-product-grill,b2b-product-review,mindmap",
+          "--json",
+        ],
+        { env: dirtyEnv },
+      ).status,
+      0,
+    );
+    // Also install story-workflow into ~/.codex/skills so Codex has an on-disk duplicate across codex + shared
+    assert.equal(
+      runPskills(["install", "--target", "codex", "--skills", "story-workflow", "--json"], { env: dirtyEnv }).status,
+      0,
+    );
+
+    // Category 2: foreignEntries — unmanaged dir (no receipt), valid link, broken/dangling link
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const unmanagedDir = join(sharedSkills, "handcrafted-foreign");
+    mkdirSync(unmanagedDir, { recursive: true });
+    writeFileSync(join(unmanagedDir, "SKILL.md"), "---\nname: handcrafted-foreign\n---\n", "utf8");
+
+    const externalTarget = join(sandboxRoot, "external-valid-skill");
+    mkdirSync(externalTarget, { recursive: true });
+    writeFileSync(join(externalTarget, "SKILL.md"), "---\nname: linked-valid\n---\n", "utf8");
+    symlinkSync(externalTarget, join(sharedSkills, "linked-valid"), linkType);
+    symlinkSync(join(sandboxRoot, "missing-link-target"), join(sharedSkills, "linked-broken"), linkType);
+
+    // Category 3: driftedCopies — local-changed, source-changed, both-changed, install-missing, source-mismatch, unavailable
+    // (a) local-changed: edit ceo-copilot in sharedSkills
+    writeFileSync(join(sharedSkills, "ceo-copilot", "SKILL.md"), "local drift edit\n", "utf8");
+    // (b) source-changed: plant lixiang-product-grill in codexSkills with an outdated receipt hash matching local bytes
+    const realGrillReceipt = JSON.parse(
+      readFileSync(join(sharedSkills, "lixiang-product-grill", ".skill-receipt.json"), "utf8"),
+    );
+    writeSyntheticManagedCopy(codexSkills, {
+      name: "lixiang-product-grill",
+      source: realGrillReceipt.source,
+      tier: realGrillReceipt.tier,
+      body: "---\nname: lixiang-product-grill\n---\noutdated clean copy\n",
+    });
+    // (c) both-changed: plant b2b-product-review in codexSkills with outdated receipt AND modify local bytes afterwards
+    const realB2bReceipt = JSON.parse(
+      readFileSync(join(sharedSkills, "b2b-product-review", ".skill-receipt.json"), "utf8"),
+    );
+    const b2bDir = writeSyntheticManagedCopy(codexSkills, {
+      name: "b2b-product-review",
+      source: realB2bReceipt.source,
+      tier: realB2bReceipt.tier,
+      body: "---\nname: b2b-product-review\n---\nold base\n",
+    });
+    writeFileSync(join(b2bDir, "SKILL.md"), "---\nname: b2b-product-review\n---\nlocal edit on old base\n", "utf8");
+    // (d) install-missing: delete mindmap from claudeSkills after managed install logged it
+    rmSync(join(claudeSkills, "mindmap"), { recursive: true, force: true });
+    // (e) source-mismatch: plant mindmap in codexSkills with wrong receipt source
+    writeSyntheticManagedCopy(codexSkills, {
+      name: "mindmap",
+      source: "parking-agents:skills/other/wrong-mindmap",
+      body: "---\nname: mindmap\n---\n",
+    });
+    // (f) unavailable: plant unlisted non-retired skill with receipt pointing to non-existent repo skill
+    writeSyntheticManagedCopy(codexSkills, {
+      name: "ghost-unlisted-skill",
+      source: "parking-agents:skills/pub/ghost-unlisted-skill",
+      body: "---\nname: ghost-unlisted-skill\n---\n",
+    });
+
+    // Category 4: retiredCopies — clean retired (`uu-cli`) and locally-modified retired (`windows-ssh-link`)
+    writeSyntheticManagedCopy(sharedSkills, {
+      name: "uu-cli",
+      source: "parking-agents:skills/pub/uu-cli",
+      body: "---\nname: uu-cli\n---\n",
+    });
+    const retiredSshDir = writeSyntheticManagedCopy(sharedSkills, {
+      name: "windows-ssh-link",
+      source: "parking-agents:skills/pub/windows-ssh-link",
+      body: "---\nname: windows-ssh-link\n---\n",
+    });
+    writeFileSync(
+      join(retiredSshDir, "SKILL.md"),
+      "---\nname: windows-ssh-link\n---\nmy local notes on retired windows-ssh-link\n",
+      "utf8",
+    );
+
+    // Run `pskills doctor --json`
+    const docRes = runPskills(["doctor", "--json"], { env: dirtyEnv });
+    assert.equal(docRes.status, 1, `anomalous doctor should exit 1, got ${docRes.status}: ${docRes.stderr}`);
+    const report = JSON.parse(docRes.stdout);
+    assert.equal(report.schemaVersion, 1);
+    assert.equal(report.healthy, false);
+
+    // Assert 1: duplicateReads (both route-risk and on-disk)
+    assert.ok(
+      report.duplicateReads.some(
+        (d) =>
+          d.kind === "route-risk" &&
+          d.agentId === "cursor" &&
+          d.locationIds.includes("shared") &&
+          d.locationIds.includes("claude"),
+      ),
+      "expected route-risk for cursor reading shared + claude",
+    );
+    assert.ok(
+      report.duplicateReads.some(
+        (d) =>
+          d.kind === "on-disk" &&
+          d.agentId === "codex" &&
+          d.skillName === "story-workflow" &&
+          d.locationIds.includes("codex") &&
+          d.locationIds.includes("shared"),
+      ),
+      "expected on-disk duplicate for codex on story-workflow",
+    );
+    assert.ok(
+      report.duplicateReads.some(
+        (d) =>
+          d.kind === "on-disk" &&
+          d.agentId === "cursor" &&
+          d.skillName === "story-workflow" &&
+          d.locationIds.includes("shared") &&
+          d.locationIds.includes("claude"),
+      ),
+      "expected on-disk duplicate for cursor across shared + claude",
+    );
+
+    // Assert 2: foreignEntries (no-receipt dir, valid link, broken link)
+    const foreignByName = Object.fromEntries(report.foreignEntries.map((f) => [f.name, f]));
+    assert.equal(foreignByName["handcrafted-foreign"]?.entryType, "dir");
+    assert.equal(foreignByName["handcrafted-foreign"]?.broken, false);
+    assert.equal(foreignByName["linked-valid"]?.entryType, "link");
+    assert.equal(foreignByName["linked-valid"]?.broken, false);
+    assert.equal(foreignByName["linked-broken"]?.entryType, "link");
+    assert.equal(foreignByName["linked-broken"]?.broken, true);
+
+    // Assert 3: driftedCopies (all 6 states)
+    const driftedStates = new Set(report.driftedCopies.map((c) => `${c.locationId}:${c.name}:${c.state}`));
+    assert.ok(driftedStates.has("shared:ceo-copilot:local-changed"), [...driftedStates].join(", "));
+    assert.ok(driftedStates.has("codex:lixiang-product-grill:source-changed"), [...driftedStates].join(", "));
+    assert.ok(driftedStates.has("codex:b2b-product-review:both-changed"), [...driftedStates].join(", "));
+    assert.ok(driftedStates.has("claude:mindmap:install-missing"), [...driftedStates].join(", "));
+    assert.ok(driftedStates.has("codex:mindmap:source-mismatch"), [...driftedStates].join(", "));
+    assert.ok(driftedStates.has("codex:ghost-unlisted-skill:unavailable"), [...driftedStates].join(", "));
+
+    // Assert 4: retiredCopies (clean retired & locally-changed retired)
+    const retiredByName = Object.fromEntries(report.retiredCopies.map((r) => [r.name, r]));
+    assert.equal(retiredByName["uu-cli"]?.state, "retired");
+    assert.equal(retiredByName["uu-cli"]?.clean, true);
+    assert.equal(retiredByName["windows-ssh-link"]?.state, "local-changed");
+    assert.equal(retiredByName["windows-ssh-link"]?.localChanged, true);
+
+    // Human-readable output check + exported callable function check
+    const humanDoc = runPskills(["doctor"], { env: dirtyEnv });
+    assert.equal(humanDoc.status, 1);
+    assert.ok(humanDoc.stdout.includes("story-workflow") && humanDoc.stdout.includes("linked-broken"));
+
+    const mod = await import("../../scripts/pskills.mjs");
+    assert.equal(typeof mod.runDoctor, "function", "scripts/pskills.mjs must export runDoctor()");
+    const directReport = mod.runDoctor({ home: dirtyHome, env: dirtyEnv });
+    assert.equal(directReport.healthy, false);
+    assert.equal(directReport.retiredCopies.length, 2);
+  } finally {
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  }
+});
+
+test("AC-4: dual-platform (Windows + macOS/POSIX) path resolution, env overrides, and injectable detectAgent signals", () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "pskills-ac4-"));
+  try {
+    // 1. Virtual macOS / POSIX path resolution ($HOME, $XDG_CONFIG_HOME, env overrides) works identically on any OS
+    const macHome = "/Users/alice";
+    const macXdgEnv = {
+      HOME: macHome,
+      XDG_CONFIG_HOME: "/Users/alice/Library/Application Support/xdg",
+      CLAUDE_CONFIG_DIR: "~/custom-claude",
+      OPENCODE_CONFIG_DIR: "",
+      OPENCODE_CONFIG: "",
+    };
+    assert.equal(
+      resolveLocationPath("opencode", macHome, { platform: "darwin", env: macXdgEnv }),
+      "/Users/alice/Library/Application Support/xdg/opencode/skills",
+    );
+    assert.equal(
+      resolveLocationPath("claude", macHome, { platform: "darwin", env: macXdgEnv }),
+      "/Users/alice/custom-claude/skills",
+    );
+    const opencodeAgent = findAgent("opencode");
+    assert.equal(
+      resolveInstructionPath(opencodeAgent, opencodeAgent.instructionFiles[0], macHome, {
+        platform: "darwin",
+        env: macXdgEnv,
+      }),
+      "/Users/alice/Library/Application Support/xdg/opencode/AGENTS.md",
+    );
+
+    // 2. Virtual Windows path resolution (%USERPROFILE%, drive letters, tilde backslash, envFileVars) works on any OS
+    const winHome = "D:\\Users\\Alice";
+    const winEnv = {
+      USERPROFILE: winHome,
+      CODEX_HOME: "E:\\CodexWorkspace",
+      OPENCODE_CONFIG: "D:\\Users\\Alice\\opencode-custom\\opencode.json",
+    };
+    assert.equal(
+      resolveLocationPath("codex", undefined, { platform: "win32", env: winEnv }),
+      "E:\\CodexWorkspace\\skills",
+    );
+    assert.equal(
+      resolveLocationPath("opencode", winHome, { platform: "win32", env: winEnv }),
+      "D:\\Users\\Alice\\opencode-custom\\skills",
+    );
+    assert.equal(
+      resolveConfigRoot(findAgent("claude").configRoot, winHome, {
+        platform: "win32",
+        env: { CLAUDE_CONFIG_DIR: "~\\.claude-alt" },
+      }).dir,
+      "D:\\Users\\Alice\\.claude-alt",
+    );
+
+    // 3. Calibrated Agent entries: Antigravity (.gemini/antigravity & antigravity-cli) and Windsurf (~/.codeium/windsurf/skills)
+    const windsurf = findAgent("windsurf");
+    assert.ok(windsurf, "windsurf should be registered in AGENTS (from skills@1.10.1 research)");
+    assert.equal(windsurf.optIn, true);
+    assert.equal(
+      resolveLocationInfo("windsurf", macHome, { platform: "darwin", env: { HOME: macHome } }).path,
+      "/Users/alice/.codeium/windsurf/skills",
+    );
+
+    const agyHome = join(sandbox, "agy-home");
+    mkdirSync(join(agyHome, ".gemini", "antigravity-cli"), { recursive: true });
+    const agyDet = detectAgent(findAgent("antigravity"), agyHome, {
+      platform: "darwin",
+      env: { HOME: agyHome },
+      appDirs: [],
+    });
+    assert.equal(agyDet.detected, true, "Antigravity should detect ~/.gemini/antigravity-cli");
+    assert.equal(agyDet.signal, "~/.gemini/antigravity-cli");
+
+    // 4. macOS .app detection via injectable { platform: 'darwin', appDirs } (/Applications and ~/Applications)
+    const emptyMacHome = join(sandbox, "mac-home");
+    const sysApps = join(sandbox, "SystemApplications");
+    const userApps = join(emptyMacHome, "Applications");
+    mkdirSync(sysApps, { recursive: true });
+    mkdirSync(userApps, { recursive: true });
+    mkdirSync(join(sysApps, "Cursor.app"), { recursive: true });
+    mkdirSync(join(sysApps, "Trae.app"), { recursive: true });
+    mkdirSync(join(userApps, "Trae CN.app"), { recursive: true });
+    mkdirSync(join(userApps, "ZCode.app"), { recursive: true });
+    mkdirSync(join(sysApps, "Windsurf.app"), { recursive: true });
+
+    const macDetectOpts = {
+      platform: "darwin",
+      env: { HOME: emptyMacHome },
+      appDirs: [sysApps, userApps],
+    };
+    assert.equal(detectAgent(findAgent("cursor"), emptyMacHome, macDetectOpts).detected, true);
+    assert.equal(detectAgent(findAgent("trae"), emptyMacHome, macDetectOpts).detected, true);
+    assert.equal(detectAgent(findAgent("trae-cn"), emptyMacHome, macDetectOpts).detected, true);
+    assert.equal(detectAgent(findAgent("trae-cn"), emptyMacHome, macDetectOpts).signal, "~/Applications/Trae CN.app");
+    assert.equal(detectAgent(findAgent("zcode"), emptyMacHome, macDetectOpts).detected, true);
+    assert.equal(detectAgent(findAgent("windsurf"), emptyMacHome, macDetectOpts).detected, true);
+    // On win32 platform, darwin .app directories must NOT trigger detection
+    assert.equal(
+      detectAgent(findAgent("cursor"), emptyMacHome, {
+        platform: "win32",
+        env: {
+          USERPROFILE: emptyMacHome,
+          APPDATA: join(sandbox, "empty-roaming"),
+          LOCALAPPDATA: join(sandbox, "empty-local"),
+        },
+        appDirs: [sysApps, userApps],
+      }).detected,
+      false,
+    );
+
+    // 5. Windows %APPDATA% / %LOCALAPPDATA% detection via injectable { platform: 'win32', env }
+    const emptyWinHome = join(sandbox, "win-home");
+    const roaming = join(sandbox, "win-roaming");
+    const local = join(sandbox, "win-local");
+    mkdirSync(emptyWinHome, { recursive: true });
+    mkdirSync(join(roaming, "Cursor"), { recursive: true });
+    mkdirSync(join(roaming, "Trae CN"), { recursive: true });
+    mkdirSync(join(local, "claude-cli-nodejs"), { recursive: true });
+
+    const winDetectOpts = {
+      platform: "win32",
+      env: {
+        USERPROFILE: emptyWinHome,
+        APPDATA: roaming,
+        LOCALAPPDATA: local,
+      },
+    };
+    const cursorWinDet = detectAgent(findAgent("cursor"), emptyWinHome, winDetectOpts);
+    assert.equal(cursorWinDet.detected, true);
+    assert.equal(cursorWinDet.viaEnv, "APPDATA");
+
+    const traeCnWinDet = detectAgent(findAgent("trae-cn"), emptyWinHome, winDetectOpts);
+    assert.equal(traeCnWinDet.detected, true);
+
+    const claudeWinDet = detectAgent(findAgent("claude"), emptyWinHome, winDetectOpts);
+    assert.equal(claudeWinDet.detected, true);
+    assert.equal(claudeWinDet.viaEnv, "LOCALAPPDATA");
+
+    // 6. $XDG_CONFIG_HOME detection for OpenCode only fires when <XDG_CONFIG_HOME>/opencode exists
+    const xdgRoot = join(sandbox, "xdg-config");
+    mkdirSync(xdgRoot, { recursive: true });
+    const xdgOpts = {
+      platform: "darwin",
+      env: { HOME: emptyMacHome, XDG_CONFIG_HOME: xdgRoot },
+      appDirs: [],
+    };
+    assert.equal(
+      detectAgent(opencodeAgent, emptyMacHome, xdgOpts).detected,
+      false,
+      "bare $XDG_CONFIG_HOME without opencode subdir must not false-positive",
+    );
+    mkdirSync(join(xdgRoot, "opencode"), { recursive: true });
+    const opencodeXdgDet = detectAgent(opencodeAgent, emptyMacHome, xdgOpts);
+    assert.equal(opencodeXdgDet.detected, true);
+    assert.equal(opencodeXdgDet.viaEnv, "XDG_CONFIG_HOME");
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

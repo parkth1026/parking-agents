@@ -11,8 +11,11 @@
 5. 整档同步只清理档外、同源且无本地变化的受管副本。`--only` 和 `--skills` 仅操作选中项。普通安装和卸载保留目录联接、未接管目录和宿主元数据。
 
 ```powershell
-node scripts/install-skills.mjs --agents codex,claude --skills story-workflow --dry-run
-node scripts/install-skills.mjs --agents codex,claude --skills story-workflow
+node scripts/pskills.mjs install --agents codex,claude --skills story-workflow --dry-run
+node scripts/pskills.mjs install --agents codex,claude --skills story-workflow
+node scripts/pskills.mjs status --json
+node scripts/pskills.mjs doctor --json
+node scripts/pskills.mjs remove --skills story-workflow
 node scripts/skill-install-copy.mjs status --target "$HOME/.agents/skills" --name story-workflow --json
 ```
 
@@ -57,6 +60,7 @@ node scripts/skill-install-copy.mjs status --target "$HOME/.agents/skills" --nam
 ## 验证命令
 
 - 后端、策展完整性、前端类型与 Biome 静态检查：`npm run test:skill-manager`
+- 统一短命令 CLI、双平台探测与 `doctor` 体检回归：`node --test tests/skills/test-pskills-cli.mjs`
 - CLI 安装与卸载回归：`node tests/skills/test-install-skills.mjs`
 - 前端独立静态检查：`npm --prefix apps/skill-manager run check`
 - 前端真实浏览器冒烟 E2E：`npm --prefix apps/skill-manager run test:e2e`
