@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -84,7 +85,6 @@ try {
     ["ui-ux-pro-max", ["ui-ux-pro-max-skill", "ui-ux-pro-max"]],
     ["huashu-nuwa", ["nuwa-skill", "huashu-nuwa"]],
     ["diagram-design", ["diagram-design", "diagram-design"]],
-    ["unslop", ["unslop", "unslop"]],
     ["guizang-ppt-skill", ["guizang-ppt-skill", "guizang-ppt-skill"]],
     ["playwright-cli", ["playwright-cli", "playwright-cli"]],
     ["shadcn", ["shadcn", "shadcn"]],
@@ -93,6 +93,8 @@ try {
     ["gh", ["gh", "gh"]],
     ["drawio", ["drawio-mcp", "drawio"]],
     ["react-doctor", ["react-doctor", "react-doctor"]],
+    ["anti-ai-writing-kit-zh", ["anti-ai-writing-kit-zh", "anti-ai-writing-kit-zh"]],
+    ["ssh-easy-link", ["ssh-easy-link", "ssh-easy-link"]],
   ];
   for (const [installName, segments] of thirdPartyChecks) {
     const dir = join(target, installName);
@@ -103,6 +105,11 @@ try {
     assert.equal(receipt.source, "parking-agents:skills/third-party/" + segments.join("/"));
   }
   assert.ok(existsSync(join(target, "shadcn", "agents", "openai.yaml")), "shadcn openai.yaml normalization missing");
+  for (const file of ["dist/ssh-easy-link.exe", "dist/ssh-easy-link-linux-x64", "dist/ssh-easy-link-darwin-arm64"]) {
+    const repoFile = join(root, "skills", "third-party", "ssh-easy-link", "ssh-easy-link", file);
+    const installedFile = join(target, "ssh-easy-link", file);
+    assert.equal(createHash("sha256").update(readFileSync(installedFile)).digest("hex"), createHash("sha256").update(readFileSync(repoFile)).digest("hex"), file + " binary mismatch");
+  }
 
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
   proof.observations.afterUninstall = readdirSync(target).filter(name => name !== ".skill-install");

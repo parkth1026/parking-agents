@@ -1,6 +1,6 @@
 # 第三方技能上游同步
 
-关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型；项目级技能 `.agents/skills/upstream-skills/` 封装了新仓收纳、远端巡检与版本升级流程。当前来源（13 个）：mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor。
+关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型；项目级技能 `.agents/skills/upstream-skills/` 封装了新仓收纳、远端巡检与版本升级流程。当前来源（14 个）：mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor、anti-ai-writing-kit-zh、ssh-easy-link。
 
 ## 来源接入原则
 
@@ -86,13 +86,13 @@ node scripts/verify-upstream-sync.mjs --mattpocock-skills-root 'G:\GIT\AI_WorkFl
 
 ## 安装名与调用关系
 
-两个来源的技能重名且都要保留时，用来源配置的 `installNames` 给其中一方改安装名。源码目录保持原名，同步时写入 `.install-name`，安装器按它安装；不存在该文件时保持原有目录命名方式。当前没有来源使用 `installNames`。
+两个来源的技能重名且都要保留（或需为外部固定套件让出同名空间）时，用来源配置的 `installNames` 给本仓收录的一方改安装名。源码目录保持原名，同步时写入 `.install-name`，安装器按它安装；不存在该文件时保持原有目录命名方式。当前 `mattpocock-skills` 将 `tdd`、`teach` 映射为 `matt-tdd`、`matt-teach`，为 `pstack-orca` 让路。
 
 改名后 `../tdd/SKILL.md` 这类相对链接仍指向同一来源的目录。转换器只改写已知形式的技能调用，保留普通英语、历史链接和原始目录引用；静态资源引用按来源到产物的路径映射重定位。
 
 新增的未分类斜杠引用阻断更新。`reviewedSlashTokens` 记录为什么该词是外部能力、宿主指令或示例路径；列入表中不代表这个能力已在当前宿主可用。动态路径会列在报告里，不能用静态路径检查冒充实机验证。
 
-已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。当前只有 ui-ux-pro-max-skill 的 SKILL.md 用到补丁。
+已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。当前 `mattpocock-skills`（修补 `implement` 与 `implement-spec` 对 `matt-tdd` 的调用）与 `ui-ux-pro-max-skill` 的 SKILL.md 用到补丁。
 
 ## 支持边界
 

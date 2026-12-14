@@ -1,7 +1,0 @@
-/bin/*
-!/bin/ssh-link.exe
-build/
-dist/
-/src/**/bin/
-/tests/**/bin/
-**/obj/

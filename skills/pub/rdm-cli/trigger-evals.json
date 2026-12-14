@@ -28,7 +28,7 @@
     },
     {
       "id": "q6",
-      "text": "我想给 RDM 里那台『成都datatool2 开发』配免密 SSH，你先从 RDM 台账把它的目标主机、用户名和推荐路由解析出来给 windows-ssh-link 用",
+      "text": "我想给 RDM 里那台『成都datatool2 开发』配免密 SSH，你先从 RDM 台账把它的目标主机、用户名和推荐路由解析出来给 ssh-easy-link 用",
       "should_trigger": true
     },
     {
@@ -53,7 +53,7 @@
     },
     {
       "id": "q11",
-      "text": "我已经知道目标机 IP 是 10.66.8.220、本地账号是 Administrator，也没装 RDM，直接用仓库里的 ssh-link.exe 帮我把这台 Windows 到 Windows 的免密 OpenSSH 配通并备份原 ACL",
+      "text": "我已经知道目标机 IP 是 10.66.8.220、本地账号是 Administrator，也没装 RDM，直接用仓库里的 ssh-easy-link.exe 帮我把这台 Windows 到 Windows 的免密 OpenSSH 配通并备份原 ACL",
       "should_trigger": false
     },
     {

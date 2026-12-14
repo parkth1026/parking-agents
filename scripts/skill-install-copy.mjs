@@ -260,12 +260,21 @@ function overlapsSource(root, skill) {
   return inside(source, target) || inside(join(target, skill.name), source);
 }
 
+export function isRetiredRepoSource(receiptSource, installedName, root = repoRoot) {
+  if (typeof receiptSource !== "string" || !receiptSource.startsWith("parking-agents:skills/")) return false;
+  const rel = receiptSource.slice("parking-agents:".length);
+  if (!safePath(rel)) return false;
+  const dir = join(resolve(root), ...rel.split("/"));
+  if (!existsSync(join(dir, "SKILL.md"))) return true;
+  return resolveSkillDir(dir, { root }).name !== installedName;
+}
+
 // Pass one new Map per read-only refresh across all target locations.
 // Mutations never accept that cache.
-export function inspect(targetRoot, name, skill = null, cache) {
+export function inspect(targetRoot, name, skill = null, cache, { root = repoRoot } = {}) {
   validateName(name);
   const installDir = resolve(targetRoot, name);
-  const st = { name, installDir, sourceDir: skill?.dir, source: skill?.source, publication: {},
+  const st = { name, installDir, sourceDir: skill?.dir, source: skill?.source, publication: {}, retired: false,
     kind: "absent", states: [], modified: [], missingFiles: [], unknown: [], busy: [], receipt: null,
     sourceArtifact: null, sourceChanged: false, localChanged: false, versionChanged: false };
   try {
@@ -292,6 +301,7 @@ export function inspect(targetRoot, name, skill = null, cache) {
         compare(st, skill, scanTree(installDir, { strict: false }));
       }
     }
+    st.retired = !skill && st.receipt?.installer === INSTALLER_ID && isRetiredRepoSource(st.receipt.source, name, root);
   } catch (err) {
     st.kind = "busy";
     st.error = err.message;
@@ -299,7 +309,7 @@ export function inspect(targetRoot, name, skill = null, cache) {
   }
   Object.assign(st, deriveView(st));
   st.preview = "sha256:" + sha256(JSON.stringify([installDir, name, skill?.source, skill?.dir,
-    skill?.tier, st.publication, st.kind, st.snapshot, st.link, st.state, st.previousInstall]));
+    skill?.tier, st.publication, st.kind, st.snapshot, st.link, st.state, st.previousInstall, st.retired]));
   return st;
 }
 
@@ -529,6 +539,17 @@ function tryRename(from, to) {
   } catch (err) {
     return err;
   }
+}
+
+function trySwapStaged(staged, target) {
+  let err = tryRename(staged, target);
+  if (process.platform !== "win32" || !err || !BUSY_CODES.has(err.code)) return err;
+  for (const ms of [20, 40, 80, 160, 320]) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    err = tryRename(staged, target);
+    if (!err || !BUSY_CODES.has(err.code)) return err;
+  }
+  return err;
 }
 
 function writeJournal(path, transaction) {
@@ -779,7 +800,7 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
         return { name: skill.name, action: "blocked", reasons: ["installed copy changed during staging"] };
       }
     }
-    const err = tryRename(staged, target);
+    const err = trySwapStaged(staged, target);
     if (err) {
       const back = backup ? tryRename(backup, target) : null;
       if (back) return { name: skill.name, action: "blocked", reasons: [`swap failed (${err.code}) and rollback failed (${back.code}); journal kept for recover`] };
@@ -799,16 +820,16 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
 }
 
 /** Remove a managed install. Refuses foreign entries and local modifications. */
-export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, expectedPreview }) {
+export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, expectedPreview, root = repoRoot }) {
   validateName(name);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (skill && (skill.delegated || overlapsSource(targetRoot, skill)))
     return { name, action: "blocked", reasons: ["delegated installation or overlapping source"] };
   if (!existsSync(targetRoot)) return expectedPreview === undefined ? { name, action: "absent", reasons: [] } : stale(name);
   return withLock(targetRoot, name, () => {
-    const st = inspect(targetRoot, name, skill);
+    const st = inspect(targetRoot, name, skill, undefined, { root });
     if (expectedPreview !== undefined && st.preview !== expectedPreview) return stale(name);
-    if (!skill && st.receipt?.source.startsWith("parking-agents:"))
+    if (!skill && st.receipt?.source.startsWith("parking-agents:") && !st.retired)
       return { name, action: "blocked", reasons: ["repository source required for uninstall"] };
     if (skill && (skill.name !== name || st.sourceMismatch || st.publication.error)) return { name, action: "blocked", reasons: ["source mismatch or unavailable"] };
     if (st.kind === "absent") return { name, action: "absent", reasons: [] };

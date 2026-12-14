@@ -121,7 +121,7 @@ export function buildDeclarations(read) {
 
   const worker = 'skills/workflow/aes-issue-worker/SKILL.md';
   const board = 'skills/workflow/aes-worktree-board/SKILL.md';
-  for (const [file, skills] of [[worker, ['tdd', 'diagnosing-bugs', 'codebase-design']], [board, ['code-review']]]) {
+  for (const [file, skills] of [[worker, ['matt-tdd', 'diagnosing-bugs', 'codebase-design']], [board, ['code-review']]]) {
     const content = text(file);
     for (const name of skills) requireFact(content.includes('\x60' + name + '\x60'), 'Stale dependency: ' + file + ' ' + name);
     add('runtime', file, matt, skills);
@@ -149,7 +149,7 @@ export function buildDeclarations(read) {
     const source = segments[0];
     const dir = byName.get(name)?.dir;
     requireFact(dir === 'skills/third-party/' + segments.join('/'), 'Installer test path mismatch: ' + name);
-    add('test', verifier, source, [name], name === 'shadcn' ? [dir + '/agents/openai.yaml'] : []);
+    add('test', verifier, source, [name], name === 'shadcn' ? [dir + '/agents/openai.yaml'] : name === 'ssh-easy-link' ? [dir + '/dist/ssh-easy-link.exe', dir + '/dist/ssh-easy-link-linux-x64', dir + '/dist/ssh-easy-link-darwin-arm64'] : []);
   }
   const shadcn = byName.get('shadcn')?.dir;
   requireFact(shadcn && text(apiTest).includes('skill-icon?name=shadcn'), 'Missing icon test: ' + apiTest);
@@ -162,7 +162,7 @@ export function buildDeclarations(read) {
 
   const rehearsal = 'scripts/verify-upstream-sync.mjs';
   const history = text(rehearsal);
-  requireFact([matt, 'tdd', 'teach'].every(s => history.includes("'" + s + "'")), 'Recheck external source in ' + rehearsal);
+  requireFact([matt, 'matt-tdd', 'matt-teach'].every(s => history.includes("'" + s + "'")), 'Recheck external source in ' + rehearsal);
   const external = [{
     consumer: rehearsal, source: matt, ref: config.sources[matt].ref,
     files: ['skills/engineering/tdd/SKILL.md', 'skills/productivity/teach/SKILL.md'],

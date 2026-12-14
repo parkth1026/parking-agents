@@ -2,9 +2,9 @@
 
 ## 意图与触发场景
 
-以零依赖 Node 桥接脚本连接本地桌面版 Remote Desktop Manager（RDM `2026.3+`）与官方 `devo` CLI，使日常桌面 GUI 操作者与 AI 代理共享同一份服务器清单及受保护凭据，支持零明文泄漏的机器检索、协议握手探测、未配公钥机器的纯 SSH 命令行执行、后台无头 RDP 应急操作，以及向 `windows-ssh-link` 输出标准化目标主机与路由信息。
+以零依赖 Node 桥接脚本连接本地桌面版 Remote Desktop Manager（RDM `2026.3+`）与官方 `devo` CLI，使日常桌面 GUI 操作者与 AI 代理共享同一份服务器清单及受保护凭据，支持零明文泄漏的机器检索、协议握手探测、未配公钥机器的纯 SSH 命令行执行、后台无头 RDP 应急操作，以及向 `ssh-easy-link` 输出标准化目标主机与路由信息。
 
-- 触发模式：语境触发（全描述自动触发，`agents/openai.yaml` `allow_implicit_invocation: true`）。当用户提及查询本地 RDM 里的机器/IP/账号、配置或排查 `devo` CLI、在未配 SSH 公钥但 RDM 存有密码的机器上执行远程命令、用无头 RDP 后台查看远端桌面，或为 `windows-ssh-link` 解析 RDM 目标条目时自动触发。
+- 触发模式：语境触发（全描述自动触发，`agents/openai.yaml` `allow_implicit_invocation: true`）。当用户提及查询本地 RDM 里的机器/IP/账号、配置或排查 `devo` CLI、在未配 SSH 公钥但 RDM 存有密码的机器上执行远程命令、用无头 RDP 后台查看远端桌面，或为 `ssh-easy-link` 解析 RDM 目标条目时自动触发。
 - 期望产出：通过 `scripts/rdm-bridge.mjs` 输出 `SchemaVersion=1` 的无明文 JSON（含增量镜像同步状态、条目元数据、`devo://.../field/password` 引用、应用层 `SSH-` 与 `RDP X.224` 真实握手结果及推荐路由 `native-ssh` / `devo-ssh-exec` / `windows-ssh-link-bootstrap`），或通过 `ssh-exec` 返回远端命令的 `exitCode` / `stdout` / `stderr`。
 
 ## 设计取舍
@@ -32,3 +32,4 @@
 | 日期 | 改了什么 | 轮次结果 | 拆分建议 |
 | --- | --- | --- | --- |
 | 2026-12-09 | 首轮 `gpt-6.1-terra` (`low`) 评测与触发描述泛化（补充 `devo` 登录/守护进程与本地库排障语义，触发率从训练集 0.83 升至 1.00，输出对照 `with_skill` 100% vs `without_skill` 25%，delta +0.75） | 首轮基线 (`with_skill` 3/3 全过) | 四信号未命中，无需拆分 |
+| 2026-12-14 | 退役 `windows-ssh-link` 后将 SSH 免密协同目标切换为 `ssh-easy-link`，保留 `recommendedRoute: "windows-ssh-link-bootstrap"` 枚举契约兼容 | 协同路由更新（`run-tests.mjs` 全绿） | 四信号未命中，无需拆分 |

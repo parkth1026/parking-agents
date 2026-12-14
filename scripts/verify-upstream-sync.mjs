@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { makePlan, applyPlan, checkSource } from './upstream/sync.mjs';
-import { installSkills, SETS } from './skill-links.mjs';
+import { declaredName, installSkills, SETS } from './skill-links.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const opts = {};
@@ -44,9 +44,9 @@ try {
   const target = path.join(workspace, 'default-install');
   const result = installSkills({ sources: [path.join(workspace, 'skills')], target, excludeCategories: SETS.default });
   assert.deepEqual(result.failures, []);
-  for (const name of ['tdd', 'teach']) {
+  for (const name of ['matt-tdd', 'matt-teach']) {
     const file = path.join(target, name, 'SKILL.md');
-    assert.match(fs.readFileSync(file, 'utf8'), new RegExp(`^name: ${name}$`, 'm'));
+    assert.equal(declaredName(fs.readFileSync(file, 'utf8')), name);
   }
   assert.equal(result.created.length, report.sources[0].publishedSkills);
   report.defaultInstall = { status: 'PASS', installedSkills: result.created.length, realPersonalDirectoriesTouched: false };

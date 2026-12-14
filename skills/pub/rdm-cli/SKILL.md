@@ -1,13 +1,13 @@
 ---
 name: rdm-cli
-description: 本地 Remote Desktop Manager (RDM) 与 Devolutions CLI (devo) 的命令行操作及排障技能（底层调用官方 devo 与内置 scripts/rdm-bridge.mjs，系统中无 rdm-cli 可执行文件）。用于查询 RDM 机器台账、排查 devo login/workspace/daemon 与 Connections.db 或加密库故障、同步受保护凭据镜像、对未配公钥机器免明文执行远程 SSH 命令、驱动后台无头 RDP，或向 windows-ssh-link 提供标准目标主机与协议路由。
+description: 本地 Remote Desktop Manager (RDM) 与 Devolutions CLI (devo) 的命令行操作及排障技能（底层调用官方 devo 与内置 scripts/rdm-bridge.mjs，系统中无 rdm-cli 可执行文件）。用于查询 RDM 机器台账、排查 devo login/workspace/daemon 与 Connections.db 或加密库故障、同步受保护凭据镜像、对未配公钥机器免明文执行远程 SSH 命令、驱动后台无头 RDP，或向 ssh-easy-link 提供标准目标主机与协议路由。
 ---
 
 # 本地 RDM 命令行协同标准操作（`rdm-cli`）
 
 > **命令名防误判声明**：本技能名为 `rdm-cli`，但**系统中不存在 `rdm-cli` 可执行程序**——底层官方二进制名为 **`devo`**（Devolutions CLI），统一桥接入口为本技能目录下的零依赖脚本 [scripts/rdm-bridge.mjs](scripts/rdm-bridge.mjs)（全局安装后位于 `~/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs`，本仓内位于 `skills/pub/rdm-cli/scripts/rdm-bridge.mjs`；执行时解析为本 `SKILL.md` 所在目录的绝对路径）。
 
-通过 `rdm-bridge.mjs` 连接桌面版 RDM（`2026.3+`）与 `devo` CLI，使人和代理共用同一份机器清单与凭据，同时保证明文密码与库口令永不进入终端标准输出或对话上下文。与 `windows-ssh-link` 的联动协议见 [references/windows-ssh-link-integration.md](references/windows-ssh-link-integration.md)。
+通过 `rdm-bridge.mjs` 连接桌面版 RDM（`2026.3+`）与 `devo` CLI，使人和代理共用同一份机器清单与凭据，同时保证明文密码与库口令永不进入终端标准输出或对话上下文。与 `ssh-easy-link` 的联动协议见 [references/windows-ssh-link-integration.md](references/windows-ssh-link-integration.md)。
 
 ## 四条架构与安全铁律
 
@@ -35,7 +35,7 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" sync --switch-workspa
 
 若本机尚未建立 `AgentVault.db`，按 [references/windows-ssh-link-integration.md](references/windows-ssh-link-integration.md) 中的「首次建库与迁移步骤」初始化。
 
-### 2. 检索台账与单目标协议路由（供代理与 `windows-ssh-link` 调用）
+### 2. 检索台账与单目标协议路由（供代理与 `ssh-easy-link` 调用）
 
 ```sh
 # 列出台账（可按关键词过滤，加 --probe 并发实测 SSH/RDP 真实握手）：
@@ -50,8 +50,8 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "10.6
 | `recommendedRoute` | 含义 | 标准执行动作 |
 | --- | --- | --- |
 | `native-ssh` | `:22` 真实开放，且本机 `~/.ssh/config` 已有匹配别名 | 直接运行系统 `ssh <alias> "<命令>"`，无需启动 `devo` 会话守护进程 |
-| `devo-ssh-exec` | `:22` 真实开放，本机未配公钥，但 RDM 已托管密码 | **不走远程桌面画面**：用下方 `ssh-exec` 借 RDM 密码直连 22 端口跑纯命令行；高频机器可移交 `windows-ssh-link` 部署公钥转正 |
-| `windows-ssh-link-bootstrap` | `:22` 未开、`:3389` 开放（目标机未装或未启 `sshd`） | 移交 `windows-ssh-link`（引导开启目标端 `sshd` 并固化公钥）；仅在纯 GUI 操作或只读桌面探查时走下方无头 RDP |
+| `devo-ssh-exec` | `:22` 真实开放，本机未配公钥，但 RDM 已托管密码 | **不走远程桌面画面**：用下方 `ssh-exec` 借 RDM 密码直连 22 端口跑纯命令行；高频机器可移交 `ssh-easy-link` 部署公钥转正 |
+| `windows-ssh-link-bootstrap` | `:22` 未开、`:3389` 开放（目标机未装或未启 `sshd`） | 移交 `ssh-easy-link`（引导开启目标端 `sshd` 并固化公钥）；仅在纯 GUI 操作或只读桌面探查时走下方无头 RDP |
 | `devo-rdp-only` | 密码未托管或端口受限 | 检查 `doctor` 输出、目标机开机状态与网段可达性 |
 
 ### 3. 免配公钥直接执行纯 SSH 命令行（`devo-ssh-exec`）

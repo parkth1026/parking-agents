@@ -156,8 +156,8 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | in-progress | 5 | 开发中技能 | ✗ |
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
 | product | 5 | 产品与商业评审、调研 | ✓ |
-| third-party | 45 | 上游同步产物，保持上游目录结构：mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、unslop、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor 各 1（共 13 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
-| pub | 18 | 自有对外发布技能 | ✓ |
+| third-party | 46 | 上游同步产物，保持上游目录结构：mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor、anti-ai-writing-kit-zh、ssh-easy-link 各 1（共 14 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
+| pub | 17 | 自有对外发布技能 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
 | workflow | 15 | aes-* 访谈/工作流家族与通用流程 | ✓ |
 
@@ -173,13 +173,15 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | domain-modeling | 构建与打磨领域模型，维护 ADR | 模型 |
 | prototype | 一次性原型，回答设计问题 | 模型 |
 | research | 对高可信一手来源做调研并落成 Markdown | 模型 |
-| resolving-merge-conflicts | 逐 hunk 解决进行中的 merge / rebase 冲突 | 模型 |
-| tdd | 红绿重构循环：测试驱动开发 | 模型 |
+| pr | 拉取请求正文结构：最小可视化摘要、前后证据与风险分级 | 模型 |
+| matt-tdd | 红绿重构循环：测试驱动开发（上游目录 `tdd`，改名避让 pstack-orca） | 模型 |
 | wizard | 生成 bash 向导，带人走完只有人能做的步骤（密钥/CI/第三方控制台） | 模型 |
 | ask-matt | 路由器：问哪个技能适合当前处境 | 仅用户 |
 | grill-with-docs | 质询的同时产出 ADR 与术语表 | 仅用户 |
-| implement | 按 spec/工单实施，约定缝处走 /tdd，收尾 /code-review | 仅用户 |
+| implement | 按 spec/工单实施，约定缝处走 /matt-tdd，收尾 /code-review | 仅用户 |
+| implement-spec | 按依赖图并行编排子代理在集成主干上实现完整 spec | 仅用户 |
 | improve-codebase-architecture | 扫描深化机会 → HTML 报告 → 逐个质询 | 仅用户 |
+| retro | 会话后复盘并改进编程代理环境、检查脚本与编码规范 | 仅用户 |
 | setup-matt-pocock-skills | 为仓库配置 engineering 技能（跑一次） | 仅用户 |
 | to-spec | 把当前对话综合成 spec 并发布到 issue tracker | 仅用户 |
 | to-tickets | 把计划拆成带阻塞边的 tracer-bullet 工单 | 仅用户 |
@@ -194,7 +196,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | writing-for-agents | 为 agent 写文档：skills、AGENTS.md | 模型 |
 | grill-me | 穷追不舍的访谈，打磨计划或设计 | 仅用户 |
 | handoff | 把当前对话压缩成交接文档 | 仅用户 |
-| teach | 把当前目录当作有状态的教学工作区 | 仅用户 |
+| matt-teach | 把当前目录当作有状态的教学工作区（上游目录 `teach`，改名避让 pstack-orca） | 仅用户 |
 | to-questionnaire | 把答不了的决策变成问卷交给能答的人 | 仅用户 |
 | wait-what | 消息没看懂时立刻喊停，用 GLOSSARY.md 词汇重新讲 | 仅用户 |
 

@@ -39,7 +39,7 @@ test('declarations match the reviewed sources, consumers and actual test resourc
   assert.deepEqual(loadAndCheck(repo), []);
   assert.deepEqual(loadAndCheck(root), []);
   const rows = manifest.dependencies;
-  assert.ok(rows.some(r => r.kind === 'runtime' && r.consumer.includes('/aes-issue-worker/') && r.skills.includes('tdd')));
+  assert.ok(rows.some(r => r.kind === 'runtime' && r.consumer.includes('/aes-issue-worker/') && r.skills.includes('matt-tdd')));
   assert.ok(rows.some(r => r.kind === 'test' && r.files.some(f => f.endsWith('/assets/shadcn-small.png'))));
   assert.ok(rows.some(r => r.kind === 'catalog' && r.source === 'ui-ux-pro-max-skill'));
   assert.ok(rows.every(r => manifest.sources[r.source].commit.length === 40 && r.skills.length > 0));
@@ -52,7 +52,7 @@ test('regeneration is deterministic, and undeclared consumers cannot silently be
   for (const file of [MANIFEST, BUNDLE]) assert.deepEqual(readFileSync(join(root, file)), read(file));
   const sample = join(root, 'tests/undeclared.mjs');
   const dep = manifest.dependencies.find(d => d.consumer.endsWith('api.test.mjs'));
-  writeFileSync(sample, JSON.stringify([dep.files[0], 'skill:' + 'tdd']));
+  writeFileSync(sample, JSON.stringify([dep.files[0], 'skill:' + 'matt-tdd']));
   try {
     const scan = JSON.parse(run(script, '--root', root, '--scan').stdout);
     assert.equal(scan.undeclared.length, 2);
@@ -83,8 +83,8 @@ for (const [label, file, modify, error] of [
   ['wrong runtime pin', BUNDLE, data => { data.commit = '0'.repeat(40); }, /runtime resources/],
   ['missing catalog member', 'config/catalog.json', data => {
     const suite = data.suites.find(s => s.id === 'mattpocock-skills');
-    suite.skills = suite.skills.filter(n => n !== 'tdd');
-  }, /tdd/],
+    suite.skills = suite.skills.filter(n => n !== 'matt-tdd');
+  }, /matt-tdd/],
 ]) {
   test('rejects ' + label, () => {
     const data = JSON.parse(read(file));
@@ -115,8 +115,12 @@ test('a copied story resolves every declared stage without a repository or a glo
   const row = manifest.dependencies.find(r => r.consumer === 'tests/skills/test-third-party-deps.mjs');
   assert.deepEqual(row.skills, Object.keys(bundle.skills));
   assert.equal(existsSync(join(host, 'config')), false);
+  const entryBySkill = new Map(
+    row.files.filter(f => f.endsWith('/SKILL.md')).map(f => [resolveSkillDir(dirname(join(root, f)), { root }).name, f])
+  );
   for (const name of row.skills) {
-    const file = row.files.find(f => f.endsWith('/' + name + '/SKILL.md'));
+    const file = entryBySkill.get(name);
+    assert.ok(file, 'missing source SKILL.md for ' + name);
     const dir = join(host, name);
     cpSync(dirname(join(root, file)), dir, { recursive: true });
     const result = run(resolver, name, host);
@@ -129,14 +133,14 @@ test('a copied story resolves every declared stage without a repository or a glo
   }
 
   const other = join(temp, 'wrong');
-  cpSync(join(host, 'tdd'), join(other, 'tdd'), { recursive: true });
-  writeFileSync(join(other, 'tdd/mocking.md'), 'incompatible helper');
-  const mismatch = run(resolver, 'tdd', other);
+  cpSync(join(host, 'matt-tdd'), join(other, 'matt-tdd'), { recursive: true });
+  writeFileSync(join(other, 'matt-tdd/mocking.md'), 'incompatible helper');
+  const mismatch = run(resolver, 'matt-tdd', other);
   assert.equal(mismatch.status, 1);
   assert.match(mismatch.stderr, /SHA-256 mismatch: mocking.md/);
-  assert.equal(JSON.parse(run(resolver, 'tdd', other, host).stdout).entry, join(host, 'tdd/SKILL.md'));
+  assert.equal(JSON.parse(run(resolver, 'matt-tdd', other, host).stdout).entry, join(host, 'matt-tdd/SKILL.md'));
   assert.equal(run(resolver, 'unknown', host).status, 1);
-  rmSync(join(host, 'tdd/SKILL.md'));
-  assert.equal(run(resolver, 'tdd', host).status, 1);
+  rmSync(join(host, 'matt-tdd/SKILL.md'));
+  assert.equal(run(resolver, 'matt-tdd', host).status, 1);
   assert.equal(run(resolver, 'wayfinder', host).status, 0);
 });

@@ -22,16 +22,56 @@
         "tmp": "POSIX temporary directory example"
       },
       "include": [
-        "engineering/ask-matt", "engineering/code-review", "engineering/codebase-design",
-        "engineering/diagnosing-bugs", "engineering/domain-modeling", "engineering/grill-with-docs",
-        "engineering/implement", "engineering/implement-spec", "engineering/improve-codebase-architecture",
-        "engineering/pr", "engineering/prototype", "engineering/research", "engineering/retro",
-        "engineering/setup-matt-pocock-skills", "engineering/tdd", "engineering/to-spec",
-        "engineering/to-tickets", "engineering/triage", "engineering/wayfinder", "engineering/wizard",
-        "productivity/grill-me", "productivity/grilling", "productivity/handoff", "productivity/teach",
-        "productivity/to-questionnaire", "productivity/wait-what", "productivity/writing-for-agents"
+        "engineering/ask-matt",
+        "engineering/code-review",
+        "engineering/codebase-design",
+        "engineering/diagnosing-bugs",
+        "engineering/domain-modeling",
+        "engineering/grill-with-docs",
+        "engineering/implement",
+        "engineering/implement-spec",
+        "engineering/improve-codebase-architecture",
+        "engineering/pr",
+        "engineering/prototype",
+        "engineering/research",
+        "engineering/retro",
+        "engineering/setup-matt-pocock-skills",
+        "engineering/tdd",
+        "engineering/to-spec",
+        "engineering/to-tickets",
+        "engineering/triage",
+        "engineering/wayfinder",
+        "engineering/wizard",
+        "productivity/grill-me",
+        "productivity/grilling",
+        "productivity/handoff",
+        "productivity/teach",
+        "productivity/to-questionnaire",
+        "productivity/wait-what",
+        "productivity/writing-for-agents"
       ],
-      "limitations": ["Only explicit include selections are published; other upstream content remains in the source archive."]
+      "installNames": {
+        "tdd": "matt-tdd",
+        "teach": "matt-teach"
+      },
+      "textPatches": [
+        {
+          "path": "skills/engineering/implement/SKILL.md",
+          "from": "Call the Skill tool with \"tdd\" where possible, at pre-agreed seams.",
+          "to": "Call the Skill tool with \"matt-tdd\" where possible, at pre-agreed seams.",
+          "count": 1
+        },
+        {
+          "path": "skills/engineering/implement-spec/SKILL.md",
+          "from": "calls the Skill tool with `tdd` to build the ticket;",
+          "to": "calls the Skill tool with `matt-tdd` to build the ticket;",
+          "count": 1
+        }
+      ],
+      "limitations": [
+        "Only explicit include selections are published; other upstream content remains in the source archive.",
+        "tdd and teach install as matt-tdd and matt-teach so pstack-orca retains the unprefixed names."
+      ]
     },
     "ui-ux-pro-max-skill": {
       "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git",
@@ -39,7 +79,9 @@
       "paths": [".claude/skills", "LICENSE"],
       "ref": "a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5",
       "skillsRoot": ".claude/skills",
-      "exclude": [".claude/skills/ui-styling/scripts/.coverage"],
+      "exclude": [
+        ".claude/skills/ui-styling/scripts/.coverage"
+      ],
       "archive": "third-party/upstream/ui-ux-pro-max-skill",
       "target": "skills/third-party/ui-ux-pro-max-skill",
       "reviewedSlashTokens": {
@@ -104,19 +146,6 @@
       "limitations": [
         "Upstream has no release tags; locked to commit c3865e1 on main.",
         "Helper scripts under scripts/ require Python 3 (and Playwright/Chromium or resvg when exporting PNGs)."
-      ]
-    },
-    "unslop": {
-      "url": "https://github.com/heydamir/unslop.git",
-      "subdir": ".",
-      "paths": ["skills/unslop", "LICENSE"],
-      "ref": "8091f22aaf303843caf45528541f746b4767e3de",
-      "archive": "third-party/upstream/unslop",
-      "target": "skills/third-party/unslop",
-      "reviewedSlashTokens": {},
-      "limitations": [
-        "Upstream has no release tags; locked to commit 8091f22 on main (CC-BY-4.0).",
-        "snapshot.mjs and story.mjs require Node.js and Playwright when taking live page screenshots."
       ]
     },
     "guizang-ppt-skill": {
@@ -263,6 +292,37 @@
       "limitations": [
         "Locked to release tag v2.4.0; syncs skills/react-doctor and root LICENSE via blobless partial clone.",
         "Invokes npx react-doctor@latest and requires Node.js on the host."
+      ]
+    },
+    "anti-ai-writing-kit-zh": {
+      "url": "https://github.com/evelynyaxueke/anti-ai-writing-kit-zh.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "agents", "operations", "scripts", "LICENSE"],
+      "ref": "2586d33b702a23604f6ee9fcd75debc670806f0e",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/anti-ai-writing-kit-zh",
+      "target": "skills/third-party/anti-ai-writing-kit-zh",
+      "reviewedSlashTokens": {},
+      "limitations": [
+        "The repository root is the anti-ai-writing-kit-zh skill (MIT); only SKILL.md, agents, operations, scripts and LICENSE are synced, omitting upstream benchmark reports and tests.",
+        "Locked to commit 2586d33 on main (post-v1.2.0 deterministic customization sync, adding scripts/print-customization.mjs).",
+        "Helper scripts under scripts/ use zero-dependency Node.js standard library (.mjs); optional user customization writes a local skill-customized.md inside the skill folder (gitignored in this repository)."
+      ]
+    },
+    "ssh-easy-link": {
+      "url": "https://github.com/parkth1026/ssh-easy-link.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "docs/real-machine-checklist.md", "dist/ssh-easy-link.exe", "dist/ssh-easy-link-linux-x64", "dist/ssh-easy-link-darwin-arm64", "LICENSE"],
+      "ref": "66e7e6f37d08cfb3dc3d8e2dbe4e077a9bd48fbb",
+      "skillsRoot": ".",
+      "archive": false,
+      "target": "skills/third-party/ssh-easy-link",
+      "reviewedSlashTokens": {
+        "repair": "Local web API route example /api/hosts/{alias}/repair in security section, not a slash command"
+      },
+      "limitations": [
+        "Locked to skill release tag v3.0.0 on refs/heads/skill-release (built via dist.skill); archive is disabled to avoid duplicating 26.25 MiB of prebuilt single-file binaries in third-party/upstream/.",
+        "Ships prebuilt single-file binaries for Windows x64 (dist/ssh-easy-link.exe), Linux x64 (dist/ssh-easy-link-linux-x64), and macOS arm64 (dist/ssh-easy-link-darwin-arm64); requires system OpenSSH client (and sshd on Windows/Linux accept hosts)."
       ]
     }
   }

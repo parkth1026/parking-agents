@@ -13,11 +13,11 @@
 | 需要具体讨论物 | `prototype` | 低成本对照物；不冒充正式实现 |
 | 执行拆票 | `to-tickets` | 可演示纵向切片、一窗大小、依赖、用户确认 |
 | 故事执行 | `implement-spec` | 新上下文实现者、依赖图调度、集成与最终审查 |
-| 单票实现 | `implement`、`tdd` | 已同意验证表面的局部实现与回归 |
+| 单票实现 | `implement`、`matt-tdd` | 已同意验证表面的局部实现与回归 |
 | 故障归因 | `diagnosing-bugs` | 收集事实、解释失败、验证修复 |
 | 最终代码审查 | `code-review` | Standards／Spec 两轴的新上下文审查 |
 | 决策票需要外部研究 | `research` | 只在 wayfinder 选中研究票时使用 |
-| 测试需要确定接口边界 | `codebase-design` | 只在 tdd 需要设计接口时使用 |
+| 测试需要确定接口边界 | `codebase-design` | 只在 matt-tdd 需要设计接口时使用 |
 
 本入口只适配这些差异，其余沿用上游：
 

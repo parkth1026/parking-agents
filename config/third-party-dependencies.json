@@ -17,10 +17,6 @@
       "commit": "c3865e1ff9fad11172e1fc3316ce6b30112c878e",
       "tag": null
     },
-    "unslop": {
-      "commit": "8091f22aaf303843caf45528541f746b4767e3de",
-      "tag": null
-    },
     "guizang-ppt-skill": {
       "commit": "93d21bf4a73a851907a6eb00acbf30618236667a",
       "tag": null
@@ -52,6 +48,14 @@
     "react-doctor": {
       "commit": "695e46eee203a5d1855020191aa7e9c010a1250e",
       "tag": "v2.4.0"
+    },
+    "anti-ai-writing-kit-zh": {
+      "commit": "2586d33b702a23604f6ee9fcd75debc670806f0e",
+      "tag": null
+    },
+    "ssh-easy-link": {
+      "commit": "66e7e6f37d08cfb3dc3d8e2dbe4e077a9bd48fbb",
+      "tag": "v3.0.0"
     }
   },
   "dependencies": [
@@ -67,7 +71,7 @@
         "to-tickets",
         "implement-spec",
         "implement",
-        "tdd",
+        "matt-tdd",
         "diagnosing-bugs",
         "code-review",
         "research",
@@ -86,7 +90,7 @@
         "to-tickets",
         "implement-spec",
         "implement",
-        "tdd",
+        "matt-tdd",
         "diagnosing-bugs",
         "code-review",
         "research",
@@ -123,6 +127,7 @@
         "skills/third-party/mattpocock-skills/engineering/implement-spec/agents/openai.yaml",
         "skills/third-party/mattpocock-skills/engineering/implement/LICENSE",
         "skills/third-party/mattpocock-skills/engineering/implement/agents/openai.yaml",
+        "skills/third-party/mattpocock-skills/engineering/tdd/.install-name",
         "skills/third-party/mattpocock-skills/engineering/tdd/LICENSE",
         "skills/third-party/mattpocock-skills/engineering/tdd/agents/openai.yaml",
         "skills/third-party/mattpocock-skills/engineering/tdd/mocking.md",
@@ -158,7 +163,7 @@
       "consumer": "skills/workflow/aes-issue-worker/SKILL.md",
       "source": "mattpocock-skills",
       "skills": [
-        "tdd",
+        "matt-tdd",
         "diagnosing-bugs",
         "codebase-design"
       ]
@@ -190,7 +195,7 @@
         "research",
         "retro",
         "setup-matt-pocock-skills",
-        "tdd",
+        "matt-tdd",
         "to-spec",
         "to-tickets",
         "triage",
@@ -199,7 +204,7 @@
         "grill-me",
         "grilling",
         "handoff",
-        "teach",
+        "matt-teach",
         "to-questionnaire",
         "wait-what",
         "writing-for-agents"
@@ -233,14 +238,6 @@
       "source": "diagram-design",
       "skills": [
         "diagram-design"
-      ]
-    },
-    {
-      "kind": "catalog",
-      "consumer": "config/catalog.json",
-      "source": "unslop",
-      "skills": [
-        "unslop"
       ]
     },
     {
@@ -308,6 +305,22 @@
       ]
     },
     {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "anti-ai-writing-kit-zh",
+      "skills": [
+        "anti-ai-writing-kit-zh"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "ssh-easy-link",
+      "skills": [
+        "ssh-easy-link"
+      ]
+    },
+    {
       "kind": "test",
       "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
       "source": "mattpocock-skills",
@@ -349,17 +362,6 @@
       ],
       "files": [
         "skills/third-party/diagram-design/diagram-design/SKILL.md"
-      ]
-    },
-    {
-      "kind": "test",
-      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
-      "source": "unslop",
-      "skills": [
-        "unslop"
-      ],
-      "files": [
-        "skills/third-party/unslop/unslop/SKILL.md"
       ]
     },
     {
@@ -453,6 +455,31 @@
     },
     {
       "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "anti-ai-writing-kit-zh",
+      "skills": [
+        "anti-ai-writing-kit-zh"
+      ],
+      "files": [
+        "skills/third-party/anti-ai-writing-kit-zh/anti-ai-writing-kit-zh/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "ssh-easy-link",
+      "skills": [
+        "ssh-easy-link"
+      ],
+      "files": [
+        "skills/third-party/ssh-easy-link/ssh-easy-link/SKILL.md",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link.exe",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-linux-x64",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-darwin-arm64"
+      ]
+    },
+    {
+      "kind": "test",
       "consumer": "apps/skill-manager/test/api.test.mjs",
       "source": "shadcn",
       "skills": [
@@ -483,7 +510,7 @@
         "research",
         "retro",
         "setup-matt-pocock-skills",
-        "tdd",
+        "matt-tdd",
         "to-spec",
         "to-tickets",
         "triage",
@@ -492,7 +519,7 @@
         "grill-me",
         "grilling",
         "handoff",
-        "teach",
+        "matt-teach",
         "to-questionnaire",
         "wait-what",
         "writing-for-agents"

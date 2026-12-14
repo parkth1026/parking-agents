@@ -1,6 +1,6 @@
 ---
 name: aes-issue-worker
-description: 单 owner session 内把一张 typed IssueWorkOrder 跑成 typed 终局——tdd/diagnosing-bugs 实现 ⇄ aes-qa 循环验证，simplify 后单次 candidate commit，READY_TO_MERGE terminal 进 registry；code-review 与 merge 归 aes-merge-worker，不 merge、不写 GitHub、不自行挑 Issue。仅当用户点名 aes-issue-worker 或明确要求认领某张工单时使用。
+description: 单 owner session 内把一张 typed IssueWorkOrder 跑成 typed 终局——matt-tdd/diagnosing-bugs 实现 ⇄ aes-qa 循环验证，simplify 后单次 candidate commit，READY_TO_MERGE terminal 进 registry；code-review 与 merge 归 aes-merge-worker，不 merge、不写 GitHub、不自行挑 Issue。仅当用户点名 aes-issue-worker 或明确要求认领某张工单时使用。
 ---
 
 # AES Issue Worker
@@ -10,7 +10,7 @@ description: 单 owner session 内把一张 typed IssueWorkOrder 跑成 typed �
 （合并验收，待建）、人参与 lane——全部平级挂总管之下，**lane 之间零直连**：
 一切交接经 registry（typed terminal / merge queue / 打回路由）。
 
-本技能是**组合器**：实现方法论来自 `tdd` / `diagnosing-bugs` / `codebase-design`，
+本技能是**组合器**：实现方法论来自 `matt-tdd` / `diagnosing-bugs` / `codebase-design`，
 验证来自 `aes-qa`（闭环内唯一验证角色），清理来自 `simplify`。`code-review` 不由
 本技能派生——它归 aes-merge-worker，理由见「READY 之后」一节。这里只负责阶段编排、
 证据绑定与预算记账，不复制任何方法论。
@@ -40,7 +40,7 @@ description: 单 owner session 内把一张 typed IssueWorkOrder 跑成 typed �
 ## 阶段闭环
 
 ```
-tdd / diagnosing-bugs（按 workflowRole 路由）⇄ aes-qa 循环轮（直到 PASS）
+matt-tdd / diagnosing-bugs（按 workflowRole 路由）⇄ aes-qa 循环轮（直到 PASS）
 → simplify（条件触发）
 → 单次 candidate commit
 → aes-qa 最终轮（typed QaReceipt 绑 commit SHA）

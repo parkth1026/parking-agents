@@ -101,7 +101,7 @@ export type BadgeTone = "ok" | "warn" | "rec" | "info" | "bad" | "muted" | "dash
 export const copyLabels: Record<string, string> = {
   "both-changed": "两边都有改动", "local-changed": "本地有改动", "source-mismatch": "来源不符",
   unavailable: "无法核对", "install-missing": "安装目录缺失", "source-changed": "仓库有变化",
-  "receipt-pending": "回执待更新", "version-changed": "版本记录变化", foreign: "未接管", synced: "已同步",
+  "receipt-pending": "回执待更新", "version-changed": "版本记录变化", retired: "已退役", foreign: "未接管", synced: "已同步",
 };
 
 export function getSkillIssueTag(

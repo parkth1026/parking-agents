@@ -20,6 +20,9 @@ __pycache__/
 .Python
 build/
 dist/
+# ssh-easy-link third-party skill ships prebuilt single-file binaries under dist/
+!skills/third-party/ssh-easy-link/ssh-easy-link/dist/
+!skills/third-party/ssh-easy-link/ssh-easy-link/dist/**
 develop-eggs/
 eggs/
 .eggs/
@@ -122,6 +125,9 @@ marimo/_lsp/
 .zcodeignore
 /artifacts
 /.upstream-sync/
+
+# anti-ai-writing-kit-zh 用户本地定制规则产物（经 junction 写回时避免污染工作树）
+skills/third-party/anti-ai-writing-kit-zh/**/skill-customized.md
 
 # Playwright local run artifacts inside apps/skill-manager
 /apps/skill-manager/test-results/

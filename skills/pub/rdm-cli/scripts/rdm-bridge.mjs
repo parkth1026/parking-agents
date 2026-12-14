@@ -679,7 +679,7 @@ async function cmdSshExec(flags) {
 			SchemaVersion: 1,
 			ok: false,
 			error: "ssh_port_closed",
-			detail: `${t.host}:22 did not return an SSH- banner. If sshd is not installed yet, use windows-ssh-link.`,
+			detail: `${t.host}:22 did not return an SSH- banner. If sshd is not installed yet, use ssh-easy-link.`,
 			target: t,
 			probes: resolved.probes,
 		};

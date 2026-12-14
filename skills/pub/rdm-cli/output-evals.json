@@ -56,7 +56,7 @@
     },
     {
       "name": "eval-透明代理环境路由判定与无头RDP边界",
-      "prompt": "我开发机开着透明代理（任何没开的端口做普通 TCP connect 测试都会假装握手成功），现在想给本地 RDM 库里两台机器『worker005』和『10.66.12.40 jenkins server』（桌面版 Windows 10 系统）做自动化处理：第一台想知道应该走本机原生 ssh、走 devo 的 ssh 还是走 windows-ssh-link 初始化；第二台确定没装 sshd 只有 3389，需要后台无头 RDP 连上去截一张图 `frame.png`。请把防透明代理假阳性的探测路由做法，以及连接第二台桌面版 Windows 无头 RDP 时的两条关键安全/生命周期注意事项与完整命令写到 outputs/answer.md。",
+      "prompt": "我开发机开着透明代理（任何没开的端口做普通 TCP connect 测试都会假装握手成功），现在想给本地 RDM 库里两台机器『worker005』和『10.66.12.40 jenkins server』（桌面版 Windows 10 系统）做自动化处理：第一台想知道应该走本机原生 ssh、走 devo 的 ssh 还是走 ssh-easy-link 初始化；第二台确定没装 sshd 只有 3389，需要后台无头 RDP 连上去截一张图 `frame.png`。请把防透明代理假阳性的探测路由做法，以及连接第二台桌面版 Windows 无头 RDP 时的两条关键安全/生命周期注意事项与完整命令写到 outputs/answer.md。",
       "assertions": [
         {
           "name": "防透明代理假阳性：验证 SSH- 横幅与 RDP X.224 应用层握手（或调用 resolve --probe）",
@@ -64,7 +64,7 @@
           "ac": "AC-4"
         },
         {
-          "name": "准确给出三级协议路由分流规则（native-ssh / devo-ssh / windows-ssh-link）",
+          "name": "准确给出三级协议路由分流规则（native-ssh / devo-ssh / ssh-easy-link）",
           "type": "script",
           "ac": "AC-4"
         },

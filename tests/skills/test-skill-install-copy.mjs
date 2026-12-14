@@ -19,12 +19,14 @@ import { dirname, join, resolve } from "node:path";
 import { after, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SKILL_LOCATIONS } from "../../scripts/agent-registry.mjs";
+import { copyBatch } from "../../scripts/skill-install-batch.mjs";
 import {
   DRIFT,
   RECEIPT_FILE,
   STATE_DIR,
   artifactHash,
   installSkill,
+  inspect,
   planInstall,
   readReceipt,
   recover,
@@ -691,6 +693,97 @@ describe("copy scope and preview (#262)", () => {
     assert.equal(installSkill(opts).action, "updated");
     assert.equal(readFileSync(join(dest, "SKILL.md"), "utf8"), "two");
   });
+});
+
+test("batch refreshes locked versions and removes only safe retired repo receipts", () => {
+  const targetRoot = hosts.hostA;
+  const lockedRel = "skills/third-party/vendor/locked";
+  const lockedDir = join(srcRoot, lockedRel);
+  writeTree(lockedDir, { "SKILL.md": "locked skill\n" });
+  const lockedHash = () => createHash("sha256").update(readFileSync(join(lockedDir, "SKILL.md"))).digest("hex");
+  const writeLock = () => writeTree(srcRoot, { "config/upstream-skills.lock.json": JSON.stringify({
+    sources: { vendor: { commit: "c2", configHash: "r2", tag: null, generatorHash: "g", files: {
+      [lockedRel + "/SKILL.md"]: lockedHash(),
+    } } },
+  }) });
+  writeLock();
+  const locked = resolveSkillDir(lockedDir, { root: srcRoot });
+  assert.equal(installSkill({ targetRoot, skill: locked }).action, "installed");
+  writeTree(srcRoot, { "config/upstream-skills.lock.json": JSON.stringify({
+    sources: { vendor: { commit: "c3", configHash: "r3", tag: null, generatorHash: "g", files: {
+      [lockedRel + "/SKILL.md"]: lockedHash(),
+    } } },
+  }) });
+  const refreshed = copyBatch({ target: targetRoot, all: [locked], selected: [locked.name], verb: "sync-set", root: srcRoot });
+  assert.deepEqual(refreshed.repaired, [locked.name]);
+  assert.equal(refreshed.bytesCopied, 0);
+  assert.equal(inspect(targetRoot, locked.name, locked, undefined, { root: srcRoot }).state, "synced");
+
+  const unslopDir = join(srcRoot, "skills/third-party/vendor/unslop");
+  const tddDir = join(srcRoot, "skills/third-party/vendor/tdd");
+  const keepDir = join(srcRoot, "skills/third-party/vendor/keep");
+  writeTree(unslopDir, { "SKILL.md": "---\nname: unslop\n---\noriginal\n" });
+  writeTree(tddDir, { "SKILL.md": "---\nname: tdd\n---\noriginal\n" });
+  writeTree(keepDir, { "SKILL.md": "---\nname: keep\n---\nlive\n" });
+  const lockedFiles = {};
+  for (const [dir, paths] of [[unslopDir, ["SKILL.md"]], [tddDir, ["SKILL.md"]], [keepDir, ["SKILL.md"]]]) {
+    for (const path of paths) {
+      const rel = `${dir.slice(srcRoot.length + 1).replaceAll("\\", "/")}/${path}`;
+      lockedFiles[rel] = createHash("sha256").update(readFileSync(join(dir, path))).digest("hex");
+    }
+  }
+  writeTree(srcRoot, { "config/upstream-skills.lock.json": JSON.stringify({
+    sources: { vendor: { commit: "c1", configHash: "r1", tag: null, generatorHash: "g", files: lockedFiles } },
+  }) });
+  const unslop = resolveSkillDir(unslopDir, { root: srcRoot });
+  const tdd = resolveSkillDir(tddDir, { root: srcRoot });
+  const keep = resolveSkillDir(keepDir, { root: srcRoot });
+  for (const skill of [unslop, tdd, keep]) {
+    const row = installSkill({ targetRoot, skill });
+    assert.equal(row.action, "installed", `${skill.name}: ${row.reasons?.join(", ")}`);
+  }
+  assert.equal(uninstallSkill({ targetRoot, name: "keep", root: srcRoot }).action, "blocked");
+  rmSync(unslopDir, { recursive: true, force: true });
+  writeTree(tddDir, { ".install-name": "matt-tdd\n", "SKILL.md": "---\nname: matt-tdd\n---\nrenamed\n" });
+  for (const path of [".install-name", "SKILL.md"]) {
+    const rel = `skills/third-party/vendor/tdd/${path}`;
+    lockedFiles[rel] = createHash("sha256").update(readFileSync(join(tddDir, path))).digest("hex");
+  }
+  delete lockedFiles["skills/third-party/vendor/unslop/SKILL.md"];
+  writeTree(srcRoot, { "config/upstream-skills.lock.json": JSON.stringify({
+    sources: { vendor: { commit: "c2", configHash: "r2", tag: null, generatorHash: "g", files: lockedFiles } },
+  }) });
+  const retiredSet = [keep];
+  for (const name of ["unslop", "tdd"]) {
+    const state = inspect(targetRoot, name, null, undefined, { root: srcRoot });
+    assert.equal(state.state, "retired");
+    assert.deepEqual(state.allowedActions, ["uninstall"]);
+  }
+  const unslopCopy = join(targetRoot, "unslop");
+  writeFileSync(join(unslopCopy, "SKILL.md"), "local edit\n");
+  const tddCopy = join(targetRoot, "tdd");
+  rmSync(join(tddCopy, "SKILL.md"));
+  assert.equal(inspect(targetRoot, "unslop", null, undefined, { root: srcRoot }).state, "local-changed");
+  const protectedBatch = copyBatch({ target: targetRoot, all: retiredSet, selected: ["keep"], verb: "sync-set", root: srcRoot });
+  assert.ok(protectedBatch.skippedConflict.includes("unslop"));
+  assert.equal(readFileSync(join(unslopCopy, "SKILL.md"), "utf8"), "local edit\n");
+  assert.equal(inspect(targetRoot, "tdd", null, undefined, { root: srcRoot }).state, "local-changed");
+  const deletedBatch = copyBatch({ target: targetRoot, all: retiredSet, selected: ["keep"], verb: "sync-set", root: srcRoot });
+  assert.ok(deletedBatch.skippedConflict.includes("tdd"));
+  assert.equal(existsSync(join(tddCopy, "SKILL.md")), false);
+  writeFileSync(join(tddCopy, "SKILL.md"), "---\nname: tdd\n---\noriginal\n");
+  writeFileSync(join(unslopCopy, "SKILL.md"), "---\nname: unslop\n---\noriginal\n");
+  const foreignDir = join(targetRoot, "foreign");
+  writeTree(foreignDir, { "SKILL.md": "foreign\n" });
+  const explicit = copyBatch({ target: targetRoot, all: [keep], selected: ["unslop"], verb: "uninstall", root: srcRoot });
+  assert.ok(explicit.removed.includes("unslop"));
+  assert.equal(existsSync(unslopCopy), false);
+  const mattTdd = resolveSkillDir(tddDir, { root: srcRoot });
+  const batch = copyBatch({ target: targetRoot, all: [keep, mattTdd], selected: ["keep", "matt-tdd"], verb: "sync-set", root: srcRoot });
+  assert.deepEqual(batch.removed, ["tdd"]);
+  assert.equal(existsSync(join(targetRoot, "matt-tdd")), true);
+  assert.equal(existsSync(join(targetRoot, "keep")), true);
+  assert.equal(readFileSync(join(foreignDir, "SKILL.md"), "utf8"), "foreign\n");
 });
 
 test("one source read per file across targets per refresh, writes recheck independently", t => {

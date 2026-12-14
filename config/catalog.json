@@ -57,13 +57,13 @@
         "implement",
         "implement-spec",
         "improve-codebase-architecture",
+        "matt-tdd",
+        "matt-teach",
         "pr",
         "prototype",
         "research",
         "retro",
         "setup-matt-pocock-skills",
-        "tdd",
-        "teach",
         "to-questionnaire",
         "to-spec",
         "to-tickets",
@@ -108,12 +108,11 @@
     {
       "id": "design",
       "title": "前端、设计与可视化",
-      "blurb": "组件注册表、去 AI 味、架构图、网页 PPT 与思维导图",
+      "blurb": "组件注册表、React 诊断、架构图、网页 PPT 与思维导图",
       "skills": [
         "shadcn",
         "react-doctor",
         "modern-web-guidance",
-        "unslop",
         "diagram-design",
         "drawio",
         "guizang-ppt-skill",
@@ -136,14 +135,13 @@
     {
       "id": "ops",
       "title": "本机与远程运维",
-      "blurb": "Codex / Dots 故障修复、RDM、UU 远程与 Windows SSH 免密",
+      "blurb": "Codex / Dots 故障修复、RDM 与跨平台 SSH 免密",
       "skills": [
         "fix-codex",
         "fix-codex-project",
         "fix-dots",
         "rdm-cli",
-        "uu-cli",
-        "windows-ssh-link"
+        "ssh-easy-link"
       ]
     },
     {
@@ -151,6 +149,7 @@
       "title": "写作、知识与情报",
       "blurb": "中文去 AI 腔、Karpathy 知识库、飞书纪要修正与技术周报",
       "skills": [
+        "anti-ai-writing-kit-zh",
         "humanizer-zh",
         "karpathy-llm-wiki",
         "lark-meeting-refine",
@@ -183,6 +182,7 @@
       "playwright-cli",
       "gh",
       "simplify",
+      "anti-ai-writing-kit-zh",
       "lark-meeting-refine"
     ]
   },
@@ -200,6 +200,9 @@
     "ambitious": {
       "summary": "按高度、深度、广度三种野心重写普通任务，产出更高水准方案",
       "icon": "sparkles"
+    },
+    "anti-ai-writing-kit-zh": {
+      "icon": "pen-tool"
     },
     "b2b-product-review": {
       "icon": "shield-alert"
@@ -316,6 +319,10 @@
       "summary": "审视变更代码的复用性、清晰度与工程效率，清理冗余实现",
       "icon": "scissors"
     },
+    "ssh-easy-link": {
+      "summary": "跨平台单文件 OpenSSH 免密配对、被连接端服务托管与本地网页向导",
+      "icon": "terminal"
+    },
     "story-principles": {
       "summary": "按层层递进与结果导向拆解研发 User Story 的四行制原则",
       "icon": "layers"
@@ -328,10 +335,6 @@
       "summary": "分析 UE 运行时日志的判活、时间空窗卡点与错误频次聚类",
       "icon": "ue-log"
     },
-    "unslop": {
-      "summary": "消除 AI 模板味，把草稿界面打磨成克制专业的产品设计",
-      "icon": "sparkles"
-    },
     "use-deepseek": {
       "summary": "通过已登录网页与 DeepSeek 进行多轮深度协作讨论",
       "icon": "deepseek"
@@ -343,10 +346,6 @@
     "webgame-offline-mirror": {
       "summary": "将线上网页游戏完整抢救镜像为本地断网可运行副本",
       "icon": "gamepad"
-    },
-    "windows-ssh-link": {
-      "summary": "配置与排查局域网 Windows 到 Windows 免密 OpenSSH 直连",
-      "icon": "terminal"
     }
   }
 }

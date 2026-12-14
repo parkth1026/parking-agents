@@ -1,6 +1,6 @@
-# `windows-ssh-link` 与 `rdm-cli` 协同接口规范
+# `ssh-easy-link` 与 `rdm-cli` 协同接口规范
 
-本文档定义 `windows-ssh-link`（或其他上层运维技能）如何调用 `rdm-cli` 技能完成「从本地 RDM 台账发现目标 → 判定真实协议状态 → 快速打通或转正原生免密 SSH」，同时列出首次搭建本地加密库的标准步骤。
+本文档定义 `ssh-easy-link`（或其他上层运维技能）如何调用 `rdm-cli` 技能完成「从本地 RDM 台账发现目标 → 判定真实协议状态 → 快速打通或转正原生免密 SSH」，同时列出首次搭建本地加密库的标准步骤。
 
 ## 一、上层技能调用契约（`resolve --probe --json`）
 
@@ -47,22 +47,22 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "<机
 }
 ```
 
-### `windows-ssh-link` 分流决策表
+### `ssh-easy-link` 分流决策表
 
 1. **`recommendedRoute === "native-ssh"`**（`probes.ssh22.open === true` 且 `localSshAliases` 非空）
    - 说明该机器已配置在本机 `~/.ssh/config` 且远端 `sshd` 在线。
-   - 直接运行 `ssh -o BatchMode=yes <alias> "whoami && hostname"` 或 `ssh-link.exe connect test` 验证即可，无需重复引导。
+   - 直接运行 `ssh -o BatchMode=yes <alias> "whoami && hostname"` 或 `"$HOME\.agents\skills\ssh-easy-link\dist\ssh-easy-link.exe" connect test --alias <alias> --json` 验证即可，无需重复引导。
 2. **`recommendedRoute === "devo-ssh-exec"`**（`probes.ssh22.open === true`，`localSshAliases` 为空，但 `secretReady === true`）
    - 说明目标机**已经安装并运行 `sshd`**，只是本机尚未写入公钥与别名（RDM 里常被旧习惯存成了 `RDPConfigured`）。
    - **临时执行命令**：直接调 `node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" ssh-exec --query "<id>" --accept-host-key "<指纹>" --cmd "<命令>" --json`，全程纯命令行、零画面。
-   - **永久转正为公钥免密 SSH**：跳过 `windows-ssh-link` 目标端安装 `sshd` 的步骤，直接在发起端使用已解析出的 `target.host` 与 `target.username` 执行：
+   - **永久转正为公钥免密 SSH**：跳过 `ssh-easy-link` 被连接端开启 `sshd` 的步骤，直接在发起端使用已解析出的 `target.host` 与 `target.username`（先不带 `--apply` 核对计划，获授权后加 `--apply`）执行：
      ```powershell
-     "$HOME\.agents\skills\windows-ssh-link\bin\ssh-link.exe" connect link --host <target.host> --user <target.username> --alias <alias> --apply
+     "$HOME\.agents\skills\ssh-easy-link\dist\ssh-easy-link.exe" connect link --host <target.host> --user <target.username> --alias <alias> --apply
      ```
-3. **`recommendedRoute === "windows-ssh-link-bootstrap"`**（`probes.ssh22.open === false` 且 `probes.rdp3389.open === true`）
+3. **`recommendedRoute === "windows-ssh-link-bootstrap"`**（`probes.ssh22.open === false` 且 `probes.rdp3389.open === true`；枚举名保持 `windows-ssh-link-bootstrap` 与 `ssh-easy-link` 兼容）
    - 说明目标机**尚未安装或未启动 `sshd` 服务**，仅 3389 远程桌面在线。
-   - 直接复用 `resolve` 查出的精确 `target.host` 与 `target.username`，启动 `windows-ssh-link` 标准引导：
-     - 手动最简：本机运行 `"$HOME\.agents\skills\windows-ssh-link\bin\ssh-link.exe"` 填入 `target.host` / `target.username` → 用户在桌面版 RDM 双击打开该机器（`AgentVault` 已记住口令、免密秒开），在远端管理员 PowerShell 粘贴启动命令开启 `sshd` → 本机自动完成公钥部署、ACL 收紧与 `known_hosts`/`config` 固化。
+   - 直接复用 `resolve` 查出的精确 `target.host` 与 `target.username`，启动 `ssh-easy-link` 标准引导：
+     - 手动最简：本机无参数运行 `"$HOME\.agents\skills\ssh-easy-link\dist\ssh-easy-link.exe"` 打开本地网页向导并填入 `target.host` / `target.username` → 用户在桌面版 RDM 双击打开该机器（`AgentVault` 已记住口令、免密秒开），在远端管理员终端粘贴引导命令开启 `sshd` → 本机输入一次密码自动完成公钥部署、权限收紧与 `known_hosts`/`config` 固化。
 
 ---
 
