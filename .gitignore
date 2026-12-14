@@ -126,7 +126,7 @@ marimo/_lsp/
 /artifacts
 /.upstream-sync/
 
-# anti-ai-writing-kit-zh 用户本地定制规则产物（经 junction 写回时避免污染工作树）
+# anti-ai-writing-kit-zh 项目级试用时生成的用户定制规则产物（安装副本内由 preservedUserFiles 保护）
 skills/third-party/anti-ai-writing-kit-zh/**/skill-customized.md
 
 # Playwright local run artifacts inside apps/skill-manager

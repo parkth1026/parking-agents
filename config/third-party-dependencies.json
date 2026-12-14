@@ -611,6 +611,18 @@
     {
       "path": ".agents/skills/verify-skill-installer/features/preview.md",
       "reason": "预览样例由同目录上级的 run-tests.mjs 执行并声明。"
+    },
+    {
+      "path": "skills/pub/rdm-cli/SKILL.md",
+      "reason": "可选移交目标，rdm-cli 本体不强依赖安装 ssh-easy-link。"
+    },
+    {
+      "path": "skills/pub/rdm-cli/references/design.md",
+      "reason": "记录与 ssh-easy-link 的文档级松耦合路由边界。"
+    },
+    {
+      "path": "skills/pub/rdm-cli/references/windows-ssh-link-integration.md",
+      "reason": "按需移交 ssh-easy-link 执行配对的协同说明。"
     }
   ]
 }

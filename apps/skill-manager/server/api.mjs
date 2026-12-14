@@ -370,12 +370,15 @@ export function applyAgentSkills(payload = {}) {
   let historyEntry = null;
   if (result.verb === "uninstall") {
     const removedCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
+    const restorableCount = Array.isArray(_restoreCopies) ? _restoreCopies.length : 0;
+    const retiredRemoved = Math.max(0, removedCount - restorableCount);
+    const retiredNote = retiredRemoved > 0 ? `（含 ${retiredRemoved} 个已退役副本不可恢复）` : "";
     historyEntry = appendHistoryEntry({
       verb: "uninstall",
-      summary: `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 个本仓副本`,
-      restorable: Array.isArray(_restoreCopies) && _restoreCopies.length > 0,
+      summary: `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 个本仓副本${retiredNote}`,
+      restorable: restorableCount > 0 && retiredRemoved === 0,
       restorePayload:
-        Array.isArray(_restoreCopies) && _restoreCopies.length > 0
+        restorableCount > 0 && retiredRemoved === 0
           ? { type: "uninstall-copies", copies: _restoreCopies }
           : null,
     });

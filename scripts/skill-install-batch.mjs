@@ -1,11 +1,13 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { INSTALLER_ID, RECEIPT_FILE, installSkill, inspect, isRetiredRepoSource, resolveSkillDir, uninstallSkill } from "./skill-install-copy.mjs";
+import { INSTALLER_ID, RECEIPT_FILE, installSkill, inspect, resolveSkillDir, retiredRecord, uninstallSkill } from "./skill-install-copy.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const nameKey = (n, platform = process.platform) =>
+  platform === "win32" || platform === "darwin" ? n.normalize("NFC").toLowerCase() : n.normalize("NFC");
 
-export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map(), expected, root }) {
+export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map(), expected, root, sweepRetired, platform = process.platform }) {
   const sourceRoot = root ?? repoRoot;
   const effectiveRoot = root ?? (all.some(s => resolveSkillDir(s.dir).source.startsWith("parking-agents:skills/")) ? repoRoot : null);
   const result = { created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skipped: [],
@@ -14,20 +16,24 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
     result.skippedConflict.push(name);
     result.skipped.push({ name, reason });
   };
+  const failedNames = new Set();
   const names = new Set(selected);
-  const allNames = new Set(all.map(s => s.name.normalize("NFC").toLowerCase()));
+  const allNames = new Set(all.map(s => nameKey(s.name, platform)));
   const collisions = new Set();
   const unique = new Set();
   for (const { name } of all) {
-    const key = name.normalize("NFC").toLowerCase();
+    const key = nameKey(name, platform);
     if (unique.has(key)) collisions.add(key);
     unique.add(key);
   }
   for (const { name, dir } of all) {
     const removing = verb === "uninstall" || !names.has(name);
     if (!names.has(name) && verb !== "sync-set") continue;
-    if (collisions.has(name.normalize("NFC").toLowerCase())) {
-      if (names.has(name)) result.failures.push("技能安装名冲突 " + name);
+    if (collisions.has(nameKey(name, platform))) {
+      if (names.has(name)) {
+        failedNames.add(name);
+        result.failures.push("技能安装名冲突 " + name);
+      }
       continue;
     }
     try {
@@ -50,8 +56,8 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
         continue;
       }
       if (!dryRun) {
-        const opts = { name, targetRoot: target, skill, expectedPreview: st.preview, mode };
-        const row = removing ? uninstallSkill({ ...opts, root: sourceRoot }) : installSkill(opts);
+        const opts = { name, targetRoot: target, skill, expectedPreview: st.preview, mode, root: sourceRoot };
+        const row = removing ? uninstallSkill(opts) : installSkill(opts);
         if (["blocked", "deferred"].includes(row.action)) {
           skip(name, row.reasons.join(", "));
           continue;
@@ -67,18 +73,30 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
         result[mode === "install" ? "created" : "repaired"].push(name);
       }
     } catch (err) {
+      failedNames.add(name);
       result.failures.push(name + ": " + err.message);
     }
   }
   if (effectiveRoot && (verb === "sync-set" || verb === "uninstall") && existsSync(target)) {
-    const uninstallAll = verb === "uninstall" && all.length > 0 && all.every(s => names.has(s.name));
+    const sweep = sweepRetired ?? (verb === "sync-set" || (verb === "uninstall" && all.length > 0 && all.every(s => names.has(s.name))));
     for (const e of readdirSync(target, { withFileTypes: true })) {
-      if (!e.isDirectory() || allNames.has(e.name.normalize("NFC").toLowerCase()) || e.name.startsWith(".") || e.name.startsWith("_") || lstatSync(join(target, e.name)).isSymbolicLink()) continue;
+      if (!e.isDirectory() || allNames.has(nameKey(e.name, platform)) || e.name.startsWith(".") || e.name.startsWith("_") || lstatSync(join(target, e.name)).isSymbolicLink()) continue;
+      let rec = null;
       try {
         const receipt = JSON.parse(readFileSync(join(target, e.name, RECEIPT_FILE), "utf8"));
-        if (receipt.installer !== INSTALLER_ID || !isRetiredRepoSource(receipt.source, e.name, effectiveRoot)) continue;
+        if (receipt.installer !== INSTALLER_ID) continue;
+        rec = retiredRecord(receipt.source, e.name, effectiveRoot);
+        if (!rec) continue;
       } catch { continue; }
-      if (!(verb === "sync-set" || uninstallAll || names.has(e.name))) continue;
+      if (!(sweep || names.has(e.name))) continue;
+      if (verb === "sync-set" && rec.renamedTo && names.has(rec.renamedTo)) {
+        const replacementMissing = result.skippedConflict.includes(rec.renamedTo) || failedNames.has(rec.renamedTo) ||
+          (!dryRun && !existsSync(join(target, rec.renamedTo, RECEIPT_FILE)));
+        if (replacementMissing) {
+          skip(e.name, `替代技能 ${rec.renamedTo} 未就绪，保留旧副本`);
+          continue;
+        }
+      }
       try {
         const st = inspect(target, e.name, null, cache, { root: effectiveRoot });
         const preview = "uninstall/" + st.preview;

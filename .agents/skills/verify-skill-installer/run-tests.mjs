@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
+  accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -109,6 +109,9 @@ try {
     const repoFile = join(root, "skills", "third-party", "ssh-easy-link", "ssh-easy-link", file);
     const installedFile = join(target, "ssh-easy-link", file);
     assert.equal(createHash("sha256").update(readFileSync(installedFile)).digest("hex"), createHash("sha256").update(readFileSync(repoFile)).digest("hex"), file + " binary mismatch");
+    if (process.platform !== "win32" && !file.endsWith(".exe")) {
+      accessSync(installedFile, constants.X_OK);
+    }
   }
 
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);

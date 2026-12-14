@@ -28,6 +28,9 @@ const excluded = [
   ['skills/product/lixiang-product-grill/SKILL.md', '推荐其他场景使用 grilling 类技能，当前流程不调用。'],
   ['skills/workflow/local-mr-squash/SKILL.md', '调用方可选的额外审查，不指定上游实现。'],
   ['.agents/skills/verify-skill-installer/features/preview.md', '预览样例由同目录上级的 run-tests.mjs 执行并声明。'],
+  ['skills/pub/rdm-cli/SKILL.md', '可选移交目标，rdm-cli 本体不强依赖安装 ssh-easy-link。'],
+  ['skills/pub/rdm-cli/references/design.md', '记录与 ssh-easy-link 的文档级松耦合路由边界。'],
+  ['skills/pub/rdm-cli/references/windows-ssh-link-integration.md', '按需移交 ssh-easy-link 执行配对的协同说明。'],
 ].map(([path, reason]) => ({ path, reason }));
 
 function requireFact(ok, message) {

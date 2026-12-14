@@ -421,6 +421,7 @@ export function executeRoutedSkillPlan({
     const demand = byKey.get(t.key);
     const { restore: items, ...rows } = copyBatch({
       all: allRepoSkills, target: t.path, selected: selectedSkillNames, verb, dryRun, cache,
+      sweepRetired: verb === "sync-set",
       expected: !dryRun && previews !== undefined ? previews?.[t.key] ?? {} : undefined,
     });
     if (verb === "uninstall" && !rows.removed.length && !rows.failures.length && !rows.skipped.length) continue;

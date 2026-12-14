@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "retired": [
+    {
+      "name": "windows-ssh-link",
+      "source": "parking-agents:skills/pub/windows-ssh-link"
+    },
+    {
+      "name": "uu-cli",
+      "source": "parking-agents:skills/pub/uu-cli"
+    },
+    {
+      "name": "unslop",
+      "source": "parking-agents:skills/third-party/unslop/unslop"
+    },
+    {
+      "name": "tdd",
+      "source": "parking-agents:skills/third-party/mattpocock-skills/engineering/tdd",
+      "renamedTo": "matt-tdd"
+    },
+    {
+      "name": "teach",
+      "source": "parking-agents:skills/third-party/mattpocock-skills/productivity/teach",
+      "renamedTo": "matt-teach"
+    },
+    {
+      "name": "resolving-merge-conflicts",
+      "source": "parking-agents:skills/third-party/mattpocock-skills/engineering/resolving-merge-conflicts"
+    }
+  ],
+  "preservedUserFiles": {
+    "parking-agents:skills/third-party/anti-ai-writing-kit-zh/anti-ai-writing-kit-zh": [
+      "skill-customized.md"
+    ]
+  }
+}

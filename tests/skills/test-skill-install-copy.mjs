@@ -750,9 +750,18 @@ test("batch refreshes locked versions and removes only safe retired repo receipt
     lockedFiles[rel] = createHash("sha256").update(readFileSync(join(tddDir, path))).digest("hex");
   }
   delete lockedFiles["skills/third-party/vendor/unslop/SKILL.md"];
-  writeTree(srcRoot, { "config/upstream-skills.lock.json": JSON.stringify({
-    sources: { vendor: { commit: "c2", configHash: "r2", tag: null, generatorHash: "g", files: lockedFiles } },
-  }) });
+  writeTree(srcRoot, {
+    "config/upstream-skills.lock.json": JSON.stringify({
+      sources: { vendor: { commit: "c2", configHash: "r2", tag: null, generatorHash: "g", files: lockedFiles } },
+    }),
+    "config/skill-lifecycle.json": JSON.stringify({
+      schemaVersion: 1,
+      retired: [
+        { name: "unslop", source: "parking-agents:skills/third-party/vendor/unslop" },
+        { name: "tdd", source: "parking-agents:skills/third-party/vendor/tdd", renamedTo: "matt-tdd" },
+      ],
+    }),
+  });
   const retiredSet = [keep];
   for (const name of ["unslop", "tdd"]) {
     const state = inspect(targetRoot, name, null, undefined, { root: srcRoot });
@@ -775,15 +784,144 @@ test("batch refreshes locked versions and removes only safe retired repo receipt
   writeFileSync(join(unslopCopy, "SKILL.md"), "---\nname: unslop\n---\noriginal\n");
   const foreignDir = join(targetRoot, "foreign");
   writeTree(foreignDir, { "SKILL.md": "foreign\n" });
+
+  // Named uninstall with sweepRetired: false must NOT sweep unselected retired skills even when all active skills are selected
+  const dryNamed = copyBatch({ target: targetRoot, all: [keep], selected: ["keep"], verb: "uninstall", sweepRetired: false, dryRun: true, root: srcRoot });
+  assert.deepEqual(dryNamed.removed, ["keep"]);
+  assert.equal(existsSync(unslopCopy), true);
+
+  // Stale preview on retired skill skips removal without modifying disk
+  const staleBatch = copyBatch({ target: targetRoot, all: [keep], selected: ["unslop"], verb: "uninstall", expected: { unslop: "uninstall/sha256:0" }, root: srcRoot });
+  assert.ok(staleBatch.skippedConflict.includes("unslop"));
+  assert.equal(existsSync(unslopCopy), true);
+
   const explicit = copyBatch({ target: targetRoot, all: [keep], selected: ["unslop"], verb: "uninstall", root: srcRoot });
   assert.ok(explicit.removed.includes("unslop"));
   assert.equal(existsSync(unslopCopy), false);
+
+  // Replacement conflict guard: if matt-tdd is blocked by a foreign dir, keep old tdd intact
   const mattTdd = resolveSkillDir(tddDir, { root: srcRoot });
+  const mattForeign = join(targetRoot, "matt-tdd");
+  writeTree(mattForeign, { "SKILL.md": "foreign collision\n" });
+  const blockedRename = copyBatch({ target: targetRoot, all: [keep, mattTdd], selected: ["keep", "matt-tdd"], verb: "sync-set", root: srcRoot });
+  assert.ok(blockedRename.skippedConflict.includes("matt-tdd"));
+  assert.ok(blockedRename.skippedConflict.includes("tdd"));
+  assert.equal(existsSync(tddCopy), true);
+  rmSync(mattForeign, { recursive: true, force: true });
+
   const batch = copyBatch({ target: targetRoot, all: [keep, mattTdd], selected: ["keep", "matt-tdd"], verb: "sync-set", root: srcRoot });
   assert.deepEqual(batch.removed, ["tdd"]);
   assert.equal(existsSync(join(targetRoot, "matt-tdd")), true);
   assert.equal(existsSync(join(targetRoot, "keep")), true);
   assert.equal(readFileSync(join(foreignDir, "SKILL.md"), "utf8"), "foreign\n");
+});
+
+test("retirement allowlist prevents cross-clone deletion, missing locked file deletion, and respects busy/symlink guards", async () => {
+  const { deriveView } = await import("../../scripts/skill-install-state.mjs");
+  // P3-1: busy takes precedence over retired
+  assert.deepEqual(deriveView({
+    kind: "managed", retired: true, localChanged: false, busy: ["SKILL.md"],
+    modified: [], unknown: [], missingFiles: [], publication: {},
+  }), { state: "unavailable", allowedActions: [] });
+
+  const targetRoot = hosts.hostB;
+  const cloneA = join(srcRoot, "cloneA");
+  const cloneB = join(srcRoot, "cloneB");
+  writeTree(join(cloneA, "skills/pub/base"), { "SKILL.md": "---\nname: base\n---\nbase\n" });
+  writeTree(join(cloneB, "skills/pub/base"), { "SKILL.md": "---\nname: base\n---\nbase\n" });
+  writeTree(join(cloneB, "skills/pub/newx"), { "SKILL.md": "---\nname: newx\n---\nnewx\n" });
+  writeTree(cloneA, { "config/skill-lifecycle.json": JSON.stringify({ schemaVersion: 1, retired: [] }) });
+
+  const baseA = resolveSkillDir(join(cloneA, "skills/pub/base"), { root: cloneA, manifest: ["SKILL.md"] });
+  const newxB = resolveSkillDir(join(cloneB, "skills/pub/newx"), { root: cloneB, manifest: ["SKILL.md"] });
+  assert.equal(installSkill({ targetRoot, skill: baseA, root: cloneA }).action, "installed");
+  assert.equal(installSkill({ targetRoot, skill: newxB, root: cloneB }).action, "installed");
+
+  // Clone A does not know about newx and has not retired it -> must NEVER delete newx
+  const stFromA = inspect(targetRoot, "newx", null, undefined, { root: cloneA });
+  assert.equal(stFromA.retired, false);
+  assert.equal(stFromA.state, "unavailable");
+  const syncA = copyBatch({ target: targetRoot, all: [baseA], selected: ["base"], verb: "sync-set", root: cloneA });
+  assert.deepEqual(syncA.removed, []);
+  assert.equal(existsSync(join(targetRoot, "newx", "SKILL.md")), true);
+
+  // Missing working-tree SKILL.md while still present in upstream-skills.lock.json -> unavailable, NOT retired
+  const lockedRel = "skills/third-party/v/still-locked";
+  const lockedDir = join(cloneA, lockedRel);
+  writeTree(lockedDir, { "SKILL.md": "---\nname: still-locked\n---\nv1\n" });
+  const digest = createHash("sha256").update(readFileSync(join(lockedDir, "SKILL.md"))).digest("hex");
+  writeTree(cloneA, {
+    "config/upstream-skills.lock.json": JSON.stringify({
+      sources: { v: { commit: "c1", configHash: "r1", tag: null, generatorHash: "g", files: { [lockedRel + "/SKILL.md"]: digest } } },
+    }),
+    "config/skill-lifecycle.json": JSON.stringify({
+      schemaVersion: 1,
+      retired: [{ name: "still-locked", source: "parking-agents:" + lockedRel }],
+    }),
+  });
+  const stillLocked = resolveSkillDir(lockedDir, { root: cloneA });
+  assert.equal(installSkill({ targetRoot, skill: stillLocked, root: cloneA }).action, "installed");
+  rmSync(join(lockedDir, "SKILL.md"));
+  const missingWorking = inspect(targetRoot, "still-locked", null, undefined, { root: cloneA });
+  assert.equal(missingWorking.retired, false);
+  assert.equal(missingWorking.state, "unavailable");
+
+  // Symlink / junction under a retired skill name is never removed by copyBatch
+  writeTree(cloneA, {
+    "config/skill-lifecycle.json": JSON.stringify({
+      schemaVersion: 1,
+      retired: [{ name: "linked-retired", source: "parking-agents:skills/pub/linked-retired" }],
+    }),
+  });
+  const extTarget = join(srcRoot, "ext-retired-link");
+  writeTree(extTarget, { "SKILL.md": "external\n" });
+  symlinkSync(extTarget, join(targetRoot, "linked-retired"), process.platform === "win32" ? "junction" : "dir");
+  const sweepLink = copyBatch({ target: targetRoot, all: [baseA], selected: ["base"], verb: "sync-set", root: cloneA });
+  assert.equal(sweepLink.removed.includes("linked-retired"), false);
+  assert.equal(existsSync(join(extTarget, "SKILL.md")), true);
+});
+
+test("preservedUserFiles keeps user customization synced, carries it across updates, and blocks silent uninstall", () => {
+  const targetRoot = join(srcRoot, "hostC");
+  const repo = join(srcRoot, "customRepo");
+  const rel = "skills/third-party/kit/kit";
+  const dir = join(repo, rel);
+  const writeKit = (body, commit) => {
+    writeTree(dir, { "SKILL.md": `---\nname: kit\n---\n${body}\n` });
+    const h = createHash("sha256").update(readFileSync(join(dir, "SKILL.md"))).digest("hex");
+    writeTree(repo, {
+      "config/upstream-skills.lock.json": JSON.stringify({
+        sources: { kit: { commit, configHash: "r1", tag: null, generatorHash: "g", files: { [rel + "/SKILL.md"]: h } } },
+      }),
+      "config/skill-lifecycle.json": JSON.stringify({
+        schemaVersion: 1,
+        retired: [],
+        preservedUserFiles: { ["parking-agents:" + rel]: ["skill-customized.md"] },
+      }),
+    });
+  };
+  writeKit("v1", "c1");
+  const skill = resolveSkillDir(dir, { root: repo });
+  assert.equal(installSkill({ targetRoot, skill, root: repo }).action, "installed");
+
+  const customPath = join(targetRoot, "kit", "skill-customized.md");
+  writeFileSync(customPath, "# My custom rules\n", "utf8");
+  const stSynced = inspect(targetRoot, "kit", skill, undefined, { root: repo });
+  assert.equal(stSynced.state, "synced");
+  assert.deepEqual(stSynced.preservedUserFiles, ["skill-customized.md"]);
+  assert.deepEqual(stSynced.allowedActions, []);
+  assert.equal(uninstallSkill({ targetRoot, name: "kit", skill, root: repo }).action, "blocked");
+
+  // Upstream update carries skill-customized.md forward untouched
+  writeKit("v2", "c2");
+  const stUpdated = inspect(targetRoot, "kit", skill, undefined, { root: repo });
+  assert.equal(stUpdated.state, "source-changed");
+  assert.deepEqual(stUpdated.allowedActions, ["update"]);
+  const upd = installSkill({ targetRoot, skill, mode: "update", root: repo });
+  assert.equal(upd.action, "updated");
+  assert.match(readFileSync(join(targetRoot, "kit", "SKILL.md"), "utf8"), /v2/);
+  assert.equal(readFileSync(customPath, "utf8"), "# My custom rules\n");
+  assert.equal(inspect(targetRoot, "kit", skill, undefined, { root: repo }).state, "synced");
 });
 
 test("one source read per file across targets per refresh, writes recheck independently", t => {

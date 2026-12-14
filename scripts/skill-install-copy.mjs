@@ -36,17 +36,22 @@ import { publication, safePath } from "./skill-install-publication.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -260,22 +265,74 @@ function overlapsSource(root, skill) {
   return inside(source, target) || inside(join(target, skill.name), source);
 }
 
-export function isRetiredRepoSource(receiptSource, installedName, root = repoRoot) {
-  if (typeof receiptSource !== "string" || !receiptSource.startsWith("parking-agents:skills/")) return false;
+function inferRoot(skill, fallback = repoRoot) {
+  if (skill?.dir && typeof skill.source === "string" && skill.source.startsWith("parking-agents:")) {
+    const rel = skill.source.slice("parking-agents:".length);
+    if (safePath(rel)) return resolve(skill.dir, ...rel.split("/").map(() => ".."));
+  }
+  return fallback;
+}
+
+function readLifecycleConfig(root = repoRoot) {
+  const file = join(resolve(root), "config", "skill-lifecycle.json");
+  if (entryKind(file) !== "file") return null;
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    return parsed?.schemaVersion === 1 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function retiredRecord(receiptSource, installedName, root = repoRoot) {
+  if (typeof receiptSource !== "string" || !receiptSource.startsWith("parking-agents:skills/")) return null;
   const rel = receiptSource.slice("parking-agents:".length);
-  if (!safePath(rel)) return false;
-  const dir = join(resolve(root), ...rel.split("/"));
-  if (!existsSync(join(dir, "SKILL.md"))) return true;
-  return resolveSkillDir(dir, { root }).name !== installedName;
+  if (!safePath(rel)) return null;
+  const cfg = readLifecycleConfig(root);
+  const entry = cfg?.retired?.find(r => r?.source === receiptSource && r?.name === installedName);
+  if (!entry) return null;
+  const resolvedRoot = resolve(root);
+  const dir = join(resolvedRoot, ...rel.split("/"));
+  if (existsSync(join(dir, "SKILL.md")) && resolveSkillDir(dir, { root: resolvedRoot }).name === installedName) {
+    return null;
+  }
+  if (rel.startsWith("skills/third-party/")) {
+    const lockPath = join(resolvedRoot, "config", "upstream-skills.lock.json");
+    if (entryKind(lockPath) === "file") {
+      try {
+        const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+        const files = lock?.sources?.[rel.split("/")[2]]?.files;
+        if (files && Object.hasOwn(files, rel + "/SKILL.md")) {
+          if (!existsSync(join(dir, "SKILL.md"))) return null;
+          if (!Object.hasOwn(files, rel + "/.install-name") && basename(dir) === installedName) return null;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return entry;
+}
+
+export function isRetiredRepoSource(receiptSource, installedName, root = repoRoot) {
+  return Boolean(retiredRecord(receiptSource, installedName, root));
+}
+
+function preservedFilesFor(receiptSource, root = repoRoot) {
+  if (typeof receiptSource !== "string") return new Set();
+  const list = readLifecycleConfig(root)?.preservedUserFiles?.[receiptSource];
+  if (!Array.isArray(list)) return new Set();
+  return new Set(list.filter(p => safePath(p)));
 }
 
 // Pass one new Map per read-only refresh across all target locations.
 // Mutations never accept that cache.
-export function inspect(targetRoot, name, skill = null, cache, { root = repoRoot } = {}) {
+export function inspect(targetRoot, name, skill = null, cache, { root } = {}) {
+  const effectiveRoot = root ?? inferRoot(skill);
   validateName(name);
   const installDir = resolve(targetRoot, name);
   const st = { name, installDir, sourceDir: skill?.dir, source: skill?.source, publication: {}, retired: false,
-    kind: "absent", states: [], modified: [], missingFiles: [], unknown: [], busy: [], receipt: null,
+    kind: "absent", states: [], modified: [], missingFiles: [], unknown: [], preservedUserFiles: [], busy: [], receipt: null,
     sourceArtifact: null, sourceChanged: false, localChanged: false, versionChanged: false };
   try {
     const kind = entryKind(installDir);
@@ -298,10 +355,10 @@ export function inspect(targetRoot, name, skill = null, cache, { root = repoRoot
       } else {
         st.kind = "managed";
         st.receipt = receipt;
-        compare(st, skill, scanTree(installDir, { strict: false }));
+        compare(st, skill, scanTree(installDir, { strict: false }), effectiveRoot);
       }
     }
-    st.retired = !skill && st.receipt?.installer === INSTALLER_ID && isRetiredRepoSource(st.receipt.source, name, root);
+    st.retired = !skill && st.receipt?.installer === INSTALLER_ID && isRetiredRepoSource(st.receipt.source, name, effectiveRoot);
   } catch (err) {
     st.kind = "busy";
     st.error = err.message;
@@ -309,20 +366,30 @@ export function inspect(targetRoot, name, skill = null, cache, { root = repoRoot
   }
   Object.assign(st, deriveView(st));
   st.preview = "sha256:" + sha256(JSON.stringify([installDir, name, skill?.source, skill?.dir,
-    skill?.tier, st.publication, st.kind, st.snapshot, st.link, st.state, st.previousInstall, st.retired]));
+    skill?.tier, st.publication, st.kind, st.snapshot, st.link, st.state, st.previousInstall, st.retired, st.preservedUserFiles]));
   return st;
 }
 
-function compare(st, skill, actual) {
+function compare(st, skill, actual, root = repoRoot) {
   const { receipt, publication: src } = st;
+  const preservedAllow = preservedFilesFor(receipt.source, root);
+  const receiptPaths = new Set(receipt.files.map(f => f.path));
+  const preservedSet = new Set(
+    actual.files
+      .filter(f => preservedAllow.has(f.path) && !receiptPaths.has(f.path) && !actual.irregular.includes(f.path) && !actual.busy.includes(f.path))
+      .map(f => f.path),
+  );
+  st.preservedUserFiles = [...preservedSet].sort(byUtf8);
+  const managedFiles = preservedSet.size ? actual.files.filter(f => !preservedSet.has(f.path)) : actual.files;
+  const managedArtifact = preservedSet.size ? artifactHash(managedFiles) : actual.artifact;
   st.snapshot = snapshot(receipt, actual);
   st.busy = actual.busy;
   st.installedFiles = actual.files;
-  st.localChanges = changes(receipt.files, actual.files, actual.busy);
+  st.localChanges = changes(receipt.files, managedFiles, actual.busy);
   st.modified = st.localChanges.modified;
   st.missingFiles = st.localChanges.missing;
   st.unknown = st.localChanges.added.concat(actual.irregular,
-    actual.busy.filter(p => !receipt.files.some(f => f.path === p)));
+    actual.busy.filter(p => !receipt.files.some(f => f.path === p) && !preservedAllow.has(p)));
   if (st.modified.length) st.states.push(DRIFT.LOCALLY_MODIFIED);
   if (st.missingFiles.length) st.states.push(DRIFT.MISSING);
   if (st.unknown.length) st.states.push(DRIFT.UNKNOWN_FILES);
@@ -334,7 +401,7 @@ function compare(st, skill, actual) {
   }
   st.sourceChanges = changes(receipt.files, src.files);
   st.sourceChanged = src.artifact !== receipt.hashes.artifact;
-  st.aligned = !actual.irregular.length && !actual.busy.length && src.artifact === actual.artifact;
+  st.aligned = !actual.irregular.length && !actual.busy.length && src.artifact === managedArtifact;
   st.versionChanged = skill.tier !== receipt.tier ||
     (skill.tier !== 3 && (src.sourceRef !== receipt.sourceRef || (src.tag ?? null) !== (receipt.tag ?? null))) ||
     src.upstreamHash !== receipt.hashes.upstream || src.rulesHash !== receipt.hashes.rules;
@@ -375,10 +442,10 @@ export function validateSkill(skill) {
  * Decide what install/update would do without writing anything.
  * action: install | update | repair | refresh | migrate | unchanged | deferred | blocked
  */
-export function planInstall({ targetRoot, hosts, host, skill, force = false, mode = "install", cache }) {
+export function planInstall({ targetRoot, hosts, host, skill, force = false, mode = "install", cache, root }) {
   validateSkill(skill);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
-  const st = inspect(targetRoot, skill.name, skill, cache);
+  const st = inspect(targetRoot, skill.name, skill, cache, { root });
   const plan = { name: skill.name, action: "blocked", reasons: [], status: st, artifact: st.sourceArtifact, preview: st.preview };
   const block = reason => ({ ...plan, reasons: [reason] });
   if (mode === "migrate") {
@@ -684,11 +751,33 @@ export function recover({ targetRoot, hosts, host }) {
 
 const stale = name => ({ name, action: "blocked", reasons: ["preview changed; inspect again"] });
 
+function isPosixExecutable(srcPath) {
+  try {
+    const st = statSync(srcPath);
+    if ((st.mode & 0o111) !== 0) return true;
+    if (st.size < 4) return false;
+    const fd = openSync(srcPath, "r");
+    try {
+      const head = Buffer.alloc(4);
+      readSync(fd, head, 0, 4, 0);
+      if (head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46) return true;
+      const m = head.readUInt32BE(0);
+      if (m === 0xfeedface || m === 0xcefaedfe || m === 0xfeedfacf || m === 0xcffaedfe || m === 0xcafebabe) return true;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+  }
+  return false;
+}
+
 function copyTree(from, to, files) {
   for (const f of files) {
+    const src = join(from, ...f.path.split("/"));
     const dest = join(to, ...f.path.split("/"));
     mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(from, ...f.path.split("/")), dest);
+    copyFileSync(src, dest);
+    if (process.platform !== "win32" && isPosixExecutable(src)) chmodSync(dest, 0o755);
   }
 }
 
@@ -696,7 +785,7 @@ function copyTree(from, to, files) {
  * install (mode "install") or update (mode "update") one ResolvedSkill.
  * Result action: installed | updated | repaired | unchanged | deferred | blocked
  */
-export function installSkill({ targetRoot, hosts, skill, force = false, mode = "install", host = null, expectedPreview }) {
+export function installSkill({ targetRoot, hosts, skill, force = false, mode = "install", host = null, expectedPreview, root }) {
   validateSkill(skill);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (skill.delegated || overlapsSource(targetRoot, skill)) {
@@ -705,7 +794,7 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
   mkdirSync(targetRoot, { recursive: true });
   return withLock(targetRoot, skill.name, () => {
     if (mode === "migrate" && !expectedPreview) return stale(skill.name);
-    const plan = planInstall({ targetRoot, skill, force, mode });
+    const plan = planInstall({ targetRoot, skill, force, mode, root });
     if (expectedPreview !== undefined && plan.preview !== expectedPreview) return stale(skill.name);
     if (plan.action === "blocked") return { name: skill.name, action: "blocked", reasons: plan.reasons };
     if (plan.action === "deferred") return { name: skill.name, action: "deferred", reasons: plan.reasons, code: "EBUSY" };
@@ -735,7 +824,7 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
       const tmp = stateDir(targetRoot, "receipt-" + token());
       try {
         writeFileSync(tmp, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
-        if (inspect(targetRoot, skill.name, skill).preview !== plan.preview) return stale(skill.name);
+        if (inspect(targetRoot, skill.name, skill, undefined, { root }).preview !== plan.preview) return stale(skill.name);
         renameSync(tmp, join(plan.status.installDir, RECEIPT_FILE));
       } catch (err) {
         if (!BUSY_CODES.has(err.code)) throw err;
@@ -753,11 +842,25 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
     const target = join(targetRoot, skill.name);
     mkdirSync(staged, { recursive: true });
     let stagedScan;
+    const carryPaths = !force && plan.status.preservedUserFiles?.length
+      ? plan.status.preservedUserFiles.filter(p => !src.files.some(f => f.path === p))
+      : [];
+    const carrySet = new Set(carryPaths);
     try {
       copyTree(skill.dir, staged, src.files);
+      for (const p of carryPaths) {
+        const srcUser = join(target, ...p.split("/"));
+        if (entryKind(srcUser) !== "file") return stale(skill.name);
+        const destUser = join(staged, ...p.split("/"));
+        mkdirSync(dirname(destUser), { recursive: true });
+        copyFileSync(srcUser, destUser);
+      }
       stagedScan = scanTree(staged, { strict: false });
-      if (inspect(targetRoot, skill.name, skill).preview !== plan.preview ||
-          stagedScan.artifact !== src.artifact || stagedScan.irregular.length || stagedScan.busy.length) {
+      const stagedManagedArtifact = carrySet.size
+        ? artifactHash(stagedScan.files.filter(f => !carrySet.has(f.path)))
+        : stagedScan.artifact;
+      if (inspect(targetRoot, skill.name, skill, undefined, { root }).preview !== plan.preview ||
+          stagedManagedArtifact !== src.artifact || stagedScan.irregular.length || stagedScan.busy.length) {
         rmSync(staged, { recursive: true, force: true });
         return stale(skill.name);
       }
@@ -836,6 +939,7 @@ export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, ex
     if (st.kind === "foreign") return { name, action: "blocked", reasons: [`not installed by this installer (${st.foreignReason})`] };
     if (st.busy.length) return { name, action: "deferred", reasons: [`in use by another process (unreadable: ${st.busy.join(", ")})`], code: "EBUSY" };
     if (st.missingFiles.length) return { name, action: "blocked", reasons: [`${DRIFT.MISSING}: ${st.missingFiles.join(", ")}`] };
+    if (st.preservedUserFiles?.length) return { name, action: "blocked", reasons: [`contains user customization files: ${st.preservedUserFiles.join(", ")}`] };
     if (destroysLocalBytes(st)) return { name, action: "blocked", reasons: [`${DRIFT.LOCALLY_MODIFIED}: ${[...st.modified, ...st.unknown].join(", ")}`] };
     const id = `${name}-${token()}`;
     const trash = stateDir(targetRoot, "trash", id);
