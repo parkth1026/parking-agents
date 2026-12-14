@@ -1,0 +1,30 @@
+{
+  "skill": "workflow-interview",
+  "runs": [
+    {
+      "date": "2026-12-14T02:31:41+08:00",
+      "iteration_ref": "/Users/vinson/Work/parking-agents/evals/workflow-interview-workspace/iteration-1",
+      "gates": {
+        "old_skill": {
+          "pass_rate": 0.8333,
+          "mean_ms": null,
+          "mean_tokens": null
+        },
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": null,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.8333,
+          "mean_ms": null,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[0]"
+}
