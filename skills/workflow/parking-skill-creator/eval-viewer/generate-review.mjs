@@ -9,9 +9,9 @@
 import http from "node:http";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync, statSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve, basename, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createReadStream, existsSync, realpathSync, statSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { readJson, writeJson, writeText } from "../scripts/lib/jsonio.mjs";
 
 const TEXT_EXTS = new Set([".txt", ".md", ".json", ".csv", ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx",
@@ -27,7 +27,8 @@ function usage() {
   console.log("用法: node generate-review.mjs <iteration目录> [选项]");
   console.log("  --port N               起始端口（默认 3117，被占自动换）");
   console.log("  --skill-name 名        标题里的技能名（默认从目录名推断）");
-  console.log("  --previous-workspace 目录  上一轮 iteration（显示上轮输出与留言）");
+  console.log("  --previous-workspace 目录  上一轮 iteration（留言与原产物链接）");
+  console.log("  --embed-previous-outputs   嵌入上轮原产物以供预览");
   console.log("  --benchmark 路径       benchmark.json（默认 <iteration>/benchmark.json 若存在）");
   console.log("  --history 技能目录     读 <技能目录>/history.json，评审页顶部显示历史轨迹（读不到显示「首次评测」）");
   console.log("  --static 输出.html     写单文件 HTML 而不起服务器");
@@ -66,7 +67,7 @@ function embedFile(path) {
 }
 
 /** 扫描 iteration 目录 → evals 数组（v2 数据契约，viewer.html 直接消费） */
-export function scanIteration(iterDir) {
+export function scanIteration(iterDir, outputFile = embedFile) {
   let searchDir = iterDir;
   const direct = readdirSync(iterDir).filter((n) => n.startsWith("eval-") && isDir(join(iterDir, n)));
   if (direct.length === 0 && isDir(join(iterDir, "runs"))) searchDir = join(iterDir, "runs");
@@ -90,7 +91,7 @@ export function scanIteration(iterDir) {
         const outputsDir = join(runDir, "outputs");
         const outputs = isDir(outputsDir)
           ? readdirSync(outputsDir).filter((f) => statSync(join(outputsDir, f)).isFile() && !METADATA_FILES.has(f)).sort()
-              .map((f) => embedFile(join(outputsDir, f)))
+              .map((f) => outputFile(join(outputsDir, f))).filter(Boolean)
           : [];
         (entry.configs[cfgName] ??= []).push({
           run: runName,
@@ -106,7 +107,7 @@ export function scanIteration(iterDir) {
 }
 
 /** 上轮 iteration：feedback（v2 reviews）+ 输出，键 = "eval|config|run" */
-export function loadPrevious(prevDir) {
+export function loadPrevious(prevDir, outputFile) {
   const previousFeedback = {};
   const previousOutputs = {};
   const fb = readJson(join(prevDir, "feedback.json"));
@@ -115,7 +116,7 @@ export function loadPrevious(prevDir) {
       if (r.comment && r.comment.trim()) previousFeedback[`${r.eval}|${r.config}|${r.run}`] = r.comment;
     }
   }
-  for (const ev of scanIteration(prevDir)) {
+  for (const ev of scanIteration(prevDir, outputFile)) {
     for (const cfg of Object.keys(ev.configs)) {
       for (const run of ev.configs[cfg]) {
         if (run.outputs.length > 0) previousOutputs[`${ev.name}|${cfg}|${run.run}`] = run.outputs;
@@ -129,7 +130,8 @@ export function loadPrevious(prevDir) {
 export function generateHtml(data) {
   const templatePath = join(dirname(fileURLToPath(import.meta.url)), "viewer.html");
   const template = readFileSync(templatePath, "utf8");
-  return template.replace("/*__EMBEDDED_DATA__*/", () => `const EMBEDDED_DATA = ${JSON.stringify(data)};`);
+  const json = JSON.stringify(data).replaceAll("<", "\\u003c");
+  return template.replace("/*__EMBEDDED_DATA__*/", () => `const EMBEDDED_DATA = ${json};`);
 }
 
 // --- CLI ---
@@ -182,7 +184,28 @@ const staticPath = flag("--static");
 const noOpen = argv.includes("--no-open");
 
 const prevArg = flag("--previous-workspace");
-const previous = prevArg && isDir(resolve(prevArg)) ? loadPrevious(resolve(prevArg)) : { previousFeedback: {}, previousOutputs: {} };
+const previousRoot = prevArg && isDir(resolve(prevArg)) ? realpathSync(resolve(prevArg)) : null;
+const previousDownloads = new Map();
+const previousFile = argv.includes("--embed-previous-outputs") ? embedFile : linkPreviousFile;
+const previous = previousRoot ? loadPrevious(resolve(prevArg), previousFile) : { previousFeedback: {}, previousOutputs: {} };
+
+function previousRelativePath(path) {
+  const rel = relative(previousRoot, realpathSync(path));
+  return rel && rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel) ? rel : null;
+}
+
+function linkPreviousFile(path) {
+  if (!previousRelativePath(path)) return null;
+  let url;
+  if (staticPath) {
+    const rel = relative(dirname(resolve(staticPath)), path);
+    url = isAbsolute(rel) ? pathToFileURL(path).href : "./" + rel.split(sep).map(encodeURIComponent).join("/");
+  } else {
+    url = "/api/previous-output/" + previousDownloads.size;
+    previousDownloads.set(url, path);
+  }
+  return { name: basename(path), type: "binary", data_uri: url };
+}
 
 const benchmarkArg = flag("--benchmark");
 const benchmarkPath = benchmarkArg ? resolve(benchmarkArg) : join(iterDir, "benchmark.json");
@@ -205,7 +228,7 @@ if (structureReview) data.structure_review = structureReview;
 // --static 降级模式
 if (staticPath) {
   writeText(resolve(staticPath), generateHtml(data));
-  console.log(`静态报告: ${resolve(staticPath)}（单文件，自包含，双击打开；反馈走对话）`);
+  console.log(`静态报告: ${resolve(staticPath)}（双击打开；历史原产物链接指向原文件）`);
   process.exit(0);
 }
 
@@ -230,6 +253,28 @@ const server = http.createServer((req, res) => {
     const body = Buffer.from(html, "utf8");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length });
     res.end(body);
+  } else if (req.method === "GET" && previousDownloads.has(url)) {
+    try {
+      const file = previousDownloads.get(url);
+      const rel = previousRelativePath(file);
+      if (!rel) throw new Error("Output is outside the previous workspace");
+      const stream = createReadStream(join(previousRoot, rel));
+      stream.once("open", () => {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": "attachment",
+          "X-Content-Type-Options": "nosniff",
+        });
+        stream.pipe(res);
+      });
+      stream.once("error", () => {
+        if (res.headersSent) res.destroy();
+        else res.writeHead(404).end();
+      });
+      res.on("close", () => stream.destroy());
+    } catch {
+      res.writeHead(404).end();
+    }
   } else if (req.method === "GET" && url === "/api/feedback") {
     const body = Buffer.from(existsSync(feedbackPath) ? readFileSync(feedbackPath, "utf8") : "{}");
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Length": body.length });
