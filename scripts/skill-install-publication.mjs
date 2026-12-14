@@ -69,33 +69,49 @@ export function publication(skill, cache = new Map()) {
       ])).digest("hex");
       paths = Object.keys(record.files).filter(p => p.startsWith(rel + "/")).map(p => p.slice(rel.length + 1));
       meta.digests = new Map(paths.map(p => [p, record.files[rel + "/" + p]]));
-    } else if (existsSync(join(root, ".git"))) {
-      gitTree = true;
-      const { tracked, changes, head } = once(cache, "git:" + root, () => listing(root));
-      meta.sourceRef = head;
-      paths = tracked.filter(p => p.startsWith(rel + "/")).map(p => p.slice(rel.length + 1));
-      for (const row of changes) {
-        if (!row.slice(3).startsWith(rel + "/")) continue;
-        const p = row.slice(4 + rel.length);
-        if (row.startsWith("??")) meta.untracked.push(p);
-        else meta.dirty.push(p);
+    } else {
+      let gitListing = null;
+      const hasDotGit = existsSync(join(root, ".git"));
+      if (hasDotGit) {
+        gitListing = once(cache, "git:" + root, () => {
+          try {
+            return listing(root);
+          } catch (err) {
+            if (err?.code === "ENOENT") return null;
+            throw err;
+          }
+        });
       }
-      if (![includeUntracked, excludeUntracked].every(list => Array.isArray(list) && list.every(p => meta.untracked.includes(p))) ||
-          includeUntracked.some(p => excludeUntracked.includes(p)))
-        throw Error("invalid untracked selection");
-      meta.included = meta.untracked.filter(p => includeUntracked.includes(p) || skill.previousIncludes?.includes(p));
-      meta.excluded = meta.untracked.filter(p => !meta.included.includes(p) &&
-        (excludeUntracked.includes(p) || skill.previousExcludes?.includes(p)));
-      for (const old of skill.previousIncludes ?? []) {
-        if (!paths.includes(old) && !meta.included.includes(old) && regular(dir, old, true))
-          throw Error("previously included file is no longer publishable: " + old);
+      if (gitListing) {
+        gitTree = true;
+        const { tracked, changes, head } = gitListing;
+        meta.sourceRef = head;
+        paths = tracked.filter(p => p.startsWith(rel + "/")).map(p => p.slice(rel.length + 1));
+        for (const row of changes) {
+          if (!row.slice(3).startsWith(rel + "/")) continue;
+          const p = row.slice(4 + rel.length);
+          if (row.startsWith("??")) meta.untracked.push(p);
+          else meta.dirty.push(p);
+        }
+        if (![includeUntracked, excludeUntracked].every(list => Array.isArray(list) && list.every(p => meta.untracked.includes(p))) ||
+            includeUntracked.some(p => excludeUntracked.includes(p)))
+          throw Error("invalid untracked selection");
+        meta.included = meta.untracked.filter(p => includeUntracked.includes(p) || skill.previousIncludes?.includes(p));
+        meta.excluded = meta.untracked.filter(p => !meta.included.includes(p) &&
+          (excludeUntracked.includes(p) || skill.previousExcludes?.includes(p)));
+        for (const old of skill.previousIncludes ?? []) {
+          if (!paths.includes(old) && !meta.included.includes(old) && regular(dir, old, true))
+            throw Error("previously included file is no longer publishable: " + old);
+        }
+        paths.push(...meta.included);
+        meta.pending = meta.untracked.filter(p => !meta.included.includes(p) && !meta.excluded.includes(p));
+      } else if (!paths) {
+        const file = join(root, "config/skill-manifest.json");
+        if (!existsSync(file)) throw Error("no Git checkout or distribution manifest");
+        if (hasDotGit) meta.fallback = "manifest";
+        const table = once(cache, "manifest:" + root, () => JSON.parse(readFileSync(file, "utf8")));
+        paths = table?.[rel];
       }
-      paths.push(...meta.included);
-      meta.pending = meta.untracked.filter(p => !meta.included.includes(p) && !meta.excluded.includes(p));
-    } else if (!paths) {
-      const file = join(root, "config/skill-manifest.json");
-      if (!existsSync(file)) throw Error("no Git checkout or distribution manifest");
-      paths = JSON.parse(readFileSync(file, "utf8"))[rel];
     }
     if (!paths) throw Error("no publication manifest for " + rel);
   }

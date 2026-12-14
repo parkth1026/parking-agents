@@ -24,6 +24,7 @@ import {
   DRIFT,
   RECEIPT_FILE,
   STATE_DIR,
+  archiveSkill,
   artifactHash,
   installSkill,
   inspect,
@@ -31,6 +32,7 @@ import {
   readReceipt,
   recover,
   resolveSkillDir,
+  restoreBackupSkill,
   scanTree,
   status,
   uninstallSkill,
@@ -957,6 +959,326 @@ test("a target nested in the source never creates installer state", () => {
   assert.equal(planInstall({ targetRoot, skill }).action, "blocked");
   assert.equal(installSkill({ targetRoot, skill }).action, "blocked");
   assert.equal(existsSync(targetRoot), false);
+});
+
+test("co-deleted file in local copy and upstream v2 can be force-replaced with backup (no deadlock)", () => {
+  const fakeRepo = join(srcRoot, "deadlock-repo");
+  const dir = join(fakeRepo, "skills", "pub", "alpha");
+  const targetRoot = hosts.hostA;
+  writeTree(dir, { "SKILL.md": "---\nname: alpha\n---\nv1\n", "legacy.md": "old\n" });
+  const v1 = resolveSkillDir(dir, { root: fakeRepo, manifest: ["SKILL.md", "legacy.md"] });
+  assert.equal(installSkill({ targetRoot, skill: v1, root: fakeRepo }).action, "installed");
+
+  rmSync(join(targetRoot, "alpha", "legacy.md"));
+  rmSync(join(dir, "legacy.md"));
+  writeTree(dir, { "SKILL.md": "---\nname: alpha\n---\nv2\n" });
+  const v2 = resolveSkillDir(dir, { root: fakeRepo, manifest: ["SKILL.md"] });
+
+  // Non-forced update/repair still refuse silent replacement
+  assert.equal(installSkill({ targetRoot, skill: v2, mode: "update", root: fakeRepo }).action, "blocked");
+  assert.equal(installSkill({ targetRoot, skill: v2, mode: "repair", root: fakeRepo }).action, "blocked");
+
+  // Forced repair/update (Web UI 'replace' / CLI --force) breaks out cleanly and keeps backup
+  const replaced = installSkill({ targetRoot, skill: v2, mode: "repair", force: true, root: fakeRepo });
+  assert.equal(replaced.action, "updated");
+  assert.ok(replaced.backup && existsSync(join(replaced.backup, "SKILL.md")));
+  assert.match(readFileSync(join(replaced.backup, "SKILL.md"), "utf8"), /v1/);
+  assert.match(readFileSync(join(targetRoot, "alpha", "SKILL.md"), "utf8"), /v2/);
+  assert.equal(inspect(targetRoot, "alpha", v2, undefined, { root: fakeRepo }).state, "synced");
+});
+
+test("distribution skill-manifest works in isolated fixtures (staged index, partial GIT_INDEX_FILE, symlink mode 120000, non-Git tarball) and caches missing git", async () => {
+  const { checkSkillManifest, computeSkillManifest, writeSkillManifest } = await import(
+    "../../scripts/build-skill-manifest.mjs"
+  );
+  const { publication } = await import("../../scripts/skill-install-publication.mjs");
+
+  const gitFixture = join(srcRoot, "manifest-repo");
+  writeTree(gitFixture, {
+    "skills/pub/alpha/SKILL.md": "---\nname: alpha\n---\nalpha\n",
+    "skills/pub/alpha/nested/SKILL.md": "nested fixture doc\n",
+    "skills/pub/beta/SKILL.md": "---\nname: beta\n---\nbeta\n",
+  });
+  const gitCleanEnv = { ...process.env };
+  for (const k of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete gitCleanEnv[k];
+  const runGit = (args, extraEnv = {}) => {
+    const r = spawnSync("git", args, {
+      cwd: gitFixture,
+      env: { ...gitCleanEnv, ...extraEnv },
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    return r.stdout;
+  };
+  runGit(["init", "-q"]);
+  runGit(["config", "user.email", "test@example.com"]);
+  runGit(["config", "user.name", "Test"]);
+  runGit(["add", "skills"]);
+  runGit(["commit", "-q", "-m", "init"]);
+
+  // Nested SKILL.md stays inside parent skill alpha rather than creating a second nested skill root
+  const written = writeSkillManifest(gitFixture);
+  assert.deepEqual(written, {
+    "skills/pub/alpha": ["SKILL.md", "nested/SKILL.md"],
+    "skills/pub/beta": ["SKILL.md"],
+  });
+  assert.equal(checkSkillManifest(gitFixture).ok, true);
+
+  // Staged check MUST fail when config/skill-manifest.json is untracked (not git added)
+  const untrackedStaged = checkSkillManifest(gitFixture, { staged: true, env: gitCleanEnv });
+  assert.equal(untrackedStaged.ok, false);
+  assert.match(untrackedStaged.reason, /暂存区缺少 config\/skill-manifest\.json/);
+
+  runGit(["add", "config/skill-manifest.json"]);
+  assert.equal(checkSkillManifest(gitFixture, { staged: true, env: gitCleanEnv }).ok, true);
+  runGit(["commit", "-q", "-m", "add manifest"]);
+
+  // Working-tree deleted file that is still tracked in Git index remains in computed manifest
+  rmSync(join(gitFixture, "skills", "pub", "alpha", "nested", "SKILL.md"));
+  assert.deepEqual(computeSkillManifest(gitFixture, { staged: true, env: gitCleanEnv })["skills/pub/alpha"], [
+    "SKILL.md",
+    "nested/SKILL.md",
+  ]);
+  writeTree(gitFixture, { "skills/pub/alpha/nested/SKILL.md": "nested fixture doc\n" });
+
+  // Partial commit temporary GIT_INDEX_FILE: staging new skill + manifest in main index, but committing only manifest in temp index must fail
+  writeTree(gitFixture, { "skills/pub/gamma/SKILL.md": "---\nname: gamma\n---\n" });
+  runGit(["add", "skills/pub/gamma/SKILL.md"]);
+  writeSkillManifest(gitFixture);
+  runGit(["add", "config/skill-manifest.json"]);
+  assert.equal(checkSkillManifest(gitFixture, { staged: true, env: gitCleanEnv }).ok, true);
+
+  const partialIndex = join(srcRoot, "partial.index");
+  runGit(["read-tree", "HEAD"], { GIT_INDEX_FILE: partialIndex });
+  runGit(["add", "config/skill-manifest.json"], { GIT_INDEX_FILE: partialIndex });
+  const partialRes = checkSkillManifest(gitFixture, {
+    staged: true,
+    env: { ...gitCleanEnv, GIT_INDEX_FILE: partialIndex },
+  });
+  assert.equal(partialRes.ok, false);
+  assert.match(partialRes.reason, /多余技能.*skills\/pub\/gamma/);
+
+  // Tracked symlink (Git mode 120000) in index is rejected directly from index mode even if deleted on disk
+  const symlinkIndex = join(srcRoot, "symlink.index");
+  runGit(["read-tree", "HEAD"], { GIT_INDEX_FILE: symlinkIndex });
+  const blobHash = runGit(["hash-object", "-w", "--stdin"], {}).trim() ||
+    spawnSync("git", ["hash-object", "-w", join(gitFixture, "skills/pub/beta/SKILL.md")], {
+      cwd: gitFixture,
+      env: gitCleanEnv,
+      encoding: "utf8",
+    }).stdout.trim();
+  runGit(
+    ["update-index", "--add", "--cacheinfo", `120000,${blobHash},skills/pub/beta/evil-link.md`],
+    { GIT_INDEX_FILE: symlinkIndex },
+  );
+  assert.throws(
+    () => computeSkillManifest(gitFixture, { staged: true, env: { ...gitCleanEnv, GIT_INDEX_FILE: symlinkIndex } }),
+    /tracked symlink not allowed/,
+  );
+
+  // 1. Non-Git tarball directory works for both checkSkillManifest (distribution disk mode) and installSkill
+  const zipRoot = join(srcRoot, "zip-dist");
+  cpSync(join(gitFixture, "skills"), join(zipRoot, "skills"), { recursive: true });
+  cpSync(join(gitFixture, "config", "skill-manifest.json"), join(zipRoot, "config", "skill-manifest.json"));
+  const distCheck = checkSkillManifest(zipRoot);
+  assert.equal(distCheck.ok, true);
+  assert.equal(distCheck.mode, "distribution");
+
+  const zipSkill = resolveSkillDir(join(zipRoot, "skills", "pub", "alpha"), { root: zipRoot });
+  assert.equal(installSkill({ targetRoot: hosts.hostA, skill: zipSkill, root: zipRoot }).action, "installed");
+  assert.equal(inspect(hosts.hostA, "alpha", zipSkill, undefined, { root: zipRoot }).state, "synced");
+
+  // 2. Repo with .git on disk but no git binary on PATH caches ENOENT in cache and sets fallback="manifest"
+  const savedPath = process.env.PATH;
+  const savedPathWin = process.env.Path;
+  try {
+    process.env.PATH = "";
+    process.env.Path = "";
+    const sharedCache = new Map();
+    const gitAlpha = resolveSkillDir(join(gitFixture, "skills", "pub", "alpha"), { root: gitFixture });
+    const gitBeta = resolveSkillDir(join(gitFixture, "skills", "pub", "beta"), { root: gitFixture });
+    const pubA = publication(gitAlpha, sharedCache);
+    const pubB = publication(gitBeta, sharedCache);
+    assert.equal(pubA.fallback, "manifest");
+    assert.equal(pubB.fallback, "manifest");
+    assert.equal(sharedCache.get("git:" + gitFixture), null);
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    if (savedPathWin === undefined) delete process.env.Path;
+    else process.env.Path = savedPathWin;
+  }
+
+  // 3. copyBatch separates source error (skippedSource) from target foreign conflict (skippedConflict)
+  const brokenDir = join(zipRoot, "skills", "pub", "unlisted");
+  writeTree(brokenDir, { "SKILL.md": "---\nname: unlisted\n---\n" });
+  writeTree(join(hosts.hostA, "foreign-one"), { "SKILL.md": "foreign\n" });
+  const unlisted = { name: "unlisted", dir: brokenDir };
+  const conflictSkill = { name: "foreign-one", dir: join(zipRoot, "skills", "pub", "beta") };
+  const batch = copyBatch({
+    target: hosts.hostA,
+    all: [unlisted, conflictSkill],
+    selected: ["unlisted", "foreign-one"],
+    verb: "install",
+    root: zipRoot,
+  });
+  assert.deepEqual(batch.skippedSource, ["unlisted"]);
+  assert.deepEqual(batch.skippedConflict, ["foreign-one"]);
+});
+
+test("force replacement carries preservedUserFiles while keeping backup, and archive/restore enforce snapshot, symlink safety, and log.jsonl consistency", () => {
+  const repo = join(srcRoot, "lifecycle-repo");
+  const kitDir = join(repo, "skills", "pub", "kit");
+  writeTree(repo, {
+    "config/skill-lifecycle.json": JSON.stringify({
+      schemaVersion: 1,
+      retired: [{ name: "old-kit", source: "parking-agents:skills/pub/old-kit", retiredIn: "1111111" }],
+      preservedUserFiles: {
+        "parking-agents:skills/pub/kit": ["skill-customized.md"],
+        "parking-agents:skills/pub/old-kit": ["user-prefs.md"],
+      },
+    }),
+    "skills/pub/kit/SKILL.md": "---\nname: kit\n---\nv1\n",
+  });
+  const targetRoot = hosts.hostA;
+  const v1 = resolveSkillDir(kitDir, { root: repo, manifest: ["SKILL.md"] });
+  assert.equal(installSkill({ targetRoot, skill: v1, root: repo }).action, "installed");
+
+  // User adds preserved customization file AND modifies SKILL.md
+  writeFileSync(join(targetRoot, "kit", "skill-customized.md"), "my custom rules\n");
+  writeFileSync(join(targetRoot, "kit", "SKILL.md"), "---\nname: kit\n---\nlocally modified\n");
+  writeFileSync(join(kitDir, "SKILL.md"), "---\nname: kit\n---\nv2\n");
+  const v2 = resolveSkillDir(kitDir, { root: repo, manifest: ["SKILL.md"] });
+
+  const replaced = installSkill({ targetRoot, skill: v2, mode: "repair", force: true, root: repo });
+  assert.equal(replaced.action, "updated");
+  // Preserved customization file MUST survive in active copy AND exist in backup
+  assert.equal(readFileSync(join(targetRoot, "kit", "skill-customized.md"), "utf8"), "my custom rules\n");
+  assert.equal(readFileSync(join(targetRoot, "kit", "SKILL.md"), "utf8"), "---\nname: kit\n---\nv2\n");
+  assert.equal(readFileSync(join(replaced.backup, "skill-customized.md"), "utf8"), "my custom rules\n");
+  assert.match(readFileSync(join(replaced.backup, "SKILL.md"), "utf8"), /locally modified/);
+  assert.equal(inspect(targetRoot, "kit", v2, undefined, { root: repo }).state, "synced");
+
+  // Restore validation: tamper backup -> blocked without touching active copy
+  const backupBase = join(srcRoot, "external-backups", "skills", "hostA");
+  const movedBackup = join(backupBase, "kit-backup");
+  mkdirSync(backupBase, { recursive: true });
+  cpSync(replaced.backup, movedBackup, { recursive: true });
+  const allowedBases = [{ baseRoot: join(srcRoot, "external-backups"), parentDir: backupBase }];
+
+  // Case A: regular file masquerading as backup dir -> blocked, target intact
+  const fileBackup = join(backupBase, "file-backup");
+  writeFileSync(fileBackup, "not a directory");
+  const blockedFile = restoreBackupSkill({
+    targetRoot,
+    name: "kit",
+    backupSrc: fileBackup,
+    allowedBases,
+    expectedBackupSnapshot: replaced.backupSnapshot,
+    allowOverwriteManaged: true,
+    replacedSnapshot: replaced.installedSnapshot,
+    skill: v2,
+    root: repo,
+  });
+  assert.equal(blockedFile.action, "blocked");
+  assert.equal(readFileSync(join(targetRoot, "kit", "SKILL.md"), "utf8"), "---\nname: kit\n---\nv2\n");
+
+  // Case B: symlink masquerading as backup dir -> blocked, target intact
+  const linkBackupPath = join(backupBase, "link-backup");
+  symlinkSync(movedBackup, linkBackupPath, process.platform === "win32" ? "junction" : "dir");
+  const blockedLink = restoreBackupSkill({
+    targetRoot,
+    name: "kit",
+    backupSrc: linkBackupPath,
+    allowedBases,
+    expectedBackupSnapshot: replaced.backupSnapshot,
+    allowOverwriteManaged: true,
+    replacedSnapshot: replaced.installedSnapshot,
+    skill: v2,
+    root: repo,
+  });
+  assert.equal(blockedLink.action, "blocked");
+
+  // Case C: tampered file inside backup -> blocked, target intact
+  writeFileSync(join(movedBackup, "SKILL.md"), "tampered!\n");
+  const blockedTamper = restoreBackupSkill({
+    targetRoot,
+    name: "kit",
+    backupSrc: movedBackup,
+    allowedBases,
+    expectedBackupSnapshot: replaced.backupSnapshot,
+    allowOverwriteManaged: true,
+    replacedSnapshot: replaced.installedSnapshot,
+    skill: v2,
+    root: repo,
+  });
+  assert.equal(blockedTamper.action, "blocked");
+  assert.equal(readFileSync(join(targetRoot, "kit", "SKILL.md"), "utf8"), "---\nname: kit\n---\nv2\n");
+
+  // Case D: untampered backup restores cleanly AND writes commit to log.jsonl so subsequent loss yields install-missing
+  rmSync(movedBackup, { recursive: true, force: true });
+  cpSync(replaced.backup, movedBackup, { recursive: true });
+  const restoredOk = restoreBackupSkill({
+    targetRoot,
+    name: "kit",
+    backupSrc: movedBackup,
+    allowedBases,
+    expectedBackupSnapshot: replaced.backupSnapshot,
+    allowOverwriteManaged: true,
+    replacedSnapshot: replaced.installedSnapshot,
+    skill: v2,
+    root: repo,
+  });
+  assert.equal(restoredOk.action, "restored");
+  assert.match(readFileSync(join(targetRoot, "kit", "SKILL.md"), "utf8"), /locally modified/);
+  assert.equal(existsSync(movedBackup), false);
+
+  // Removing the restored directory manually MUST report install-missing (not absent)
+  rmSync(join(targetRoot, "kit"), { recursive: true, force: true });
+  assert.equal(inspect(targetRoot, "kit", v2, undefined, { root: repo }).state, "install-missing");
+
+  // Retired copy with ONLY preservedUserFiles (state="retired", uninstall blocked) can be archived cleanly and leaves state="absent"
+  const oldKitSource = join(repo, "skills", "pub", "old-kit");
+  writeTree(oldKitSource, { "SKILL.md": "---\nname: old-kit\n---\nretired v1\n" });
+  const oldKitSkill = resolveSkillDir(oldKitSource, { root: repo, manifest: ["SKILL.md"] });
+  assert.equal(installSkill({ targetRoot, skill: oldKitSkill, root: repo }).action, "installed");
+  writeFileSync(join(targetRoot, "old-kit", "user-prefs.md"), "keep me\n");
+  rmSync(oldKitSource, { recursive: true, force: true });
+
+  const oldSt = inspect(targetRoot, "old-kit", null, undefined, { root: repo });
+  assert.equal(oldSt.retired, true);
+  assert.deepEqual(oldSt.preservedUserFiles, ["user-prefs.md"]);
+  assert.equal(oldSt.allowedActions.includes("uninstall"), false);
+
+  const archiveDest = join(backupBase, "archived-old-kit");
+  const arch = archiveSkill({
+    targetRoot,
+    name: "old-kit",
+    backupDest: archiveDest,
+    expectedPreview: oldSt.preview,
+    root: repo,
+  });
+  assert.equal(arch.action, "archived");
+  assert.equal(arch.backup, archiveDest);
+  const afterArchive = inspect(targetRoot, "old-kit", null, undefined, { root: repo });
+  assert.equal(afterArchive.kind, "absent");
+  assert.equal(afterArchive.previousInstall, null);
+  // If a skill with the same name later returns to the repo, its state is "absent" rather than "install-missing"
+  writeTree(oldKitSource, { "SKILL.md": "---\nname: old-kit\n---\nreborn\n" });
+  assert.equal(inspect(targetRoot, "old-kit", oldKitSkill, undefined, { root: repo }).state, "absent");
+  rmSync(oldKitSource, { recursive: true, force: true });
+
+  const restoredRetired = restoreBackupSkill({
+    targetRoot,
+    name: "old-kit",
+    backupSrc: archiveDest,
+    allowedBases,
+    expectedBackupSnapshot: arch.backupSnapshot,
+    root: repo,
+  });
+  assert.equal(restoredRetired.action, "restored");
+  assert.equal(readFileSync(join(targetRoot, "old-kit", "user-prefs.md"), "utf8"), "keep me\n");
 });
 
 describe("link migration", () => {

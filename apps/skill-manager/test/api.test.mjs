@@ -1,4 +1,5 @@
 import { readCopyDiff, applyCopyAction } from "../server/copy-ops.mjs";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -39,7 +40,18 @@ import {
 } from "../server/server.mjs";
 
 function withEnv(patch, fn) {
-  patch = { CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined, ...patch };
+  const clearedHostEnv = { XDG_CONFIG_HOME: undefined };
+  for (const loc of SKILL_LOCATIONS) {
+    for (const k of [...(loc.root?.envVars ?? []), ...(loc.root?.envFileVars ?? [])]) {
+      clearedHostEnv[k] = undefined;
+    }
+  }
+  for (const agent of AGENTS) {
+    for (const k of [...(agent.configRoot?.envVars ?? []), ...(agent.configRoot?.envFileVars ?? [])]) {
+      clearedHostEnv[k] = undefined;
+    }
+  }
+  patch = { ...clearedHostEnv, ...patch };
   const saved = {};
   for (const [k, v] of Object.entries(patch)) {
     saved[k] = process.env[k];
@@ -785,8 +797,154 @@ test("copy: 拒绝过期预览和越界读取，仅允许显式备份后单项�
       assert.throws(() => applyCopyAction({ ...ref, action: "replace", confirm: name }), { status: 409 });
       const result = applyCopyAction({ ...ref, preview: copy().preview, action: "replace", confirm: name });
       assert.equal(readFileSync(join(result.backup, "SKILL.md"), "utf8"), "newer edit");
+      assert.ok(result.backup.startsWith(join(home, "backups", "skills", "shared")), "单副本替换备份必须落入配置备份根目录");
       assert.deepEqual(readFileSync(file), original);
       assert.equal(copy().state, "synced");
+
+      // 单副本替换必须写入可恢复历史，并支持一键恢复原本地修改副本
+      const snapAfterReplace = buildSnapshot();
+      const replaceHist = snapAfterReplace.history.find((h) => h.verb === "copy-replace");
+      assert.ok(replaceHist?.restorable, "单副本备份并替换应写入可恢复历史记录");
+      const restoredReplace = restoreHistoryEntry({ historyId: replaceHist.id });
+      assert.equal(restoredReplace.ok, true);
+      assert.equal(readFileSync(file, "utf8"), "newer edit");
+      assert.equal(copy().state, "local-changed");
+
+      // 已退役且带本地修改的受管副本（uu-cli）支持查看本地差异、备份归档移除与一键恢复
+      const uuDir = join(home, ".agents", "skills", "uu-cli");
+      mkdirSync(uuDir, { recursive: true });
+      const uuBase = "---\nname: uu-cli\ndescription: retired fixture\n---\n";
+      const uuSha = createHash("sha256").update(Buffer.from(uuBase)).digest("hex");
+      const uuArt = "sha256:" + createHash("sha256").update(`SKILL.md\0${uuSha}\n`).digest("hex");
+      writeFileSync(
+        join(uuDir, ".skill-receipt.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          installer: "parking-agents/skill-install-copy",
+          name: "uu-cli",
+          tier: 3,
+          source: "parking-agents:skills/pub/uu-cli",
+          sourceRef: "0914170",
+          target: { root: join(home, ".agents", "skills"), host: null },
+          hashes: { upstream: null, rules: null, artifact: uuArt },
+          files: [{ path: "SKILL.md", size: Buffer.byteLength(uuBase), sha256: uuSha }],
+          included: [],
+          excluded: [],
+          installedAt: new Date().toISOString(),
+        }),
+      );
+      writeFileSync(join(uuDir, "SKILL.md"), uuBase + "\nmy retired note\n");
+      const uuCopy = () => buildSnapshot().locations.find((l) => l.id === "shared").copies.find((c) => c.name === "uu-cli");
+      assert.equal(uuCopy().retired, true);
+      assert.equal(uuCopy().state, "local-changed");
+      const uuDiff = readCopyDiff({ locationId: "shared", name: "uu-cli", preview: uuCopy().preview, path: "SKILL.md" });
+      assert.equal(uuDiff.source, null);
+      assert.match(uuDiff.local.text, /my retired note/);
+      const archived = applyCopyAction({
+        locationId: "shared",
+        name: "uu-cli",
+        preview: uuCopy().preview,
+        action: "archive",
+        confirm: "uu-cli",
+      });
+      assert.equal(archived.action, "archived");
+      assert.equal(existsSync(uuDir), false);
+      assert.ok(archived.historyEntry?.restorable);
+      restoreHistoryEntry({ historyId: archived.historyEntry.id });
+      assert.match(readFileSync(join(uuDir, "SKILL.md"), "utf8"), /my retired note/);
+
+      // 恢复后再次手工删掉目录：现役技能应进入 install-missing（而非 absent）
+      rmSync(target, { recursive: true, force: true });
+      assert.equal(copy().state, "install-missing");
+      applyCopyAction({ locationId: "shared", name, preview: copy().preview, action: "restore" });
+      assert.equal(copy().state, "synced");
+
+      // 备份并替换保留 preservedUserFiles（anti-ai-writing-kit-zh/skill-customized.md），且即使外部备份目录不可写也回退保留可恢复历史
+      const kitName = "anti-ai-writing-kit-zh";
+      const kitPlan = planAgentSkills({ agents: ["codex"], skills: [kitName] });
+      applyAgentSkills({ agents: ["codex"], skills: [kitName], previews: kitPlan.previews });
+      const kitTarget = join(home, ".agents", "skills", kitName);
+      writeFileSync(join(kitTarget, "skill-customized.md"), "custom-style-rules\n");
+      writeFileSync(join(kitTarget, "SKILL.md"), "modified kit doc\n");
+      const kitCopy = () => buildSnapshot().locations.find((l) => l.id === "shared").copies.find((c) => c.name === kitName);
+      // 用普通文件占住 backups/skills 使外部归档目录移动失败，验证不会抛 500 且仍保留 .skill-install/backup 恢复入口
+      const blockedSkillsBackupPath = join(home, "backups", "skills");
+      rmSync(blockedSkillsBackupPath, { recursive: true, force: true });
+      writeFileSync(blockedSkillsBackupPath, "blocker-file");
+      const kitReplaced = applyCopyAction({
+        locationId: "shared",
+        name: kitName,
+        preview: kitCopy().preview,
+        action: "replace",
+        confirm: kitName,
+      });
+      assert.equal(readFileSync(join(kitTarget, "skill-customized.md"), "utf8"), "custom-style-rules\n");
+      assert.ok(kitReplaced.backup.includes(".skill-install"), "外部备份移动受阻时应保留同卷 .skill-install/backup 备份");
+      assert.ok(kitReplaced.historyEntry?.restorable, "备份移动受阻时仍须记录可恢复历史");
+
+      // 若替换后当前副本又被改动（包括修改白名单定制文件），自动恢复应返回 409 拒绝覆盖
+      writeFileSync(join(kitTarget, "skill-customized.md"), "newer custom rules after replace\n");
+      assert.throws(() => restoreHistoryEntry({ historyId: kitReplaced.historyEntry.id }), { status: 409 });
+      writeFileSync(join(kitTarget, "skill-customized.md"), "custom-style-rules\n");
+
+      // 若备份被篡改为普通文件，恢复应返回 409 且不破坏当前安装目录
+      const savedBackup = kitReplaced.backup + "-saved";
+      mkdirSync(savedBackup, { recursive: true });
+      for (const entry of ["SKILL.md", "skill-customized.md", ".skill-receipt.json"]) {
+        if (existsSync(join(kitReplaced.backup, entry))) {
+          writeFileSync(join(savedBackup, entry), readFileSync(join(kitReplaced.backup, entry)));
+        }
+      }
+      rmSync(kitReplaced.backup, { recursive: true, force: true });
+      writeFileSync(kitReplaced.backup, "evil regular file");
+      assert.throws(() => restoreHistoryEntry({ historyId: kitReplaced.historyEntry.id }), { status: 409 });
+      assert.equal(lstatSync(kitTarget).isDirectory(), true);
+
+      // 若备份已不存在，恢复返回 404
+      rmSync(kitReplaced.backup, { force: true });
+      assert.throws(() => restoreHistoryEntry({ historyId: kitReplaced.historyEntry.id }), { status: 404 });
+      rmSync(savedBackup, { recursive: true, force: true });
+      rmSync(blockedSkillsBackupPath, { force: true });
+
+      // 第三方已退役副本（unslop）标记 isOwn=false，混合卸载（现役 + 退役）仍允许恢复现役副本
+      const unslopDir = join(home, ".agents", "skills", "unslop");
+      mkdirSync(unslopDir, { recursive: true });
+      const unslopBody = "---\nname: unslop\n---\n";
+      const unslopSha = createHash("sha256").update(Buffer.from(unslopBody)).digest("hex");
+      const unslopArt = "sha256:" + createHash("sha256").update(`SKILL.md\0${unslopSha}\n`).digest("hex");
+      writeFileSync(join(unslopDir, "SKILL.md"), unslopBody);
+      writeFileSync(
+        join(unslopDir, ".skill-receipt.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          installer: "parking-agents/skill-install-copy",
+          name: "unslop",
+          tier: 2,
+          source: "parking-agents:skills/third-party/unslop/unslop",
+          sourceRef: "abcdef1",
+          target: { root: join(home, ".agents", "skills"), host: null },
+          hashes: { upstream: "abcdef1", rules: "1234", artifact: unslopArt },
+          files: [{ path: "SKILL.md", size: Buffer.byteLength(unslopBody), sha256: unslopSha }],
+          included: [],
+          excluded: [],
+          installedAt: new Date().toISOString(),
+        }),
+      );
+      const snapWithUnslop = buildSnapshot();
+      const unslopCopy = snapWithUnslop.locations.find((l) => l.id === "shared").copies.find((c) => c.name === "unslop");
+      assert.equal(unslopCopy.retired, true);
+      assert.equal(unslopCopy.isOwn, false);
+
+      const mixedUninstall = applyAgentSkills({
+        verb: "uninstall",
+        agents: ["codex"],
+        skills: [name, "unslop"],
+      });
+      assert.equal(mixedUninstall.historyEntry?.restorable, true);
+      assert.match(mixedUninstall.historyEntry?.summary ?? "", /已退役副本仓库无源不可恢复/);
+      restoreHistoryEntry({ historyId: mixedUninstall.historyEntry.id });
+      assert.equal(existsSync(join(target, "SKILL.md")), true);
+      assert.equal(existsSync(unslopDir), false);
     });
   } finally {
     rmSync(home, { recursive: true, force: true });

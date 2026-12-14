@@ -7,13 +7,27 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AGENTS, SKILL_LOCATIONS, resolveAllUniqueLocations } from "../../../scripts/agent-registry.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const evidenceRoot = join(root, "artifacts", "verify-skill-installer");
 mkdirSync(evidenceRoot, { recursive: true });
 const proofFile = join(mkdtempSync(join(evidenceRoot, "run-")), "proof.json");
 const home = mkdtempSync(join(tmpdir(), "verify-skill-installer-"));
-const env = { ...process.env, HOME: home, USERPROFILE: home };
+const env = {
+  ...process.env,
+  HOME: home,
+  USERPROFILE: home,
+  PARKING_AGENTS_HOME: home,
+  PARKING_AGENTS_BACKUP_DIR: join(home, ".parking-agents", "backups"),
+  XDG_CONFIG_HOME: "",
+};
+for (const loc of SKILL_LOCATIONS) {
+  for (const k of [...(loc.root?.envVars ?? []), ...(loc.root?.envFileVars ?? [])]) env[k] = "";
+}
+for (const agent of AGENTS) {
+  for (const k of [...(agent.configRoot?.envVars ?? []), ...(agent.configRoot?.envFileVars ?? [])]) env[k] = "";
+}
 const target = join(home, ".agents", "skills");
 const subject = "wayfinder";
 const source = join(root, "skills", "third-party", "mattpocock-skills", "engineering", subject);

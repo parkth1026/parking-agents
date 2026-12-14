@@ -1,12 +1,40 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolveLocationPath, findSkillLocation, resolveLocationReaders, normalizeLocationKey } from "../../../scripts/agent-registry.mjs";
+import {
+  displayHomePath,
+  findSkillLocation,
+  normalizeLocationKey,
+  resolveLocationPath,
+  resolveLocationReaders,
+} from "../../../scripts/agent-registry.mjs";
 import { discoverRepoSkills } from "../../../scripts/skill-links.mjs";
-import { inspect, installSkill, resolveSkillDir, RECEIPT_FILE, STATE_DIR } from "../../../scripts/skill-install-copy.mjs";
+import {
+  RECEIPT_FILE,
+  STATE_DIR,
+  archiveSkill,
+  inspect,
+  installSkill,
+  relocateBackupDir,
+  resolveSkillDir,
+  retiredRecord,
+  uninstallSkill,
+} from "../../../scripts/skill-install-copy.mjs";
 import { regular } from "../../../scripts/skill-install-publication.mjs";
+import { appendHistoryEntry, backupRoot } from "./history.mjs";
+import { timestamp, uniqueBackupPath } from "./skill-ops.mjs";
 
-const conflict = message => Object.assign(new Error(message), { status: 409, code: "conflict" });
+const conflict = (message) => Object.assign(new Error(message), { status: 409, code: "conflict" });
+
+const ACTION_LABELS = {
+  update: "更新副本",
+  refresh: "刷新回执",
+  repair: "修复缺失文件",
+  restore: "恢复安装目录",
+  replace: "备份并替换",
+  uninstall: "卸载退役副本",
+  archive: "备份并移除退役副本",
+};
 
 function changedFiles(st) {
   const files = new Map();
@@ -22,14 +50,21 @@ function changedFiles(st) {
 }
 
 export function scanCopies(targetRoot, entries, skills, cache) {
-  const byName = new Map(entries.map(e => [e.name, e]));
+  const byName = new Map(entries.map((e) => [e.name, e]));
   const history = existsSync(join(targetRoot, STATE_DIR, "log.jsonl"));
   const copies = [];
-  const readers = resolveLocationReaders(normalizeLocationKey(targetRoot)).map(r => r.agentName);
-  const sources = new Map(skills.map(s => [s.name, resolveSkillDir(s.dir, { name: s.name })]));
+  const readers = resolveLocationReaders(normalizeLocationKey(targetRoot)).map((r) => r.agentName);
+  const sources = new Map(skills.map((s) => [s.name, resolveSkillDir(s.dir, { name: s.name })]));
   for (const e of entries) {
-    if (!sources.has(e.name) && /^[a-z0-9][a-z0-9._-]*[a-z0-9_-]$/i.test(e.name) &&
-        !e.linkTarget && existsSync(join(e.path, RECEIPT_FILE))) sources.set(e.name, null);
+    if (
+      !sources.has(e.name) &&
+      /^[a-z0-9][a-z0-9._-]*$/i.test(e.name) &&
+      !e.name.endsWith(".") &&
+      !e.linkTarget &&
+      existsSync(join(e.path, RECEIPT_FILE))
+    ) {
+      sources.set(e.name, null);
+    }
   }
   for (const [name, skill] of sources) {
     const entry = byName.get(name);
@@ -37,57 +72,198 @@ export function scanCopies(targetRoot, entries, skills, cache) {
     const st = inspect(targetRoot, name, skill, cache);
     if (st.kind === "absent" && !st.previousInstall) continue;
     if (entry && st.kind === "managed") entry.status = "managed";
-    const { state, sourceDir, installDir, preview, allowedActions, receipt, publication, versionChanged } = st;
-    copies.push({ name, state, sourceDir, installDir, preview, allowedActions, readers, versionChanged,
-      installedAt: receipt?.installedAt ?? st.previousInstall?.at, installedRef: receipt?.sourceRef,
-      sourceRef: publication.sourceRef, tag: publication.tag, rules: publication.rulesHash,
-      installedRules: receipt?.hashes.rules, dirty: publication.dirty, pending: publication.pending,
-      reason: st.error || st.foreignReason || publication.error || (st.sourceMismatch && receipt?.source) ||
+    const { state, sourceDir, installDir, preview, allowedActions, receipt, publication, versionChanged, retired } = st;
+    const retRec = retired && receipt?.source ? retiredRecord(receipt.source, name) : null;
+    const isOwn = receipt?.source ? !receipt.source.startsWith("parking-agents:skills/third-party/") : true;
+    copies.push({
+      name,
+      state,
+      retired: Boolean(retired),
+      renamedTo: retRec?.renamedTo ?? null,
+      isOwn,
+      preservedUserFiles: st.preservedUserFiles ?? [],
+      sourceDir,
+      installDir,
+      preview,
+      allowedActions,
+      readers,
+      versionChanged,
+      installedAt: receipt?.installedAt ?? st.previousInstall?.at,
+      installedRef: receipt?.sourceRef,
+      sourceRef: publication.sourceRef,
+      tag: publication.tag,
+      rules: publication.rulesHash,
+      installedRules: receipt?.hashes.rules,
+      dirty: publication.dirty,
+      pending: publication.pending,
+      reason:
+        st.error ||
+        st.foreignReason ||
+        publication.error ||
+        (st.sourceMismatch && receipt?.source) ||
         (st.busy.length ? `占用中 ${st.busy.join(", ")}` : null),
-      changes: changedFiles(st), unknown: st.unknown.filter(p => !st.localChanges?.added.includes(p)) });
+      changes: changedFiles(st),
+      unknown: st.unknown.filter((p) => !st.localChanges?.added.includes(p)),
+    });
   }
   return copies;
 }
 
-function current({ locationId, name, preview }) {
+function current({ locationId, name, preview }, { allowRetired = false } = {}) {
   const location = findSkillLocation(locationId);
-  const repo = discoverRepoSkills().find(s => s.name === name);
-  if (!location || !repo) throw conflict("来源或目录未登记");
+  if (!location) throw conflict("来源或目录未登记");
+  const repo = discoverRepoSkills().find((s) => s.name === name);
+  if (!repo && !allowRetired) throw conflict("来源或目录未登记");
   const targetRoot = resolveLocationPath(location);
-  const skill = resolveSkillDir(repo.dir, { name });
+  const skill = repo ? resolveSkillDir(repo.dir, { name }) : null;
   const st = inspect(targetRoot, name, skill);
   if (!preview || st.preview !== preview) throw conflict("预览已变化，请刷新后重试");
-  return { targetRoot, skill, st };
+  if (!repo && !st.retired) throw conflict("来源或目录未登记");
+  return { location, targetRoot, skill, st };
 }
 
 export function readCopyDiff(input) {
-  const { st } = current(input);
+  const { st } = current(input, { allowRetired: true });
   const path = input.path;
-  if (st.kind !== "managed" || st.sourceMismatch || !changedFiles(st).some(f => f.path === path))
+  if (st.kind !== "managed" || st.sourceMismatch || !changedFiles(st).some((f) => f.path === path)) {
     throw conflict("仅可查看已核对的变更文件");
+  }
   function side(root, files) {
-    const file = files?.find(f => f.path === path);
+    if (!root) return null;
+    const file = files?.find((f) => f.path === path);
     if (!file) return null;
     if (file.size > 256 * 1024) return file;
     if (lstatSync(root).isSymbolicLink() || !regular(root, path, false)) throw conflict("路径已变化");
     const bytes = readFileSync(join(root, path));
     if (createHash("sha256").update(bytes).digest("hex") !== file.sha256) throw conflict("文件已变化");
     if (bytes.includes(0)) return file;
-    try { return { ...file, text: new TextDecoder("utf8", { fatal: true }).decode(bytes) }; }
-    catch { return file; }
+    try {
+      return { ...file, text: new TextDecoder("utf8", { fatal: true }).decode(bytes) };
+    } catch {
+      return file;
+    }
   }
-  return { path, base: st.receipt.files.find(f => f.path === path),
-    source: side(st.sourceDir, st.publication.files), local: side(st.installDir, st.installedFiles) };
+  return {
+    path,
+    base: st.receipt.files.find((f) => f.path === path),
+    source: side(st.sourceDir, st.publication.files),
+    local: side(st.installDir, st.installedFiles),
+  };
 }
 
 export function applyCopyAction(input) {
-  const { targetRoot, skill, st } = current(input);
-  const force = input.action === "replace";
-  const mode = force ? "repair" : input.action;
-  if (force ? input.confirm !== skill.name || !["local-changed", "both-changed"].includes(st.state)
-    : !["repair", "refresh", "restore", "update"].includes(mode) || !st.allowedActions.includes(mode))
+  const action = input.action;
+  const allowRetired = action === "uninstall" || action === "archive";
+  const { location, targetRoot, skill, st } = current(input, { allowRetired });
+  const locDisplay = displayHomePath(targetRoot);
+
+  if (action === "uninstall") {
+    if (!st.retired || !st.allowedActions.includes("uninstall")) {
+      throw conflict("当前状态不允许此操作");
+    }
+    const result = uninstallSkill({ targetRoot, name: st.name, expectedPreview: st.preview });
+    if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
+    const historyEntry = appendHistoryEntry({
+      verb: "uninstall",
+      summary: `卸载已退役技能 ${st.name} · ${locDisplay}`,
+      restorable: false,
+    });
+    return { ...result, historyEntry };
+  }
+
+  if (action === "archive") {
+    if (
+      !st.retired ||
+      (!st.localChanged && !st.preservedUserFiles?.length) ||
+      st.busy.length > 0 ||
+      input.confirm !== st.name
+    ) {
+      throw conflict("当前状态不允许此操作");
+    }
+    let desiredDest = null;
+    try {
+      desiredDest = uniqueBackupPath(join(backupRoot(), "skills", location.id), `${timestamp()}-${st.name}`);
+    } catch {
+      desiredDest = null;
+    }
+    const archived = archiveSkill({
+      targetRoot,
+      name: st.name,
+      backupDest: desiredDest,
+      expectedPreview: st.preview,
+    });
+    if (archived.action !== "archived") {
+      throw conflict(archived.reasons?.join(", ") || "预览已变化，请刷新后重试");
+    }
+    const historyEntry = appendHistoryEntry({
+      verb: "archive-retired",
+      summary: `备份并移除已退役副本 ${st.name} · ${locDisplay}（已备份至 ${displayHomePath(archived.backup)}）`,
+      restorable: true,
+      restorePayload: {
+        type: "restore-backup-dir",
+        skillName: st.name,
+        locationId: location.id,
+        locationPath: targetRoot,
+        backupPath: archived.backup,
+        backupSnapshot: archived.backupSnapshot,
+      },
+    });
+    return { name: st.name, action: "archived", backup: archived.backup, historyEntry };
+  }
+
+  const force = action === "replace";
+  const mode = force ? "repair" : action;
+  if (
+    force
+      ? !skill || input.confirm !== skill.name || !["local-changed", "both-changed"].includes(st.state)
+      : !["repair", "refresh", "restore", "update"].includes(mode) || !st.allowedActions.includes(mode)
+  ) {
     throw conflict("当前状态不允许此操作");
+  }
   const result = installSkill({ targetRoot, skill, mode, force, expectedPreview: st.preview });
   if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
-  return result;
+
+  let userBackup = result.backup ?? null;
+  if (userBackup && existsSync(userBackup)) {
+    try {
+      const dest = uniqueBackupPath(join(backupRoot(), "skills", location.id), `${timestamp()}-${skill.name}`);
+      userBackup = relocateBackupDir({
+        backupSrc: userBackup,
+        backupDest: dest,
+        targetRoot,
+        name: skill.name,
+        expectedSnapshot: result.backupSnapshot,
+      }).path;
+    } catch {
+      // Keep userBackup in <targetRoot>/.skill-install/backup/<id> so restorable history is never lost.
+    }
+  }
+
+  const label = ACTION_LABELS[action] ?? action;
+  const historyEntry = appendHistoryEntry({
+    verb: force ? "copy-replace" : "copy-sync",
+    summary: userBackup
+      ? `${label} ${skill.name} · ${locDisplay}（原副本已备份至 ${displayHomePath(userBackup)}）`
+      : `${label} ${skill.name} · ${locDisplay}`,
+    restorable: Boolean(force && userBackup),
+    restorePayload:
+      force && userBackup
+        ? {
+            type: "restore-replaced-dir",
+            skillName: skill.name,
+            locationId: location.id,
+            locationPath: targetRoot,
+            backupPath: userBackup,
+            backupSnapshot: result.backupSnapshot ?? null,
+            replacedArtifact: result.artifact,
+            replacedSnapshot: result.installedSnapshot ?? null,
+          }
+        : null,
+  });
+
+  return {
+    ...result,
+    ...(userBackup ? { backup: userBackup } : {}),
+    historyEntry,
+  };
 }

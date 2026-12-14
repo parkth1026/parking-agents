@@ -35,6 +35,10 @@ export type FileDiff = { path: string; base?: FileInfo; source: FileInfo | null;
 export interface SkillCopy {
   name: string;
   state: string;
+  retired?: boolean;
+  renamedTo?: string | null;
+  isOwn?: boolean;
+  preservedUserFiles?: string[];
   sourceDir?: string;
   installDir: string;
   readers: string[];
@@ -220,7 +224,8 @@ export interface PlanTargetResult {
   repaired: string[];
   kept: string[];
   skippedConflict: string[];
-  skipped: { name: string; reason: string }[];
+  skippedSource?: string[];
+  skipped: { name: string; reason: string; kind?: "source" | "conflict" }[];
   removed: string[];
   ok: boolean;
   error: string | null;

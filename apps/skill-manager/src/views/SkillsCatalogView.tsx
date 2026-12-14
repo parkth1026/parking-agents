@@ -960,6 +960,28 @@ export function SkillsCatalogView({
     [normalizedQuery, drift, snapshot.catalog.suites, matchedSkillSet, sortByQueryRelevance],
   );
 
+  const visibleRetiredSkills = useMemo(
+    () =>
+      model.retiredSkills.filter((item) => {
+        if (viewTab === "recommended" || viewTab === "suites") return false;
+        if (originFilter === "own" && !item.isOwn) return false;
+        if (originFilter === "third" && item.isOwn) return false;
+        if (drift && !item.copies.some((c) => (drift === "retired" ? Boolean(c.retired) : c.state === drift))) {
+          return false;
+        }
+        if (onlyIssue && !item.copies.some((c) => c.state !== "synced")) return false;
+        if (normalizedQuery) {
+          const hit =
+            item.name.toLowerCase().includes(normalizedQuery) ||
+            (item.renamedTo ?? "").toLowerCase().includes(normalizedQuery) ||
+            (item.description ?? "").toLowerCase().includes(normalizedQuery);
+          if (!hit) return false;
+        }
+        return true;
+      }),
+    [model.retiredSkills, viewTab, originFilter, drift, onlyIssue, normalizedQuery],
+  );
+
   const fullScopeNames = useMemo(() => {
     const names = new Set<string>();
     for (const hit of suiteSearchHits) for (const name of hit.names) names.add(name);
@@ -1444,6 +1466,83 @@ export function SkillsCatalogView({
             );
           })}
 
+        {visibleRetiredSkills.length > 0 && (
+          <section className="sec">
+            <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0">
+              <CardHeader className="px-5 py-4 border-b border-[#eae8e2]">
+                <CardTitle className="text-[15px]">本机已退役技能副本 ({visibleRetiredSkills.length})</CardTitle>
+                <CardDescription className="text-xs">
+                  这些受管副本对应的技能已从仓库移除或改名。未修改副本可直接卸载或随整档同步清理；含本地修改的副本受保护，可打开详情查看差异并备份归档。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>名称</TableHead>
+                      <TableHead>安装位置与说明</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {visibleRetiredSkills.map((item) => (
+                      <TableRow key={`retired-${item.name}`}>
+                        <TableCell className="font-mono text-xs font-medium text-[#1a1918]">
+                          {item.name}
+                          {item.renamedTo && (
+                            <div className="text-[11px] font-sans text-muted-foreground mt-0.5">
+                              替代技能：<code className="path">{item.renamedTo}</code>
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          <div className="flex flex-wrap gap-1.5">
+                            {item.copies.map((c) => (
+                              <LocalPath
+                                key={`${c.locationId}:${c.name}`}
+                                display={`${c.display}/${c.name}`}
+                                copyPath={c.installDir}
+                                reveal={{ kind: "location", locationId: c.locationId, skillName: c.name }}
+                              />
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          {item.hasLocalChanges && item.hasRemovableCopy ? (
+                            <ToneBadge tone="warn">已退役 · 部分副本有改动</ToneBadge>
+                          ) : item.hasLocalChanges ? (
+                            <ToneBadge tone="warn">已退役 · 本地有改动</ToneBadge>
+                          ) : (
+                            <ToneBadge tone="muted">已退役</ToneBadge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center gap-1.5 justify-end">
+                            <Button size="xs" variant="outline" onClick={() => openSkill(item.name)}>
+                              {item.hasLocalChanges ? "查看差异与归档" : "详情"}
+                            </Button>
+                            {item.hasRemovableCopy && (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                className="border-[#e5a4a0] text-[#b42318] hover:bg-[#fef2f2]"
+                                onClick={() => openPlan("uninstall", [item.name], `已退役 ${item.name}`)}
+                              >
+                                <Trash2Icon className="size-3" /> 卸载
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </section>
+        )}
+
         {showOtherSources && model.otherSources.length > 0 && (
           <section className="sec">
             <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0">
@@ -1512,7 +1611,10 @@ export function SkillsCatalogView({
           </section>
         )}
 
-        {visibleSuites.length === 0 && visibleCategories.length === 0 && suiteSearchHits.length === 0 && (
+        {visibleSuites.length === 0 &&
+          visibleCategories.length === 0 &&
+          suiteSearchHits.length === 0 &&
+          visibleRetiredSkills.length === 0 && (
           <Card className="shadow-xs border-[#e2dfd7] py-12 text-center text-sm text-muted-foreground">
             没有符合当前搜索与筛选条件的技能。
           </Card>

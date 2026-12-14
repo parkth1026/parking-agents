@@ -13,6 +13,9 @@ const VERB_LABELS: Record<string, [string, BadgeTone]> = {
   install: ["安装", "ok"],
   uninstall: ["卸载", "warn"],
   fix: ["修复", "info"],
+  "copy-replace": ["备份替换", "warn"],
+  "copy-sync": ["副本同步", "info"],
+  "archive-retired": ["归档退役", "warn"],
   "prompt-save": ["保存指令", "muted"],
 };
 

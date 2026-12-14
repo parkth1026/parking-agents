@@ -10,11 +10,11 @@ const nameKey = (n, platform = process.platform) =>
 export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map(), expected, root, sweepRetired, platform = process.platform }) {
   const sourceRoot = root ?? repoRoot;
   const effectiveRoot = root ?? (all.some(s => resolveSkillDir(s.dir).source.startsWith("parking-agents:skills/")) ? repoRoot : null);
-  const result = { created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skipped: [],
+  const result = { created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skippedSource: [], skipped: [],
     failures: [], previews: {}, restore: [], bytesCopied: 0 };
-  const skip = (name, reason) => {
-    result.skippedConflict.push(name);
-    result.skipped.push({ name, reason });
+  const skip = (name, reason, kind = "conflict") => {
+    result[kind === "source" ? "skippedSource" : "skippedConflict"].push(name);
+    result.skipped.push({ name, reason, kind });
   };
   const failedNames = new Set();
   const names = new Set(selected);
@@ -52,7 +52,8 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
         continue;
       }
       if (!st.allowedActions.includes(mode)) {
-        skip(name, st.publication.error || st.error || st.foreignReason || st.state);
+        const isSourceErr = !removing && Boolean(st.publication?.error) && st.kind !== "foreign" && !st.sourceMismatch;
+        skip(name, st.publication.error || st.error || st.foreignReason || st.state, isSourceErr ? "source" : "conflict");
         continue;
       }
       if (!dryRun) {
@@ -90,7 +91,7 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
       } catch { continue; }
       if (!(sweep || names.has(e.name))) continue;
       if (verb === "sync-set" && rec.renamedTo && names.has(rec.renamedTo)) {
-        const replacementMissing = result.skippedConflict.includes(rec.renamedTo) || failedNames.has(rec.renamedTo) ||
+        const replacementMissing = result.skippedConflict.includes(rec.renamedTo) || result.skippedSource.includes(rec.renamedTo) || failedNames.has(rec.renamedTo) ||
           (!dryRun && !existsSync(join(target, rec.renamedTo, RECEIPT_FILE)));
         if (replacementMissing) {
           skip(e.name, `替代技能 ${rec.renamedTo} 未就绪，保留旧副本`);

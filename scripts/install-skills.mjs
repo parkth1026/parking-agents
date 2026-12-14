@@ -53,11 +53,11 @@ const TARGETS = {
 const TARGET_KEYS = Object.keys(TARGET_DIRS);
 
 function resolveLegacyTargetKeys(target) {
+  if (target === "all") return Object.keys(TARGET_DIRS);
   if (target === "both") return ["agents", "claude"];
-  if (target !== null && target !== "all" && target in TARGET_DIRS) return [target];
+  if (target !== null && target in TARGET_DIRS) return [target];
   const keys = ["agents", "claude"];
   if (existsSync(resolveLocationPath("workbuddy"))) keys.push("workbuddy");
-  if (target === "all" && existsSync(join(userHome(), ".gemini", "config"))) keys.push("gemini");
   return keys;
 }
 
@@ -78,7 +78,8 @@ function usage() {
   --agents <id,id,...>          按目标 Agent 路由推导并物理去重写入目录（如 codex,zcode,claude）
   --uninstall                   与 --skills 搭配：跨所有已登记目录移除指定本仓技能副本（不动外来目录）
   --target agents|claude|workbuddy|gemini|both|all|<PATH>
-                                按物理目标安装（兼容既有脚本；缺省等价于已检测默认目标）
+                                按传统 4 目录物理目标安装（兼容既有脚本；all 会写入全部 4 个目录并按需新建；
+                                 缺省装 agents + claude + 已存在的 workbuddy；日常推荐用 --agents）
   --set default|progress|all    套档（默认 default；deprecated/in-progress 默认不装；
                                  整档安装会收走套装外的未修改的本仓副本）
   --only <分类>                 只装某个顶层分类（绕过套档排除，外科手术式不做套装外清除）
@@ -195,7 +196,25 @@ function listMode(skills) {
   console.log(`\n共 ${skills.length} 个技能: default ${count("default")} / progress ${count("progress")} / all ${count("all")}`);
 }
 
+function hasFatalSourceSkip(result, { explicitSkills = false } = {}) {
+  const sourceSkips = (result.skipped ?? []).filter((s) => s.kind === "source");
+  if (sourceSkips.length === 0) return false;
+  if (explicitSkills) return true;
+  const anyBrokenSource = sourceSkips.some(
+    (s) => !String(s.reason ?? "").includes("untracked files need explicit inclusion:"),
+  );
+  if (anyBrokenSource) return true;
+  const progressed =
+    (result.created?.length ?? 0) +
+    (result.repaired?.length ?? 0) +
+    (result.kept?.length ?? 0) +
+    (result.skippedConflict?.length ?? 0);
+  return progressed === 0;
+}
+
 function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
+  const explicitSkills = Boolean(skillNames?.length);
+
   if (target !== null && isCustomPathTarget(target) && !(target in TARGETS)) {
     const result = installSkills({
       sources: repoSources,
@@ -206,7 +225,7 @@ function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
       skillNames,
       excludeCategories: only || skillNames ? [] : SETS[set],
     });
-    return result.failures.length > 0;
+    return result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills });
   }
 
   const normalizedTarget = target === "antigravity" ? "gemini" : target;
@@ -228,7 +247,7 @@ function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
       skillNames,
       excludeCategories: only || skillNames ? [] : SETS[set],
     });
-    if (result.failures.length > 0) failed = true;
+    if (result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills })) failed = true;
   }
   return failed;
 }
@@ -301,6 +320,8 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
     if (t.kept.length) parts.push(`${t.kept.length} 已存在保持`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护项跳过 (${t.skippedConflict.join(", ")})`);
+    if (t.skippedSource?.length) parts.push(`${t.skippedSource.length} 源目录未就绪跳过 (${t.skippedSource.join(", ")})`);
+    if (hasFatalSourceSkip(t, { explicitSkills: Boolean(skillNames?.length) })) failed = true;
     for (const row of t.skipped) console.warn(row.name, row.reason);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
   }
@@ -399,6 +420,7 @@ async function interactiveTui() {
     if (t.kept.length) parts.push(`${t.kept.length} 已存在跳过`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护项跳过（${t.skippedConflict.join(", ")}）`);
+    if (t.skippedSource?.length) parts.push(`${t.skippedSource.length} 源目录未就绪跳过（${t.skippedSource.join(", ")}）`);
     return `  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`;
   });
   clack.note(planLines.join("\n"), `写入计划（物理路径去重后共 ${preview.targets.length} 处）`);
@@ -418,6 +440,7 @@ async function interactiveTui() {
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   const failedTargets = applied.targets.filter((t) => !t.ok);
   const skippedTotal = applied.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+  const skippedSrcTotal = applied.targets.reduce((acc, t) => acc + (t.skippedSource?.length ?? 0), 0);
 
   if (failedTargets.length > 0) {
     for (const ft of failedTargets) console.error(`✗ ${ft.display}: ${ft.error}`);
@@ -426,7 +449,7 @@ async function interactiveTui() {
   }
 
   console.log(
-    `✔ 已完成 ${applied.targets.length} 个物理位置的副本安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项受保护的安装` : ""}）`,
+    `✔ 已完成 ${applied.targets.length} 个物理位置的副本安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项受保护的安装` : ""}${skippedSrcTotal ? `，跳过 ${skippedSrcTotal} 项未就绪源目录` : ""}）`,
   );
 
   const openUi = await clack.confirm({
@@ -527,14 +550,26 @@ async function interactivePlain() {
     const countLabel = isRecommended ? catalog.recommended.skills.length : setCount(chosenSet);
 
     console.log(`\n即将把 ${countLabel} 个技能复制到 ${resolvedTargets.map((t) => t.display).join(" + ")}。`);
-    process.stdout.write("确认执行? [Y/n]: ");
-    const rawConfirm = await nextLine();
-    if (rawConfirm === null) {
-      console.log("\n输入流结束，未做任何改动。");
-      return 0;
+    let confirmed = null;
+    for (;;) {
+      process.stdout.write("确认执行? [Y/n]: ");
+      const rawConfirm = await nextLine();
+      if (rawConfirm === null) {
+        console.log("\n输入流结束，未做任何改动。");
+        return 0;
+      }
+      const confirm = rawConfirm.trim().toLowerCase();
+      if (confirm === "" || confirm === "y" || confirm === "yes") {
+        confirmed = true;
+        break;
+      }
+      if (confirm === "n" || confirm === "no") {
+        confirmed = false;
+        break;
+      }
+      console.log(`无效输入: ${rawConfirm.trim()}，请输入 y / yes 或 n / no（直接回车默认确认 Y）`);
     }
-    const confirm = rawConfirm.trim().toLowerCase();
-    if (confirm === "n" || confirm === "no") {
+    if (!confirmed) {
       console.log("已取消，未做任何改动。");
       return 0;
     }
@@ -546,10 +581,18 @@ async function interactivePlain() {
       set: chosenSet,
       dryRun: false,
     });
-    const failed = res.targets.some((t) => !t.ok);
+    const failed = res.targets.some((t) => !t.ok || hasFatalSourceSkip(t));
     for (const t of res.targets) {
       if (!t.ok) console.error(`✗ ${t.display}: ${t.error}`);
-      else console.log(`✔ ${t.display}: +${t.created.length} 新建, ${t.kept.length} 保持, ${t.skippedConflict.length} 外来跳过`);
+      else {
+        const extra = [
+          ...(t.repaired.length ? [`${t.repaired.length} 更新`] : []),
+          `${t.kept.length} 保持`,
+          ...(t.skippedConflict.length ? [`${t.skippedConflict.length} 受保护跳过`] : []),
+          ...(t.skippedSource?.length ? [`${t.skippedSource.length} 源未就绪跳过`] : []),
+        ].join(", ");
+        console.log(`✔ ${t.display}: +${t.created.length} 新建, ${extra}`);
+      }
     }
     return failed ? 1 : 0;
   } finally {

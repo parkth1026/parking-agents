@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
+import { AGENTS, SKILL_LOCATIONS } from "../../../scripts/agent-registry.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = resolve(here, "..");
@@ -24,15 +25,13 @@ function makeSandbox() {
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: xdg,
-    CLAUDE_CONFIG_DIR: "",
-    CODEX_HOME: "",
-    GROK_HOME: "",
-    GEMINI_CLI_HOME: "",
-    COPILOT_HOME: "",
-    OPENCODE_CONFIG_DIR: "",
-    OPENCODE_CONFIG: "",
-    PI_CODING_AGENT_DIR: "",
   };
+  for (const loc of SKILL_LOCATIONS) {
+    for (const k of [...(loc.root?.envVars ?? []), ...(loc.root?.envFileVars ?? [])]) envPatch[k] = "";
+  }
+  for (const agent of AGENTS) {
+    for (const k of [...(agent.configRoot?.envVars ?? []), ...(agent.configRoot?.envFileVars ?? [])]) envPatch[k] = "";
+  }
   const saved = {};
   for (const [k, v] of Object.entries(envPatch)) {
     saved[k] = process.env[k];
@@ -222,6 +221,98 @@ test("从技能列表预览并首次安装独立副本", async ({ page }) => {
     await expect(row.getByText("已安装")).toBeVisible();
   } finally {
     if (srv) await new Promise(done => srv.server.close(done));
+    sb.cleanup();
+  }
+});
+
+test("按「已退役」状态筛选同时展示无改动与含本地改动的退役副本，并区分自研与第三方归属", async ({ page }) => {
+  const { createHash } = await import("node:crypto");
+  const sb = makeSandbox();
+  let srv;
+  try {
+    const home = process.env.PARKING_AGENTS_HOME;
+    const shared = join(home, ".agents", "skills");
+    const uuDir = join(shared, "uu-cli");
+    mkdirSync(uuDir, { recursive: true });
+    const body = "---\nname: uu-cli\ndescription: retired e2e fixture\n---\n";
+    writeFileSync(join(uuDir, "SKILL.md"), body);
+    const sha = createHash("sha256").update(Buffer.from(body)).digest("hex");
+    const art = "sha256:" + createHash("sha256").update(`SKILL.md\0${sha}\n`).digest("hex");
+    writeFileSync(
+      join(uuDir, ".skill-receipt.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        installer: "parking-agents/skill-install-copy",
+        name: "uu-cli",
+        tier: 3,
+        source: "parking-agents:skills/pub/uu-cli",
+        sourceRef: "0914170",
+        target: { root: shared, host: null },
+        hashes: { upstream: null, rules: null, artifact: art },
+        files: [{ path: "SKILL.md", size: Buffer.byteLength(body), sha256: sha }],
+        included: [],
+        excluded: [],
+        installedAt: new Date().toISOString(),
+      }),
+    );
+
+    // 植入含本地修改的第三方退役副本 unslop
+    const unslopDir = join(shared, "unslop");
+    mkdirSync(unslopDir, { recursive: true });
+    const unslopBody = "---\nname: unslop\ndescription: retired third-party fixture\n---\n";
+    const unslopSha = createHash("sha256").update(Buffer.from(unslopBody)).digest("hex");
+    const unslopArt = "sha256:" + createHash("sha256").update(`SKILL.md\0${unslopSha}\n`).digest("hex");
+    writeFileSync(join(unslopDir, "SKILL.md"), unslopBody + "\nmy local unslop note\n");
+    writeFileSync(
+      join(unslopDir, ".skill-receipt.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        installer: "parking-agents/skill-install-copy",
+        name: "unslop",
+        tier: 2,
+        source: "parking-agents:skills/third-party/unslop/unslop",
+        sourceRef: "1112223",
+        target: { root: shared, host: null },
+        hashes: { upstream: "1112223", rules: "4455", artifact: unslopArt },
+        files: [{ path: "SKILL.md", size: Buffer.byteLength(unslopBody), sha256: unslopSha }],
+        included: [],
+        excluded: [],
+        installedAt: new Date().toISOString(),
+      }),
+    );
+
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.goto(srv.url);
+    await page.getByLabel("副本状态").selectOption("retired");
+    await expect(page.getByText("本机已退役技能副本 (2)")).toBeVisible();
+    const uuRow = page.getByRole("row").filter({ hasText: "uu-cli" });
+    const unslopRow = page.getByRole("row").filter({ hasText: "unslop" });
+    await expect(uuRow).toBeVisible();
+    await expect(unslopRow).toBeVisible();
+    // 含本地修改的退役副本只展示「查看差异与归档」，不展示无效「卸载」按钮
+    await expect(unslopRow.getByRole("button", { name: "查看差异与归档" })).toBeVisible();
+    await expect(unslopRow.getByRole("button", { name: "卸载" })).toHaveCount(0);
+
+    // 切换归属筛选：打开「筛选条件」气泡，仅第三方应看到 unslop，仅自研应看到 uu-cli
+    await page.getByLabel("筛选条件").click();
+    await page.getByRole("button", { name: "仅第三方" }).click();
+    await expect(unslopRow).toBeVisible();
+    await expect(uuRow).toHaveCount(0);
+    await page.getByRole("button", { name: "仅自研" }).click();
+    await expect(uuRow).toBeVisible();
+    await expect(unslopRow).toHaveCount(0);
+    await page.getByRole("button", { name: "全部", exact: true }).click();
+    await page.keyboard.press("Escape");
+
+    await uuRow.getByRole("button", { name: "卸载" }).click();
+    await expect(page.getByText("包含已退役技能，卸载后不可从仓库重装恢复")).toBeVisible();
+    await page.getByRole("button", { name: /确认卸载 · 1 项变更/ }).click();
+    await page.getByRole("button", { name: "完成", exact: true }).click();
+    expect(existsSync(uuDir)).toBe(false);
+    expect(existsSync(unslopDir)).toBe(true);
+  } finally {
+    if (srv) await new Promise((done) => srv.server.close(done));
     sb.cleanup();
   }
 });

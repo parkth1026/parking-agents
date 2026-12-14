@@ -54,6 +54,14 @@ import {
 import type { AgentInfo, PlanRequestState, PlanResponse, PlanVerb, SkillDocResponse, Snapshot } from "~/types";
 import { SkillIcon, SkillStatusBadges, ToneBadge } from "./SkillIcons";
 
+function formatSkipReason(reason: string): string {
+  if (copyLabels[reason]) return copyLabels[reason];
+  if (reason.startsWith("untracked files need explicit inclusion:")) {
+    return `仓库源目录含未纳入版本管理的文件：${reason.slice("untracked files need explicit inclusion:".length).trim()}`;
+  }
+  return reason;
+}
+
 function useCopyFeedback() {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
@@ -620,6 +628,16 @@ export function PlanSheet({
             </Alert>
           )}
 
+          {planReq.verb === "uninstall" && planReq.names.some((n) => !model.skillByName.has(n)) && (
+            <Alert variant="warning">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>包含已退役技能，卸载后不可从仓库重装恢复</AlertTitle>
+              <AlertDescription>
+                {planReq.names.filter((n) => !model.skillByName.has(n)).join("、")} 已从当前仓库退役；无本地修改的副本直接卸载后无仓库源可恢复。若需留档，请先在技能详情中执行「备份并移除」。
+              </AlertDescription>
+            </Alert>
+          )}
+
           {outsideTargets.length > 0 && planReq.verb === "uninstall" && (
             <Alert variant="info">
               <InfoIcon className="size-4" />
@@ -723,7 +741,7 @@ export function PlanSheet({
                 )}
 
                 <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                  {t.skipped.map(item => <p key={item.name} className="break-all text-amber-800 text-xs">{item.name} · {copyLabels[item.reason] ?? item.reason}</p>)}
+                  {t.skipped.map(item => <p key={item.name} className="break-all text-amber-800 text-xs">{item.name} · {formatSkipReason(item.reason)}</p>)}
                   {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
                   {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新副本</ToneBadge>}
                   {t.removed.length > 0 && (
@@ -739,11 +757,18 @@ export function PlanSheet({
                       {t.skippedConflict.length > 3 ? "…" : ""}）
                     </ToneBadge>
                   )}
+                  {(t.skippedSource?.length ?? 0) > 0 && (
+                    <ToneBadge tone="warn">
+                      ! {t.skippedSource!.length} 源目录未就绪，跳过（{t.skippedSource!.slice(0, 3).join(", ")}
+                      {t.skippedSource!.length > 3 ? "…" : ""}）
+                    </ToneBadge>
+                  )}
                   {t.created.length === 0 &&
                     t.repaired.length === 0 &&
                     t.removed.length === 0 &&
                     t.kept.length === 0 &&
-                    t.skippedConflict.length === 0 && <ToneBadge tone="muted">无变更</ToneBadge>}
+                    t.skippedConflict.length === 0 &&
+                    (t.skippedSource?.length ?? 0) === 0 && <ToneBadge tone="muted">无变更</ToneBadge>}
                 </div>
 
                 {outcome && !outcome.ok && (
@@ -872,16 +897,45 @@ export function SkillDetailSheet({
   const [fixError, setFixError] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
-  const skill = model.skillByName.get(skillName);
+  const repoSkill = model.skillByName.get(skillName);
+  const retiredItem = model.retiredSkills.find((r) => r.name === skillName) ?? null;
   const status = model.statusByName[skillName];
+  const skill =
+    repoSkill ??
+    (retiredItem
+      ? {
+          name: retiredItem.name,
+          category: "retired",
+          dir: "",
+          source: retiredItem.renamedTo ? `已退役（替代技能：${retiredItem.renamedTo}）` : "仓库已退役",
+          pack: "retired",
+          suiteId: null,
+          bizCategoryId: null,
+          recommended: false,
+          isOwn: retiredItem.isOwn,
+          description: null,
+          displayName: retiredItem.name,
+          shortDescription:
+            retiredItem.description ??
+            "该技能已从当前仓库退役，可在此查看本地副本差异、卸载未修改副本，或将含本地改动的副本备份归档后移除。",
+          summary:
+            retiredItem.description ??
+            "该技能已从当前仓库退役，可在此查看本地副本差异、卸载未修改副本，或将含本地改动的副本备份归档后移除。",
+          summarySource: "skill.md" as const,
+          iconUrl: null,
+          iconKey: null,
+          iconSource: "category-fallback" as const,
+        }
+      : null);
   if (!skill || !status) return null;
 
+  const isRetiredOrphan = !repoSkill;
   const groupId = skill.suiteId ?? skill.bizCategoryId ?? "maturity";
-  const scopeLabel = resolveSkillScope(snapshot.catalog, skill);
+  const scopeLabel = isRetiredOrphan ? "已退役" : resolveSkillScope(snapshot.catalog, skill);
   const actionableIssues = status.issues.filter(
     (i) => i.preview,
   );
-  const canInstall = status.state !== "installed" || status.broken;
+  const canInstall = !isRetiredOrphan && (status.state !== "installed" || status.broken);
   const canUninstall = isSkillRemovable(status);
 
   const handleSingleDirAction = async (verb: "install" | "uninstall", locationKey: string, locationId: string) => {
@@ -901,7 +955,10 @@ export function SkillDetailSheet({
         skills: [skill.name],
         onlyKeys: [locationKey],
       });
-      if (response.targets.some(t => t.skipped.length || !t.ok)) setFixError("副本受保护，请核对状态");
+      if (response.targets.some(t => t.skipped.length || !t.ok)) {
+        const msg = response.targets.flatMap(t => t.skipped.map(s => formatSkipReason(s.reason)))[0];
+        setFixError(msg || "副本受保护，请核对状态");
+      }
       await onRefresh();
     } catch (err) {
       setFixError((err as Error).message);
@@ -967,32 +1024,34 @@ export function SkillDetailSheet({
                   {showTrigger ? "收起模型触发说明" : "展开模型触发说明"}
                 </button>
               )}
-              <button
-                type="button"
-                className="text-xs text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
-                onClick={() => {
-                  const next = !showRawDoc;
-                  setShowRawDoc(next);
-                  if (next && !rawDoc && !loadingRawDoc) {
-                    setLoadingRawDoc(true);
-                    setRawDocError(null);
-                    api
-                      .readSkillDoc(skill.name)
-                      .then((doc) => setRawDoc(doc))
-                      .catch((err: Error) => setRawDocError(err.message))
-                      .finally(() => setLoadingRawDoc(false));
-                  }
-                }}
-              >
-                {showRawDoc ? "收起 SKILL.md 原文" : "查看 SKILL.md 原文"}
-              </button>
+              {!isRetiredOrphan && (
+                <button
+                  type="button"
+                  className="text-xs text-[#5c5a55] hover:text-[#1a1918] underline underline-offset-2"
+                  onClick={() => {
+                    const next = !showRawDoc;
+                    setShowRawDoc(next);
+                    if (next && !rawDoc && !loadingRawDoc) {
+                      setLoadingRawDoc(true);
+                      setRawDocError(null);
+                      api
+                        .readSkillDoc(skill.name)
+                        .then((doc) => setRawDoc(doc))
+                        .catch((err: Error) => setRawDocError(err.message))
+                        .finally(() => setLoadingRawDoc(false));
+                    }
+                  }}
+                >
+                  {showRawDoc ? "收起 SKILL.md 原文" : "查看 SKILL.md 原文"}
+                </button>
+              )}
             </div>
             {showTrigger && skill.description && (
               <div className="mt-2 rounded-lg bg-[#faf9f6] border border-[#eae8e2] p-2.5 text-xs text-[#5c5a55] leading-relaxed whitespace-pre-wrap">
                 {skill.description}
               </div>
             )}
-            {showRawDoc && (
+            {showRawDoc && !isRetiredOrphan && (
               <div className="mt-2 rounded-lg bg-[#faf9f6] border border-[#eae8e2] p-2.5 text-xs text-[#2c2b28]">
                 {loadingRawDoc ? (
                   <div className="flex items-center gap-1.5 text-muted-foreground">
@@ -1009,26 +1068,28 @@ export function SkillDetailSheet({
             )}
           </div>
 
-          <div className="rounded-xl bg-[#faf9f6] border border-[#eae8e2] p-3 text-xs flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground shrink-0">仓库路径</span>
-              <LocalPath
-                display={skill.source}
-                copyPath={skill.dir}
-                reveal={{ kind: "repo-skill", skillName: skill.name }}
-                codeClassName="text-right break-all"
-                className="justify-end"
-              />
+          {!isRetiredOrphan && (
+            <div className="rounded-xl bg-[#faf9f6] border border-[#eae8e2] p-3 text-xs flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground shrink-0">仓库路径</span>
+                <LocalPath
+                  display={skill.source}
+                  copyPath={skill.dir}
+                  reveal={{ kind: "repo-skill", skillName: skill.name }}
+                  codeClassName="text-right break-all"
+                  className="justify-end"
+                />
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">简介来源</span>
+                <span className="text-right">{SUMMARY_SOURCE_LABELS[skill.summarySource] ?? skill.summarySource}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">图标来源</span>
+                <span className="text-right">{ICON_SOURCE_LABELS[skill.iconSource] ?? skill.iconSource}</span>
+              </div>
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-muted-foreground">简介来源</span>
-              <span className="text-right">{SUMMARY_SOURCE_LABELS[skill.summarySource] ?? skill.summarySource}</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-muted-foreground">图标来源</span>
-              <span className="text-right">{ICON_SOURCE_LABELS[skill.iconSource] ?? skill.iconSource}</span>
-            </div>
-          </div>
+          )}
 
           <div className="flex flex-col gap-1.5">
             <div className="sec-title">安装位置（物理路径去重）</div>
@@ -1062,18 +1123,21 @@ export function SkillDetailSheet({
                   <span className={cn("shrink-0", row.conflict ? "text-[#c83e37] font-medium" : "text-muted-foreground")}>
                     {stateLabel}
                   </span>
-                  {row.st === "ok" && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      className="h-6 px-2 text-[11px] text-[#b42318] hover:bg-[#fef2f2] shrink-0"
-                      disabled={togglingKey !== null}
-                      onClick={() => void handleSingleDirAction("uninstall", row.key, row.locationId)}
-                    >
-                      {togglingKey === row.key ? <Spinner className="size-3" /> : "从此目录移除"}
-                    </Button>
-                  )}
-                  {row.st === null && !row.conflict && (
+                  {row.st === "ok" &&
+                    (row.canUninstall ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="h-6 px-2 text-[11px] text-[#b42318] hover:bg-[#fef2f2] shrink-0"
+                        disabled={togglingKey !== null}
+                        onClick={() => void handleSingleDirAction("uninstall", row.key, row.locationId)}
+                      >
+                        {togglingKey === row.key ? <Spinner className="size-3" /> : "从此目录移除"}
+                      </Button>
+                    ) : (
+                      <span className="text-[11px] text-amber-800 shrink-0">受保护</span>
+                    ))}
+                  {!isRetiredOrphan && row.st === null && !row.conflict && (
                     <Button
                       size="xs"
                       variant="outline"
@@ -1105,15 +1169,19 @@ export function SkillDetailSheet({
                     />
                   </div>
                   <span className="shrink-0">范围外已有副本</span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    className="h-6 px-2 text-[11px] text-[#b42318] hover:bg-[#fef2f2] shrink-0"
-                    disabled={togglingKey !== null}
-                    onClick={() => void handleSingleDirAction("uninstall", row.key, row.locationId)}
-                  >
-                    {togglingKey === row.key ? <Spinner className="size-3" /> : "移除"}
-                  </Button>
+                  {row.canUninstall ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-[#b42318] hover:bg-[#fef2f2] shrink-0"
+                      disabled={togglingKey !== null}
+                      onClick={() => void handleSingleDirAction("uninstall", row.key, row.locationId)}
+                    >
+                      {togglingKey === row.key ? <Spinner className="size-3" /> : "移除"}
+                    </Button>
+                  ) : (
+                    <span className="text-[11px] text-amber-800 shrink-0">受保护</span>
+                  )}
                 </div>
               );
             })}

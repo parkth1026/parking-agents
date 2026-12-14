@@ -17,8 +17,9 @@ CLAUDE.md / GEMINI.md    # 指令文件（@-include AGENTS.md；hooks/session-st
 GLOSSARY.md              # 领域术语表（单一上下文，决策记录在 docs/adr/，见 docs/agents/domain.md）
 CHANGELOG.md             # 面向使用者的可感知变化记录
 
-install-skills.cmd       # 双击进安装菜单（复制到本机技能目录，见下节）
-uninstall-skills.cmd     # 双击进卸载菜单（全清指向本仓 skills/ 的链接）
+install-skills.cmd       # 双击进快速安装向导（按检测到的 Agent 去重复制到本机技能目录，见下节）
+manage-skills.cmd        # 双击打开本地图形化技能管理工作台（仅监听 127.0.0.1，支持差异对比与历史恢复）
+uninstall-skills.cmd     # 双击进卸载菜单（清理已登记宿主目录中未修改的本仓受管副本，保留外来目录与本地改动）
 scripts/                 # skill-links.mjs 安装核心库 + install/uninstall 入口 + 版本锁步 + evals + vendor/（冻结的 clack TUI bundle）
 hooks/                   # SessionStart 注入器（注入 AGENTS.md；Claude Code / Cursor / Copilot CLI 共用）
 tests/                   # 结构断言 + 工具名 lint + 安装器测试 + 各平台契约测试
@@ -43,31 +44,33 @@ gemini-extension.json    # Gemini CLI 扩展清单
 
 ### 本机一键安装（复制安装）
 
-给**自己机器上的 agent** 用：双击仓库根的 `install-skills.cmd`（Windows）或 `install-skills.command`（macOS；git clone 直接可双击，zip 下载需先 `chmod +x`）进交互安装——真终端里是方向键 TUI（↑↓ 选择、回车取高亮推荐项：**默认目标 + default 档**、Ctrl-C 取消），管道/CI/哑终端自动回退纯文本菜单（每步回车=默认）。命令行等价：
+给**自己机器上的 agent** 用：双击仓库根的 `install-skills.cmd`（Windows）或 `install-skills.command`（macOS；git clone 直接可双击，zip 下载需先 `chmod +x`）进交互安装——真终端里是方向键 TUI（↑↓ 选择安装范围与目标 Agent、回车取高亮推荐项、Ctrl-C 取消），管道/CI/哑终端自动回退纯文本菜单（每步回车=默认）。支持 Git 克隆仓库，也支持通过 `config/skill-manifest.json` 在无 `.git` 的 ZIP 分发包中离线安装。命令行等价：
 
 ```bash
-node scripts/install-skills.mjs --set default   # 目标缺省 = agents + claude +（检测到时）workbuddy / gemini
+node scripts/install-skills.mjs --set default                   # 兼容物理目标模式：默认装 agents + claude +（检测到时）workbuddy
+node scripts/install-skills.mjs --agents codex,claude --set default  # 按 Agent 路由并物理去重写入
 ```
 
-- `--target agents|claude|workbuddy|gemini|both|all` —— both=agents+claude（旧语义不变）；all=含 workbuddy、gemini 的全部目标；**缺省**为 agents + claude，另当 `~/.workbuddy/skills` 存在时自动附加 workbuddy，当 `~/.gemini/config` 存在时自动附加 gemini（安装到 `~/.gemini/config/skills/<技能名>/SKILL.md`）
+- `--agents <id,id,...>` —— 按登记的 18 类编程 Agent 推导物理写入目录并自动合并共享目录（`~/.agents/skills`）去重；搭配 `--uninstall --skills a,b` 可跨所有登记目录移除指定本仓受管副本
+- `--target agents|claude|workbuddy|gemini|both|all|<PATH>` —— 按传统 4 目录物理目标安装（兼容既有脚本）：`both`=agents+claude；`all`=无条件写入并按需新建包含 workbuddy、gemini 在内的全部 4 个传统物理目标；缺省为 agents + claude +（`~/.workbuddy/skills` 存在时）workbuddy
 - `--set default|progress|all` —— 三档套装：**default** 排除 deprecated + in-progress；**progress** 排除 deprecated；**all** 全装
 - `--only <分类>` / `--skills a,b,c` —— 显式选择，**绕过套档排除**（如 `--only deprecated`、`--skills cpu-monitor` 能选中 in-progress 里的技能）
 - `--dry-run` 只报告；`--list` 按分类列出技能与各套档是否包含；`--ui` 直接启动图形管理界面
 
-**图形管理界面（Web UI）**：默认双击 `install-skills.cmd` / `install-skills.command` 仍先进 CLI 交互菜单，菜单里可直接选「打开图形管理界面」，或在 CLI 安装完成后顺手进入界面；也可以直接运行：
+**图形管理界面（Web UI）**：双击独立的 `manage-skills.cmd`（Windows）或 `manage-skills.command`（macOS）直接进入管理台，也可在 CLI TUI 安装完成后按提示打开，或直接运行：
 
 ```bash
 npm run skill-manager            # 等价于 node scripts/skill-manager.mjs 或 install-skills.mjs --ui
 ```
 
 首次启动会自动在 `apps/skill-manager/` 下安装前端依赖并构建，随后启动只监听 `127.0.0.1` 的本地服务（带会话令牌与 Host 校验）并打开浏览器。界面支持：
-- **技能列表**显示各宿主安装情况。按副本状态筛选，展开查看仓库、已安装版本和文件差异。可逐项处理本地改动，或批量预览安装、更新和卸载。
-- **System Prompt 编辑**：统一查看和编辑各 Agent 用户级指令文件（`CLAUDE.md`、`AGENTS.md`、`AGENTS.override.md`、`GEMINI.md`、`copilot-instructions.md`、`SYSTEM.md` 等），保存前自动备份到 `~/.parking-agents/backups/prompts/`，保留原文件 BOM/CRLF，外部修改时 409 拦截不覆盖；
-- **目录检查**显示宿主读取位置、重复加载、失效链接和未接管的同名技能。
+- **技能列表**：显示各宿主安装情况；按副本状态（含已退役副本）筛选，展开查看仓库、已安装版本和文件差异；可逐项修复、刷新回执、备份替换或归档移除退役副本，也可批量预览安装、更新和卸载；
+- **Global Instructions 编辑**：统一查看和编辑各 Agent 用户级指令文件（`CLAUDE.md`、`AGENTS.md`、`GEMINI.md`、`copilot-instructions.md` 等），保存前自动备份到 `~/.parking-agents/backups/prompts/`，保留原文件 BOM/CRLF，外部修改时 409 拦截不覆盖；
+- **本机状态与历史恢复**：核查 18 类编程 Agent（对应 19 个技能目录，含跨宿主共享目录 `~/.agents/skills`）读取路径、重复加载、失效链接与同名冲突；现役技能批量卸载、指令保存、单副本备份替换与退役副本备份归档均记录在「历史」页并支持快照校验后一键恢复（直接卸载无改动的已退役副本不再保留仓库源，不提供重装恢复）。
 
 每个安装位置保存独立副本和回执。仓库变动后重新扫描，选中技能并预览更新。修改安装副本不会自动回写仓库。需要保留的改动请手工带回源码。两边完全一致时，只刷新回执即可。
 
-整档同步会移除套装外未改动的受管副本。`--only` 和 `--skills` 只处理选中项。卸载用 `uninstall-skills.cmd`、`uninstall-skills.command` 或 `npm run uninstall:skills`。本地有改动或来源无法核实时，保留原目录。
+整档同步会移除套装外及已退役清单中未改动的受管副本。`--only` 和 `--skills` 只处理选中项。卸载用 `uninstall-skills.cmd`、`uninstall-skills.command` 或 `npm run uninstall:skills`（扫描本机全部已存在的登记目录，共登记 19 个位置）。本地有改动或来源无法核实时，保留原目录。
 
 旧安装请按[迁移步骤](docs/agents/skill-installer.md)核对联接和来源。普通安装不会覆盖旧链接、外来目录或宿主自管文件。
 

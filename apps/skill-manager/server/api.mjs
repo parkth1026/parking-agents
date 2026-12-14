@@ -1,16 +1,29 @@
-import { inspect, installSkill, planInstall, resolveSkillDir, uninstallSkill } from "../../../scripts/skill-install-copy.mjs";
+import {
+  STATE_DIR,
+  inspect,
+  installSkill,
+  planInstall,
+  resolveSkillDir,
+  restoreBackupSkill,
+  uninstallSkill,
+} from "../../../scripts/skill-install-copy.mjs";
 import { scanCopies } from "./copy-ops.mjs";
+import {
+  appendHistoryEntry,
+  atomicReplaceFile,
+  backupRoot,
+  loadHistoryRecords,
+  publicHistoryView,
+  saveHistoryRecords,
+} from "./history.mjs";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -45,7 +58,9 @@ import {
   normalizePathForCompare,
   resolveSingleSkillIconFile,
 } from "../../../scripts/skill-routing.mjs";
-import { movePathSafe, removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
+import { removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
+
+export { appendHistoryEntry, backupRoot };
 
 const PROMPT_READ_LIMIT = 2 * 1024 * 1024;
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -55,72 +70,6 @@ const httpError = (status, message, code, extra = {}) =>
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
 let cachedSkillDirByName = null;
-
-export const backupRoot = () =>
-  process.env.PARKING_AGENTS_BACKUP_DIR || join(userHome(), ".parking-agents", "backups");
-
-function historyFilePath() {
-  return join(backupRoot(), "history.json");
-}
-
-function atomicReplaceFile(destPath, writeTmp) {
-  mkdirSync(dirname(destPath), { recursive: true });
-  const tmp = join(dirname(destPath), `.${basename(destPath)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  try {
-    writeTmp(tmp);
-    renameSync(tmp, destPath);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
-
-function loadHistoryRecords() {
-  const file = historyFilePath();
-  if (!existsSync(file)) return [];
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveHistoryRecords(records) {
-  atomicReplaceFile(historyFilePath(), (tmp) => {
-    writeFileSync(tmp, `${JSON.stringify(records, null, 2)}\n`, "utf8");
-  });
-}
-
-function pruneHistoryRecords(records, cap = 200) {
-  if (records.length <= cap) return records;
-  const head = records.slice(0, cap);
-  const tailRestorable = records.slice(cap).filter((r) => r.restorable && !r.restored);
-  return [...head, ...tailRestorable];
-}
-
-function appendHistoryEntry({ verb, summary, restorable = false, restorePayload = null }) {
-  const records = loadHistoryRecords();
-  const now = new Date();
-  const id = `hist_${now.toISOString().slice(0, 10).replace(/-/g, "")}_${randomBytes(4).toString("hex")}`;
-  const entry = {
-    id,
-    at: now.toISOString(),
-    verb,
-    summary,
-    restorable: Boolean(restorable),
-    restored: false,
-    restoredAt: null,
-    restorePayload: restorable ? restorePayload : null,
-  };
-  records.unshift(entry);
-  saveHistoryRecords(pruneHistoryRecords(records, 200));
-  return publicHistoryView(entry);
-}
-
-function publicHistoryView(entry) {
-  const { restorePayload: _omit, ...rest } = entry;
-  return rest;
-}
 
 function detectBufferEncoding(buf) {
   const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
@@ -372,13 +321,18 @@ export function applyAgentSkills(payload = {}) {
     const removedCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
     const restorableCount = Array.isArray(_restoreCopies) ? _restoreCopies.length : 0;
     const retiredRemoved = Math.max(0, removedCount - restorableCount);
-    const retiredNote = retiredRemoved > 0 ? `（含 ${retiredRemoved} 个已退役副本不可恢复）` : "";
+    const retiredNote =
+      retiredRemoved > 0
+        ? restorableCount > 0
+          ? `（可恢复 ${restorableCount} 个现役副本；另 ${retiredRemoved} 个已退役副本仓库无源不可恢复）`
+          : `（已退役副本仓库无源，不可从历史一键重装）`
+        : "";
     historyEntry = appendHistoryEntry({
       verb: "uninstall",
       summary: `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 个本仓副本${retiredNote}`,
-      restorable: restorableCount > 0 && retiredRemoved === 0,
+      restorable: restorableCount > 0,
       restorePayload:
-        restorableCount > 0 && retiredRemoved === 0
+        restorableCount > 0
           ? { type: "uninstall-copies", copies: _restoreCopies }
           : null,
     });
@@ -472,15 +426,41 @@ export function restoreHistoryEntry({ historyId } = {}) {
       throw err;
     }
     detail = `已恢复 ${done.length} 个安装副本`;
-  } else if (payload.type === "restore-backup-dir") {
+  } else if (payload.type === "restore-backup-dir" || payload.type === "restore-replaced-dir") {
     validateSkillEntryName(payload.skillName);
     const root = resolveLocationPath(locationById(payload.locationId));
-    const target = join(root, payload.skillName);
-    if (root !== payload.locationPath || lstatExists(target) ||
-        dirname(payload.backupPath) !== join(backupRoot(), "skills", payload.locationId))
+    if (root !== payload.locationPath) {
       throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict");
-    movePathSafe(payload.backupPath, target);
-    detail = `已恢复 ${payload.skillName}`;
+    }
+    const allowedBases = [
+      { baseRoot: backupRoot(), parentDir: join(backupRoot(), "skills", payload.locationId) },
+      { baseRoot: root, parentDir: join(root, STATE_DIR, "backup") },
+    ];
+    const isReplaceRestore = payload.type === "restore-replaced-dir";
+    const repo = isReplaceRestore ? discoverRepoSkills().find((s) => s.name === payload.skillName) : null;
+    const skill = repo ? resolveSkillDir(repo.dir, { name: payload.skillName }) : null;
+    const restored = restoreBackupSkill({
+      targetRoot: root,
+      name: payload.skillName,
+      backupSrc: payload.backupPath,
+      allowedBases,
+      expectedBackupSnapshot: payload.backupSnapshot ?? null,
+      allowOverwriteManaged: isReplaceRestore,
+      replacedSnapshot: payload.replacedSnapshot ?? null,
+      replacedArtifact: payload.replacedArtifact ?? null,
+      skill,
+    });
+    if (restored.action === "not-found") {
+      throw httpError(404, restored.reasons[0] || `备份目录已不存在: ${payload.backupPath}`, "not_found");
+    }
+    if (restored.action !== "restored") {
+      throw httpError(
+        409,
+        `${restored.reasons.join("；") || "恢复校验未通过"}（原备份仍保留在 ${payload.backupPath}）`,
+        "restore_conflict",
+      );
+    }
+    detail = isReplaceRestore ? `已从备份恢复替换前的 ${payload.skillName}` : `已恢复 ${payload.skillName}`;
   } else if (payload.type === "restore-prompt") {
     if (!existsSync(payload.backupPath)) {
       throw httpError(404, `指令备份文件已不存在: ${payload.backupPath}`, "not_found");

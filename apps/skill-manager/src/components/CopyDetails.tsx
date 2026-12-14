@@ -6,7 +6,13 @@ import { copyLabels, type SkillComputedStatus } from "~/model";
 import type { FileDiff } from "~/types";
 
 const actions: Record<string, string> = {
-  update: "更新副本", refresh: "只刷新回执", repair: "修复缺失文件", restore: "恢复安装目录", replace: "备份并替换",
+  update: "更新副本",
+  refresh: "只刷新回执",
+  repair: "修复缺失文件",
+  restore: "恢复安装目录",
+  replace: "备份并替换",
+  uninstall: "卸载退役副本",
+  archive: "备份并移除",
 };
 const changes: Record<string, string> = { added: "新增", modified: "修改", missing: "缺失" };
 
@@ -51,13 +57,23 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
       {copies.map(c => {
         const ref = { name: c.name, locationId: c.locationId, preview: c.preview };
         const choices = c.allowedActions.filter(a => actions[a]);
-        if (!choices.includes("repair") && ["both-changed", "local-changed"].includes(c.state)) choices.push("replace");
+        const hasProtectedRetiredContent =
+          c.retired &&
+          !choices.includes("uninstall") &&
+          (c.state === "local-changed" || (c.preservedUserFiles?.length ?? 0) > 0);
+        if (hasProtectedRetiredContent) {
+          choices.push("archive");
+        } else if (!c.retired && !choices.includes("repair") && ["both-changed", "local-changed"].includes(c.state)) {
+          choices.push("replace");
+        }
         const change = async (action: string) => {
           if (action === "replace" && !window.confirm(`先备份 ${c.installDir}，再用仓库副本替换此处全部本地改动？`)) return;
+          if (action === "archive" && !window.confirm(`先将已退役的 ${c.installDir} 备份至 ~/.parking-agents/backups，再从当前目录移除？`)) return;
+          const needsConfirm = action === "replace" || action === "archive";
           setBusy(true);
           try {
-            const res = await api.changeCopy({ ...ref, action, confirm: action === "replace" ? c.name : undefined });
-            setNotice(res.backup ? `原副本保存在 ${res.backup}` : `${actions[action]}完成`);
+            const res = await api.changeCopy({ ...ref, action, confirm: needsConfirm ? c.name : undefined });
+            setNotice(res.backup ? `原副本保存在 ${res.backup}（可在「历史」页查看或恢复）` : `${actions[action]}完成`);
             await refresh();
           } catch (err) { setNotice((err as Error).message); }
           finally { setBusy(false); }
@@ -78,6 +94,9 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
             </div>
             {c.rules && <div>转换规则 {c.installedRules?.slice(0, 10)} → {c.rules.slice(0, 10)}</div>}
             {c.reason && <p className="text-amber-800">{c.reason}</p>}
+            {(c.preservedUserFiles?.length ?? 0) > 0 && (
+              <p className="text-muted-foreground">保留定制文件：{c.preservedUserFiles!.join("、")}</p>
+            )}
             {c.unknown.map(p => <p key={p}>无法核对 {p}</p>)}
             {c.changes.map(f => (
               <button key={f.path} type="button" className="block underline text-left underline-offset-2"

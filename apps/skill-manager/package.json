@@ -12,7 +12,7 @@
     "check": "tsc --noEmit && biome lint src server scripts test e2e",
     "start": "node server/server.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:e2e": "playwright test --config playwright.config.mjs"
+    "test:e2e": "node ../../scripts/skill-manager.mjs --build-only && playwright test --config playwright.config.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",

@@ -48,6 +48,7 @@ export interface PerTargetSkillState {
   locationId: string;
   display: string;
   st: "ok" | "broken" | null;
+  canUninstall: boolean;
   conflict: boolean;
   foreignEntry: SkillEntry | null;
 }
@@ -64,7 +65,7 @@ export interface SkillComputedStatus {
   dup: boolean;
   issue: boolean;
   orphan: boolean;
-  elsewhere: { key: string; locationId: string; display: string }[];
+  elsewhere: { key: string; locationId: string; display: string; canUninstall: boolean }[];
   extraForeign: { key: string; locationId: string; display: string; dupOfShared: boolean }[];
   repoReaders: string[];
   foreignReaders: string[];
@@ -82,6 +83,16 @@ export interface OtherSourceItem {
   kindLabel: string;
 }
 
+export interface RetiredSkillItem {
+  name: string;
+  isOwn: boolean;
+  renamedTo: string | null;
+  description: string | null;
+  copies: (SkillCopy & { locationId: string; display: string })[];
+  hasLocalChanges: boolean;
+  hasRemovableCopy: boolean;
+}
+
 export interface WorkspaceModel {
   targets: DerivedTarget[];
   uniqueLocations: SkillLocation[];
@@ -94,6 +105,7 @@ export interface WorkspaceModel {
   issues: DirectoryIssue[];
   statusByName: Record<string, SkillComputedStatus>;
   otherSources: OtherSourceItem[];
+  retiredSkills: RetiredSkillItem[];
 }
 
 export type BadgeTone = "ok" | "warn" | "rec" | "info" | "bad" | "muted" | "dashed";
@@ -131,7 +143,12 @@ export function isSkillInstallable(status: SkillComputedStatus | undefined): boo
 }
 
 export function isSkillRemovable(status: SkillComputedStatus | undefined): boolean {
-  return Boolean(status && (status.state !== "none" || status.elsewhere.length > 0));
+  if (!status) return false;
+  const presentCopies = status.copies.filter((c) => c.state !== "install-missing" && c.state !== "absent");
+  if (presentCopies.length > 0) {
+    return presentCopies.some((c) => c.allowedActions.includes("uninstall"));
+  }
+  return status.state !== "none" || status.elsewhere.length > 0;
 }
 
 export function toggleAgentId(prev: string[], id: string): string[] {
@@ -396,19 +413,31 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
   const allNames = new Set<string>([
     ...snapshot.repo.skills.map((s) => s.name),
     ...issues.map((i) => i.skillName),
+    ...uniqueLocations.flatMap((loc) => loc.copies.map((c) => c.name)),
   ]);
   const statusByName: Record<string, SkillComputedStatus> = {};
+  const retiredSkills: RetiredSkillItem[] = [];
 
   for (const name of allNames) {
+    const copies = uniqueLocations.flatMap((loc) =>
+      loc.copies
+        .filter((c) => c.name === name)
+        .map((c) => ({ ...c, locationId: loc.id, display: loc.display, normalizedKey: loc.normalizedKey })),
+    );
+    const copyByKey = new Map(copies.map((c) => [c.normalizedKey, c]));
+
     const per: PerTargetSkillState[] = targets.map((t) => {
       const entry = entryMapByKey.get(t.key)?.get(name) ?? null;
       const st = entry?.status === "managed" ? "ok" : entry?.status === "broken-link" ? "broken" : null;
+      const copy = copyByKey.get(t.key);
+      const canUninstall = st === "ok" && (copy ? copy.allowedActions.includes("uninstall") : true);
       const conflict = entry?.status === "foreign-dir" || entry?.status === "foreign-link";
       return {
         key: t.key,
         locationId: t.primaryLocationId,
         display: t.display,
         st,
+        canUninstall,
         conflict,
         foreignEntry: conflict ? entry : null,
       };
@@ -437,7 +466,13 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       if (entry.status === "managed") {
         for (const id of unconditionalReaders) repoReaderIds.add(id);
         if (!targetKeySet.has(loc.normalizedKey)) {
-          elsewhere.push({ key: loc.normalizedKey, locationId: loc.id, display: loc.display });
+          const copy = copyByKey.get(loc.normalizedKey);
+          elsewhere.push({
+            key: loc.normalizedKey,
+            locationId: loc.id,
+            display: loc.display,
+            canUninstall: copy ? copy.allowedActions.includes("uninstall") : true,
+          });
         }
       } else if (entry.status === "foreign-dir" || entry.status === "foreign-link") {
         for (const id of unconditionalReaders) foreignReaderIds.add(id);
@@ -452,10 +487,9 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       }
     }
 
-    const copies = uniqueLocations.flatMap(loc => loc.copies
-      .filter(c => c.name === name).map(c => ({ ...c, locationId: loc.id, display: loc.display })));
+    const cleanCopies = copies.map(({ normalizedKey: _omitKey, ...rest }) => rest);
     statusByName[name] = {
-      copies,
+      copies: cleanCopies,
       name,
       per,
       ok,
@@ -464,7 +498,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       broken,
       conflict,
       dup,
-      issue: broken || conflict || dup || copies.some(c => c.state !== "synced"),
+      issue: broken || conflict || dup || cleanCopies.some((c) => c.state !== "synced"),
       orphan: !skillByName.has(name),
       elsewhere,
       extraForeign,
@@ -472,7 +506,33 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       foreignReaders: [...foreignReaderIds],
       issues: skillIssues,
     };
+
+    if (!skillByName.has(name) && cleanCopies.some((c) => c.retired)) {
+      const retiredCopies = cleanCopies.filter((c) => c.retired);
+      const renamedTo = retiredCopies.find((c) => c.renamedTo)?.renamedTo ?? null;
+      let description: string | null = null;
+      for (const loc of uniqueLocations) {
+        const entry = entryMapByKey.get(loc.normalizedKey)?.get(name);
+        if (entry?.description) {
+          description = entry.description;
+          break;
+        }
+      }
+      retiredSkills.push({
+        name,
+        isOwn: retiredCopies.every((c) => c.isOwn !== false),
+        renamedTo,
+        description,
+        copies: retiredCopies,
+        hasLocalChanges: retiredCopies.some(
+          (c) => c.state === "local-changed" || (c.preservedUserFiles?.length ?? 0) > 0,
+        ),
+        hasRemovableCopy: retiredCopies.some((c) => c.allowedActions.includes("uninstall")),
+      });
+    }
   }
+
+  retiredSkills.sort((a, b) => a.name.localeCompare(b.name));
 
   return {
     targets,
@@ -486,5 +546,6 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
     issues,
     statusByName,
     otherSources,
+    retiredSkills,
   };
 }

@@ -13,13 +13,36 @@ import {
 } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import {
+  AGENTS,
+  SKILL_LOCATIONS,
+} from "../../scripts/agent-registry.mjs";
 import {
   installSkills,
   resolveTargetKeys,
   uninstallSkills,
 } from "../../scripts/skill-links.mjs";
+
+function makeIsolatedEnv(homeDir) {
+  const env = {
+    ...process.env,
+    USERPROFILE: homeDir,
+    HOME: homeDir,
+    PARKING_AGENTS_HOME: homeDir,
+    PARKING_AGENTS_BACKUP_DIR: join(homeDir, ".parking-agents", "backups"),
+    XDG_CONFIG_HOME: "",
+  };
+  for (const loc of SKILL_LOCATIONS) {
+    for (const k of [...(loc.root?.envVars ?? []), ...(loc.root?.envFileVars ?? [])]) env[k] = "";
+  }
+  for (const agent of AGENTS) {
+    for (const k of [...(agent.configRoot?.envVars ?? []), ...(agent.configRoot?.envFileVars ?? [])]) env[k] = "";
+  }
+  return env;
+}
 
 const failures = [];
 const fail = (msg) => failures.push(msg);
@@ -157,7 +180,23 @@ try {
   const fakeHome = join(root, "fake-home");
   mkdirSync(fakeHome, { recursive: true });
   const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts");
-  const childEnv = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, PARKING_AGENTS_HOME: fakeHome, CODEX_HOME: "", CLAUDE_CONFIG_DIR: "", XDG_CONFIG_HOME: "" };
+  const childEnv = makeIsolatedEnv(fakeHome);
+
+  // Assert every resolved registered location in childEnv is strictly inside root (P0 regression guard)
+  const sandboxProbe = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "import { resolveAllUniqueLocations } from './scripts/agent-registry.mjs'; console.log(JSON.stringify(resolveAllUniqueLocations().map(l => l.path)));",
+    ],
+    { cwd: join(scriptsDir, ".."), encoding: "utf8", env: childEnv },
+  );
+  assert.equal(sandboxProbe.status, 0, sandboxProbe.stderr);
+  for (const resolvedPath of JSON.parse(sandboxProbe.stdout)) {
+    const rel = relative(fakeHome, resolvedPath);
+    assert.ok(!isAbsolute(rel) && !rel.startsWith(".."), `escaped sandbox path: ${resolvedPath}`);
+  }
   const installRun = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
     input: "\n\n\n", // plain menu: default targets / default set / confirm
     encoding: "utf8",
@@ -247,6 +286,196 @@ try {
     readdirSync(geminiFake).filter(n => n !== ".skill-install").length === 0,
     `default uninstall left links in ~/.gemini/config/skills: ${readdirSync(geminiFake).join(", ")}`
   );
+
+  // --- stage H: 19-host uninstall symmetry, CLAUDE_CONFIG_DIR, empty stdin EOF, manager CLI & .cmd ---
+  const customClaudeDir = join(fakeHome, "custom-claude");
+  const customEnv = { ...childEnv, CLAUDE_CONFIG_DIR: customClaudeDir };
+  const multiAgentInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--agents", "trae,codebuddy,claude", "--skills", "simplify"],
+    { encoding: "utf8", env: customEnv }
+  );
+  expect(multiAgentInstall.status === 0, `--agents trae,codebuddy,claude exited ${multiAgentInstall.status}`);
+  expect(existsSync(join(fakeHome, ".trae", "skills", "simplify", "SKILL.md")), "trae install missing");
+  expect(existsSync(join(fakeHome, ".codebuddy", "skills", "simplify", "SKILL.md")), "codebuddy install missing");
+  expect(existsSync(join(customClaudeDir, "skills", "simplify", "SKILL.md")), "custom CLAUDE_CONFIG_DIR install missing");
+
+  const multiUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs"), "--target", "all"],
+    { encoding: "utf8", env: customEnv }
+  );
+  expect(multiUninstall.status === 0, `uninstall-skills --target all exited ${multiUninstall.status}`);
+  expect(!existsSync(join(fakeHome, ".trae", "skills", "simplify")), "uninstall --target all left trae copy behind");
+  expect(!existsSync(join(fakeHome, ".codebuddy", "skills", "simplify")), "uninstall --target all left codebuddy copy behind");
+  expect(!existsSync(join(customClaudeDir, "skills", "simplify")), "uninstall --target all left CLAUDE_CONFIG_DIR copy behind");
+
+  const emptyStdinUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs")],
+    { input: "", encoding: "utf8", env: customEnv, timeout: 5000 }
+  );
+  expect(
+    emptyStdinUninstall.status === 0 && !emptyStdinUninstall.stderr.includes("unsettled top-level await"),
+    `empty stdin uninstall exited ${emptyStdinUninstall.status}: ${emptyStdinUninstall.stderr}`
+  );
+
+  const cleanAllHome = join(root, "clean-all-home");
+  mkdirSync(cleanAllHome, { recursive: true });
+  const targetAllPreview = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", "all", "--skills", "simplify", "--dry-run"],
+    { encoding: "utf8", env: makeIsolatedEnv(cleanAllHome) }
+  );
+  expect(
+    targetAllPreview.status === 0 &&
+      ["agents", "claude", "workbuddy", "gemini"].every((k) => targetAllPreview.stdout.includes(`=== ${k} ===`)),
+    `--target all --dry-run did not cover all 4 legacy targets: ${targetAllPreview.stdout}`
+  );
+
+  // Invalid confirmation input ("0\ncancel\n") must NOT execute uninstall, and --target <id>/<PATH> + retired sweep work
+  const confirmGuardHome = join(root, "confirm-guard-home");
+  const confirmGuardEnv = makeIsolatedEnv(confirmGuardHome);
+  const seedInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--agents", "codebuddy", "--skills", "simplify"],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(seedInstall.status === 0, `seed codebuddy install failed: ${seedInstall.status}`);
+  const cbSimplify = join(confirmGuardHome, ".codebuddy", "skills", "simplify", "SKILL.md");
+  expect(existsSync(cbSimplify), "codebuddy simplify should exist before confirm guard test");
+
+  const cancelAttempt = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs")],
+    { input: "0\ncancel\n", encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(cancelAttempt.status === 0, `cancel stdin uninstall exited ${cancelAttempt.status}`);
+  expect(existsSync(cbSimplify), "'0\\ncancel\\n' must not execute uninstall");
+
+  // Explicit --target <registered-location-id> uninstalls only that location
+  const byIdUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs"), "--target", "codebuddy"],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(byIdUninstall.status === 0 && !existsSync(cbSimplify), "--target codebuddy failed to remove copy");
+
+  // Explicit --target <PATH> install & uninstall + retired uu-cli sweep
+  const customTargetPath = join(root, "custom-target-dir");
+  const customInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", customTargetPath, "--skills", "simplify"],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(
+    customInstall.status === 0 && existsSync(join(customTargetPath, "simplify", "SKILL.md")),
+    "--target <PATH> install failed",
+  );
+  // Plant an unmodified retired uu-cli copy in customTargetPath and verify uninstall sweeps it
+  const retiredUuDir = join(customTargetPath, "uu-cli");
+  mkdirSync(retiredUuDir, { recursive: true });
+  const uuBody = "---\nname: uu-cli\n---\n";
+  const uuSha = createHash("sha256").update(Buffer.from(uuBody)).digest("hex");
+  const uuArt = "sha256:" + createHash("sha256").update(`SKILL.md\0${uuSha}\n`).digest("hex");
+  writeFileSync(join(retiredUuDir, "SKILL.md"), uuBody);
+  writeFileSync(
+    join(retiredUuDir, ".skill-receipt.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      installer: "parking-agents/skill-install-copy",
+      name: "uu-cli",
+      tier: 3,
+      source: "parking-agents:skills/pub/uu-cli",
+      sourceRef: "0914170",
+      target: { root: customTargetPath, host: null },
+      hashes: { upstream: null, rules: null, artifact: uuArt },
+      files: [{ path: "SKILL.md", size: Buffer.byteLength(uuBody), sha256: uuSha }],
+      included: [],
+      excluded: [],
+      installedAt: new Date().toISOString(),
+    }),
+  );
+  const customUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs"), "--target", customTargetPath],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(
+    customUninstall.status === 0 &&
+      !existsSync(join(customTargetPath, "simplify")) &&
+      !existsSync(retiredUuDir),
+    "--target <PATH> uninstall failed to remove active or retired copy",
+  );
+
+  // Isolated non-Git broken distribution without config/skill-manifest.json exits non-zero across --only / --set / --agents
+  const brokenDist = join(root, "broken-dist");
+  mkdirSync(join(brokenDist, "scripts"), { recursive: true });
+  mkdirSync(join(brokenDist, "config"), { recursive: true });
+  mkdirSync(join(brokenDist, "skills", "pub", "demo"), { recursive: true });
+  writeFileSync(join(brokenDist, "skills", "pub", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo\n---\n");
+  writeFileSync(
+    join(brokenDist, "config", "catalog.json"),
+    JSON.stringify({
+      suites: [],
+      categories: [{ id: "ops", title: "Ops", blurb: "ops", skills: ["demo"] }],
+      recommended: { suiteIds: [], singleNames: ["demo"] },
+      overrides: {},
+    }),
+  );
+  for (const f of readdirSync(scriptsDir)) {
+    const srcFile = join(scriptsDir, f);
+    if (lstatSync(srcFile).isFile()) {
+      writeFileSync(join(brokenDist, "scripts", f), readFileSync(srcFile));
+    }
+  }
+  mkdirSync(join(brokenDist, "scripts", "vendor"), { recursive: true });
+  for (const f of readdirSync(join(scriptsDir, "vendor"))) {
+    writeFileSync(join(brokenDist, "scripts", "vendor", f), readFileSync(join(scriptsDir, "vendor", f)));
+  }
+  const brokenTarget = join(root, "broken-target");
+  for (const cliArgs of [
+    ["--target", brokenTarget, "--only", "pub"],
+    ["--target", brokenTarget, "--set", "default"],
+    ["--target", brokenTarget, "--skills", "demo"],
+    ["--agents", "codex", "--only", "pub"],
+    ["--agents", "codex", "--set", "default"],
+  ]) {
+    const runBroken = spawnSync(
+      process.execPath,
+      [join(brokenDist, "scripts", "install-skills.mjs"), ...cliArgs],
+      { encoding: "utf8", env: confirmGuardEnv },
+    );
+    expect(
+      runBroken.status !== 0,
+      `broken distribution with ${cliArgs.join(" ")} should exit non-zero, got ${runBroken.status}`,
+    );
+  }
+
+  const managerHelp = spawnSync(process.execPath, [join(scriptsDir, "skill-manager.mjs"), "--help"], { encoding: "utf8" });
+  expect(managerHelp.status === 0 && managerHelp.stdout.includes("--port"), `skill-manager.mjs --help failed: ${managerHelp.status}`);
+  const managerBadPort = spawnSync(process.execPath, [join(scriptsDir, "skill-manager.mjs"), "--port"], { encoding: "utf8" });
+  expect(managerBadPort.status === 2, `skill-manager.mjs --port (missing value) should exit 2, got ${managerBadPort.status}`);
+
+  if (process.platform === "win32") {
+    const cmdPath = join(scriptsDir, "..", "install-skills.cmd");
+    const callerCmd = join(root, "caller-check.cmd");
+    writeFileSync(
+      callerCmd,
+      "@echo off\r\nset status=KEEP_PARENT_STATUS\r\ncall \"%~1\" --list\r\nif errorlevel 1 exit /b 1\r\necho PARENT_STATUS=%status%\r\n",
+      "utf8",
+    );
+    const cmdList = spawnSync("cmd.exe", ["/c", callerCmd, cmdPath], {
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    expect(
+      cmdList.status === 0 &&
+        cmdList.stdout.includes("default") &&
+        cmdList.stdout.includes("PARENT_STATUS=KEEP_PARENT_STATUS"),
+      `install-skills.cmd --list failed or leaked %status%: ${cmdList.status} ${cmdList.stderr || cmdList.stdout}`,
+    );
+  }
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

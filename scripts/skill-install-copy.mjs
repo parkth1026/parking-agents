@@ -475,14 +475,14 @@ export function planInstall({ targetRoot, hosts, host, skill, force = false, mod
     plan.action = st.state === "synced" ? "unchanged" : "refresh";
   } else if (st.state === "receipt-pending") {
     return block("matching changes require explicit receipt refresh");
-  } else if (st.missingFiles.length && mode !== "repair") {
+  } else if (st.missingFiles.length && mode !== "repair" && !force) {
     return block(`missing: ${st.missingFiles.join(", ")} (use repair)`);
   } else if (destroysLocalBytes(st) && !force) {
     return block(`locally-modified: ${[...st.modified, ...st.unknown].join(", ")} (use --force; the old copy is kept as a backup)`);
-  } else if (mode === "repair" && st.missingFiles.some(path => !st.publication.files.some(f => f.path === path))) {
+  } else if (mode === "repair" && !force && st.missingFiles.some(path => !st.publication.files.some(f => f.path === path))) {
     return block("missing files unavailable in source");
   } else if (st.localChanged) {
-    plan.action = mode !== "repair" && st.sourceChanged ? "update" : "repair";
+    plan.action = (mode !== "repair" || force) && st.sourceChanged ? "update" : "repair";
   } else if (mode === "repair") {
     return block("no local files to repair");
   } else {
@@ -842,7 +842,7 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
     const target = join(targetRoot, skill.name);
     mkdirSync(staged, { recursive: true });
     let stagedScan;
-    const carryPaths = !force && plan.status.preservedUserFiles?.length
+    const carryPaths = plan.status.preservedUserFiles?.length
       ? plan.status.preservedUserFiles.filter(p => !src.files.some(f => f.path === p))
       : [];
     const carrySet = new Set(carryPaths);
@@ -874,7 +874,11 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
 
     const migrating = plan.action === "migrate";
     const hadPrevious = migrating || plan.status.kind === "managed";
-    const keepBackup = migrating || (hadPrevious && destroysLocalBytes(plan.status));
+    const keepBackup =
+      migrating ||
+      (hadPrevious &&
+        (destroysLocalBytes(plan.status) ||
+          (force && (plan.status.localChanged || Boolean(plan.status.preservedUserFiles?.length)))));
     const backupId = hadPrevious ? id : null;
     const journal = stateDir(targetRoot, "journal", `${skill.name}.json`);
     const transaction = {
@@ -916,9 +920,293 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
     logCommit(targetRoot, transaction);
     if (backup && !keepBackup) rmSync(backup, { recursive: true, force: true });
     rmSync(journal, { force: true });
-    const result = { name: skill.name, action: { migrate: "migrated", install: "installed", update: "updated", repair: "repaired" }[plan.action], reasons: [], artifact: src.artifact };
-    if (keepBackup) result.backup = backup;
+    const result = {
+      name: skill.name,
+      action: { migrate: "migrated", install: "installed", update: "updated", repair: "repaired" }[plan.action],
+      reasons: [],
+      artifact: src.artifact,
+      installedSnapshot: transaction.after,
+    };
+    if (keepBackup) {
+      result.backup = backup;
+      result.backupSnapshot = transaction.before;
+    }
     return result;
+  });
+}
+
+export function relocateBackupDir({ backupSrc, backupDest, targetRoot, name, expectedSnapshot }) {
+  const src = resolve(backupSrc);
+  const dest = resolve(backupDest);
+  const root = resolve(targetRoot);
+  if (!expectedSnapshot || !matches(src, root, name, expectedSnapshot)) {
+    return { path: src, relocated: false };
+  }
+  try {
+    mkdirSync(dirname(dest), { recursive: true });
+    const err = tryRename(src, dest);
+    if (!err) {
+      return matches(dest, root, name, expectedSnapshot)
+        ? { path: dest, relocated: true }
+        : { path: dest, relocated: false };
+    }
+    if (err.code !== "EXDEV") return { path: src, relocated: false };
+    const tree = scanTree(src, { strict: false });
+    if (tree.irregular.length || tree.busy.length) return { path: src, relocated: false };
+    mkdirSync(dest, { recursive: true });
+    try {
+      copyTree(src, dest, tree.files);
+      copyFileSync(join(src, RECEIPT_FILE), join(dest, RECEIPT_FILE));
+      if (!matches(dest, root, name, expectedSnapshot)) {
+        rmSync(dest, { recursive: true, force: true });
+        return { path: src, relocated: false };
+      }
+    } catch {
+      rmSync(dest, { recursive: true, force: true });
+      return { path: src, relocated: false };
+    }
+    rmSync(src, { recursive: true, force: true });
+    return { path: dest, relocated: true };
+  } catch {
+    return { path: src, relocated: false };
+  }
+}
+
+function verifyBackupLineage(backupSrc, allowedBases = []) {
+  if (typeof backupSrc !== "string" || !backupSrc) {
+    return { ok: false, notFound: false, reason: "缺少备份目录路径" };
+  }
+  const absSrc = resolve(backupSrc);
+  const srcParent = dirname(absSrc);
+  const matchedBase = allowedBases.find((b) => b?.baseRoot && b?.parentDir && resolve(b.parentDir) === srcParent);
+  if (!matchedBase) {
+    return { ok: false, notFound: false, reason: "请先核对原安装位置和备份目录" };
+  }
+  const baseRoot = resolve(matchedBase.baseRoot);
+  const parentDir = resolve(matchedBase.parentDir);
+  const relToParent = relative(baseRoot, parentDir);
+  if (isAbsolute(relToParent) || relToParent === ".." || relToParent.startsWith(".." + sep)) {
+    return { ok: false, notFound: false, reason: "备份目录配置越界" };
+  }
+  let cur = baseRoot;
+  const rootKind = entryKind(cur);
+  if (rootKind === "absent") return { ok: false, notFound: true, reason: `备份目录已不存在: ${backupSrc}` };
+  if (rootKind !== "dir") return { ok: false, notFound: false, reason: "备份根目录不是真实目录或包含符号链接" };
+  const segments = relToParent ? relToParent.split(sep).filter(Boolean) : [];
+  for (const seg of segments) {
+    cur = join(cur, seg);
+    const kind = entryKind(cur);
+    if (kind === "absent") return { ok: false, notFound: true, reason: `备份目录已不存在: ${backupSrc}` };
+    if (kind !== "dir") return { ok: false, notFound: false, reason: "备份路径祖先包含符号链接或非真实目录" };
+  }
+  const srcKind = entryKind(absSrc);
+  if (srcKind === "absent") return { ok: false, notFound: true, reason: `备份目录已不存在: ${backupSrc}` };
+  if (srcKind !== "dir") return { ok: false, notFound: false, reason: "备份条目不是真实受管目录（拒绝普通文件或符号链接）" };
+  return { ok: true, absSrc };
+}
+
+/** Archive a retired managed copy with local changes or preserved customization files. */
+export function archiveSkill({ targetRoot, hosts, host, name, backupDest = null, expectedPreview, root = repoRoot }) {
+  validateName(name);
+  targetRoot = resolveTarget({ targetRoot, hosts, host });
+  if (!existsSync(targetRoot)) return expectedPreview === undefined ? { name, action: "absent", reasons: [] } : stale(name);
+  return withLock(targetRoot, name, () => {
+    const st = inspect(targetRoot, name, null, undefined, { root });
+    if (expectedPreview !== undefined && st.preview !== expectedPreview) return stale(name);
+    if (st.kind !== "managed" || !st.retired) {
+      return { name, action: "blocked", reasons: ["仅已退役的受管副本可执行备份归档"] };
+    }
+    if (!st.localChanged && !st.preservedUserFiles?.length) {
+      return { name, action: "blocked", reasons: ["无本地修改的退役副本请直接执行卸载"] };
+    }
+    if (st.busy.length || !st.snapshot) {
+      return { name, action: "deferred", reasons: [`in use by another process (unreadable: ${st.busy.join(", ")})`], code: "EBUSY" };
+    }
+    const target = join(targetRoot, name);
+    const tree = scanTree(target, { strict: false });
+    if (tree.irregular.length || tree.busy.length) {
+      return { name, action: "blocked", reasons: ["退役副本包含符号链接或被占用文件，拒绝自动归档"] };
+    }
+    const id = `${name}-${token()}`;
+    const localBackup = stateDir(targetRoot, "backup", id);
+    mkdirSync(dirname(localBackup), { recursive: true });
+    const err = tryRename(target, localBackup);
+    if (err) {
+      if (BUSY_CODES.has(err.code)) {
+        return { name, action: "deferred", reasons: [`kept: ${err.code} renaming the installed dir`], code: err.code };
+      }
+      throw err;
+    }
+    if (!matches(localBackup, targetRoot, name, st.snapshot)) {
+      renameSync(localBackup, target);
+      return { name, action: "blocked", reasons: ["installed copy changed before archive"] };
+    }
+    logCommit(targetRoot, {
+      op: "uninstall",
+      name,
+      source: st.receipt.source,
+      sourceRef: st.receipt.sourceRef,
+      artifact: st.receipt.hashes.artifact,
+      backup: id,
+    });
+    const finalBackup = backupDest
+      ? relocateBackupDir({
+          backupSrc: localBackup,
+          backupDest,
+          targetRoot,
+          name,
+          expectedSnapshot: st.snapshot,
+        }).path
+      : localBackup;
+    return { name, action: "archived", backup: finalBackup, backupSnapshot: st.snapshot, reasons: [] };
+  });
+}
+
+/** Atomically validate, stage, journal, and swap a backed-up managed skill directory back into targetRoot. */
+export function restoreBackupSkill({
+  targetRoot,
+  hosts,
+  host,
+  name,
+  backupSrc,
+  allowedBases = [],
+  expectedBackupSnapshot = null,
+  allowOverwriteManaged = false,
+  replacedSnapshot = null,
+  replacedArtifact = null,
+  skill = null,
+  root = repoRoot,
+}) {
+  validateName(name);
+  targetRoot = resolveTarget({ targetRoot, hosts, host });
+  const precheck = verifyBackupLineage(backupSrc, allowedBases);
+  if (!precheck.ok) {
+    return { name, action: precheck.notFound ? "not-found" : "blocked", reasons: [precheck.reason] };
+  }
+  mkdirSync(targetRoot, { recursive: true });
+  return withLock(targetRoot, name, () => {
+    const lineage = verifyBackupLineage(backupSrc, allowedBases);
+    if (!lineage.ok) {
+      return { name, action: lineage.notFound ? "not-found" : "blocked", reasons: [lineage.reason] };
+    }
+    const backupReceipt = readReceipt(lineage.absSrc, targetRoot, name);
+    if (!backupReceipt) {
+      return { name, action: "blocked", reasons: ["备份目录缺少有效的受管回执或原安装位置不匹配"] };
+    }
+    const backupTree = scanTree(lineage.absSrc, { strict: false });
+    if (backupTree.irregular.length || backupTree.busy.length) {
+      return { name, action: "blocked", reasons: ["备份目录包含符号链接或正被其他进程占用"] };
+    }
+    const actualBackupSnapshot = snapshot(backupReceipt, backupTree);
+    if (!actualBackupSnapshot || (expectedBackupSnapshot && actualBackupSnapshot !== expectedBackupSnapshot)) {
+      return { name, action: "blocked", reasons: ["备份目录内容已被修改，与记录快照不一致"] };
+    }
+
+    const cur = inspect(targetRoot, name, skill, undefined, { root });
+    const target = join(targetRoot, name);
+    const curKind = entryKind(target);
+    if (curKind !== "absent") {
+      if (!allowOverwriteManaged) {
+        return { name, action: "blocked", reasons: ["请先核对原安装位置和备份目录（原位置已存在同名条目）"] };
+      }
+      const matchesReplaced = replacedSnapshot
+        ? cur.snapshot === replacedSnapshot
+        : Boolean(replacedArtifact && cur.receipt?.hashes?.artifact === replacedArtifact);
+      if (cur.kind !== "managed" || cur.localChanged || cur.busy.length > 0 || !matchesReplaced) {
+        return {
+          name,
+          action: "blocked",
+          reasons: ["当前安装副本在替换后又发生了新变化，为防覆盖最新内容已中止自动恢复，请对照备份目录手动合并。"],
+        };
+      }
+    }
+
+    const id = `${name}-${token()}`;
+    const staged = stateDir(targetRoot, "staging", id);
+    mkdirSync(staged, { recursive: true });
+    try {
+      copyTree(lineage.absSrc, staged, backupTree.files);
+      copyFileSync(join(lineage.absSrc, RECEIPT_FILE), join(staged, RECEIPT_FILE));
+      if (
+        !matches(staged, targetRoot, name, actualBackupSnapshot) ||
+        inspect(targetRoot, name, skill, undefined, { root }).preview !== cur.preview
+      ) {
+        rmSync(staged, { recursive: true, force: true });
+        return { name, action: "blocked", reasons: ["恢复暂存核验未通过或目录发生并发变化，请重试"] };
+      }
+    } catch (err) {
+      rmSync(staged, { recursive: true, force: true });
+      if (BUSY_CODES.has(err.code)) {
+        return { name, action: "deferred", reasons: [`备份或暂存目录正被占用 (${err.code})`], code: err.code };
+      }
+      throw err;
+    }
+
+    const hadPrevious = curKind !== "absent";
+    const op = hadPrevious ? "repair" : "install";
+    const priorBackup = hadPrevious ? stateDir(targetRoot, "backup", id) : null;
+    const journal = stateDir(targetRoot, "journal", `${name}.json`);
+    const transaction = {
+      schemaVersion: SCHEMA_VERSION,
+      op,
+      name,
+      staged: id,
+      backup: hadPrevious ? id : null,
+      keepBackup: false,
+      source: backupReceipt.source,
+      sourceRef: backupReceipt.sourceRef,
+      artifact: backupReceipt.hashes.artifact,
+      before: hadPrevious ? cur.snapshot : null,
+      after: actualBackupSnapshot,
+    };
+    writeJournal(journal, transaction);
+
+    if (priorBackup) {
+      mkdirSync(dirname(priorBackup), { recursive: true });
+      const err = tryRename(target, priorBackup);
+      if (err) {
+        rmSync(staged, { recursive: true, force: true });
+        rmSync(journal, { force: true });
+        if (BUSY_CODES.has(err.code)) {
+          return { name, action: "deferred", reasons: [`当前安装目录被占用 (${err.code})，保留原副本`], code: err.code };
+        }
+        throw err;
+      }
+      if (!matches(priorBackup, targetRoot, name, transaction.before)) {
+        renameSync(priorBackup, target);
+        rmSync(staged, { recursive: true, force: true });
+        unlinkSync(journal);
+        return { name, action: "blocked", reasons: ["当前安装副本在恢复交换前发生变化，已回滚"] };
+      }
+    }
+
+    const swapErr = trySwapStaged(staged, target);
+    if (swapErr) {
+      const back = priorBackup ? tryRename(priorBackup, target) : null;
+      if (back) {
+        return {
+          name,
+          action: "blocked",
+          reasons: [`恢复交换失败 (${swapErr.code}) 且回滚失败 (${back.code})；已保留事务日志供自动恢复`],
+        };
+      }
+      rmSync(staged, { recursive: true, force: true });
+      rmSync(journal, { force: true });
+      if (BUSY_CODES.has(swapErr.code)) {
+        return { name, action: "deferred", reasons: [`目标目录被占用 (${swapErr.code})，已保留原副本`], code: swapErr.code };
+      }
+      throw swapErr;
+    }
+
+    logCommit(targetRoot, transaction);
+    if (priorBackup) rmSync(priorBackup, { recursive: true, force: true });
+    rmSync(journal, { force: true });
+    try {
+      rmSync(lineage.absSrc, { recursive: true, force: true });
+    } catch {
+      // Consumed backup deletion is best-effort after commit succeeds.
+    }
+    return { name, action: "restored", artifact: backupReceipt.hashes.artifact, reasons: [] };
   });
 }
 
