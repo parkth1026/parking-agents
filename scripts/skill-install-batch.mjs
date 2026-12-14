@@ -92,12 +92,15 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
       if (!e.isDirectory() || allNames.has(nameKey(e.name, platform)) || e.name.startsWith(".") || e.name.startsWith("_") || lstatSync(join(target, e.name)).isSymbolicLink()) continue;
       let rec = null;
       let isAdoptedLocal = false;
+      let isExternalManaged = false;
       try {
         const receipt = JSON.parse(readFileSync(join(target, e.name, RECEIPT_FILE), "utf8"));
         if (receipt.installer !== INSTALLER_ID) continue;
         isAdoptedLocal = typeof receipt.source === "string" && receipt.source.startsWith("local:") && receipt.sourceRef === "adopted";
-        rec = isAdoptedLocal ? null : retiredRecord(receipt.source, e.name, effectiveRoot);
-        if (!rec && !(isAdoptedLocal && verb === "uninstall" && !sweep && names.has(e.name))) continue;
+        isExternalManaged = typeof receipt.source === "string" && receipt.source.startsWith("external:");
+        const isStandalone = isAdoptedLocal || isExternalManaged;
+        rec = isStandalone ? null : retiredRecord(receipt.source, e.name, effectiveRoot);
+        if (!rec && !(isStandalone && verb === "uninstall" && !sweep && names.has(e.name))) continue;
       } catch { continue; }
       if (!(sweep || names.has(e.name))) continue;
       if (rec && verb === "sync-set" && rec.renamedTo && names.has(rec.renamedTo)) {

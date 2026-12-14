@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -838,6 +838,149 @@ test("Issue #263 AC-4: pskills list & status surface delegated pstack-orca and p
     const setAllJson = JSON.parse(setAllDry.stdout);
     assert.equal(setAllJson.skills.includes("pstack-orca"), false);
     assert.equal(setAllJson.targets[0].created.includes("pstack-orca"), false);
+  } finally {
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  }
+});
+
+test("Issue #272 AC-3 & AC-4: pskills add (--dry-run doctor), update (commit advance + local edit protection), and source list/remove", () => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-ext-272-"));
+  const fakeHome = join(sandboxRoot, "home");
+  const gitHostRoot = join(sandboxRoot, "git-host");
+  const workDir = join(sandboxRoot, "work-repo");
+  const bareDir = join(gitHostRoot, "acme", "ext-cli-pack.git");
+  mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+  mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(bareDir, { recursive: true });
+
+  const cleanGit = (cwd, args) =>
+    execFileSync("git", ["-C", cwd, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      encoding: "utf8",
+      windowsHide: true,
+    });
+
+  cleanGit(bareDir, ["init", "--bare"]);
+  cleanGit(workDir, ["init"]);
+  cleanGit(workDir, ["config", "core.autocrlf", "false"]);
+  cleanGit(workDir, ["config", "user.email", "cli272@example.com"]);
+  cleanGit(workDir, ["config", "user.name", "CLI 272"]);
+
+  mkdirSync(join(workDir, "skills", "ext-cli-tool", "scripts"), { recursive: true });
+  writeFileSync(
+    join(workDir, "skills", "ext-cli-tool", "SKILL.md"),
+    [
+      "---",
+      "name: ext-cli-tool",
+      "description: External CLI skill v1",
+      "---",
+      "# External CLI Tool v1",
+      "Prompt user via AskUserQuestion and inspect files with read_file.",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(join(workDir, "skills", "ext-cli-tool", "scripts", "helper.sh"), "#!/usr/bin/env sh\necho v1\n");
+  cleanGit(workDir, ["add", "."]);
+  cleanGit(workDir, ["commit", "-m", "v1"]);
+  const c1 = cleanGit(workDir, ["rev-parse", "HEAD"]).trim();
+  cleanGit(workDir, ["remote", "add", "origin", bareDir]);
+  cleanGit(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+  cleanGit(bareDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+  const env = makeIsolatedEnv(fakeHome, { PARKING_AGENTS_GITHUB_BASE_URL: gitHostRoot });
+  const hostA = join(fakeHome, ".agents", "skills");
+  const hostB = join(fakeHome, ".claude", "skills");
+
+  try {
+    // 1. pskills add --dry-run --json returns structured doctor (AC-3) without writing to disk
+    const dryAdd = runPskills(
+      ["add", "acme/ext-cli-pack", "--ref", "main", "--skill", "ext-cli-tool", "--agents", "codex,claude", "--dry-run", "--json"],
+      { env },
+    );
+    assert.equal(dryAdd.status, 0, `${dryAdd.stdout}\n${dryAdd.stderr}`);
+    const dryJson = JSON.parse(dryAdd.stdout);
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.source.commit, c1);
+    assert.equal(dryJson.doctor.blocked, false);
+    assert.ok(dryJson.doctor.toolNameWarnings.some((w) => w.tool === "AskUserQuestion"));
+    assert.ok(dryJson.doctor.toolNameWarnings.some((w) => w.tool === "read_file"));
+    assert.ok(dryJson.doctor.executables.some((e) => e.path === "scripts/helper.sh" && e.kind === "script"));
+    assert.equal(existsSync(join(hostA, "ext-cli-tool")), false);
+    assert.equal(existsSync(join(fakeHome, ".parking-agents", "sources.json")), false);
+
+    // 2. Real pskills add installs c1 into both hostA and hostB
+    const realAdd = runPskills(
+      ["add", "acme/ext-cli-pack", "--ref", "main", "--skill", "ext-cli-tool", "--agents", "codex,claude", "--json"],
+      { env },
+    );
+    assert.equal(realAdd.status, 0, `${realAdd.stdout}\n${realAdd.stderr}`);
+    const addJson = JSON.parse(realAdd.stdout);
+    assert.equal(addJson.ok, true);
+    const sourceId = addJson.source.id;
+    assert.ok(sourceId);
+    assert.equal(existsSync(join(hostA, "ext-cli-tool", "SKILL.md")), true);
+    assert.equal(existsSync(join(hostB, "ext-cli-tool", "SKILL.md")), true);
+
+    // 3. pskills source list --json & pskills status --json surface externalSources
+    const srcList = runPskills(["source", "list", "--json"], { env });
+    assert.equal(srcList.status, 0, srcList.stderr);
+    const srcListJson = JSON.parse(srcList.stdout);
+    assert.equal(srcListJson.sources.length, 1);
+    assert.equal(srcListJson.sources[0].id, sourceId);
+    assert.equal(srcListJson.sources[0].commit, c1);
+
+    const stRes = runPskills(["status", "--json"], { env });
+    assert.equal(stRes.status, 0);
+    const stJson = JSON.parse(stRes.stdout);
+    assert.equal(Array.isArray(stJson.externalSources), true);
+    assert.equal(stJson.externalSources.length, 1);
+
+    // 4. Advance upstream main to c2; modify hostB locally; run pskills update --json (AC-4)
+    writeFileSync(
+      join(hostB, "ext-cli-tool", "SKILL.md"),
+      readFileSync(join(hostB, "ext-cli-tool", "SKILL.md"), "utf8") + "\nLOCAL USER CUSTOMIZATION\n",
+    );
+
+    writeFileSync(
+      join(workDir, "skills", "ext-cli-tool", "SKILL.md"),
+      "---\nname: ext-cli-tool\ndescription: External CLI skill v2\n---\n# External CLI Tool v2 UPGRADED\n",
+    );
+    cleanGit(workDir, ["add", "."]);
+    cleanGit(workDir, ["commit", "-m", "v2"]);
+    const c2 = cleanGit(workDir, ["rev-parse", "HEAD"]).trim();
+    cleanGit(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+
+    const updRes = runPskills(["update", "--json"], { env });
+    assert.equal(updRes.status, 0, `${updRes.stdout}\n${updRes.stderr}`);
+    const updJson = JSON.parse(updRes.stdout);
+    assert.equal(updJson.ok, true);
+    assert.equal(updJson.sources.length, 1);
+    assert.equal(updJson.sources[0].oldCommit, c1);
+    assert.equal(updJson.sources[0].newCommit, c2);
+    assert.equal(updJson.sources[0].advanced, true);
+
+    const targetARes = updJson.sources[0].targets.find((t) => resolve(t.path) === resolve(hostA));
+    const targetBRes = updJson.sources[0].targets.find((t) => resolve(t.path) === resolve(hostB));
+    assert.ok(targetARes, "hostA must be in update targets");
+    assert.ok(targetBRes, "hostB must be in update targets");
+    assert.deepEqual(targetARes.repaired, ["ext-cli-tool"]);
+    assert.deepEqual(targetBRes.skippedConflict, ["ext-cli-tool"]);
+
+    assert.match(readFileSync(join(hostA, "ext-cli-tool", "SKILL.md"), "utf8"), /v2 UPGRADED/);
+    assert.match(readFileSync(join(hostB, "ext-cli-tool", "SKILL.md"), "utf8"), /LOCAL USER CUSTOMIZATION/);
+
+    // 5. pskills source remove <id> --uninstall --json removes unmodified hostA copy, protects modified hostB copy, and unregisters source
+    const rmSrc = runPskills(["source", "remove", sourceId, "--uninstall", "--json"], { env });
+    assert.equal(rmSrc.status, 0, `${rmSrc.stdout}\n${rmSrc.stderr}`);
+    const rmJson = JSON.parse(rmSrc.stdout);
+    assert.equal(rmJson.ok, true);
+    assert.equal(existsSync(join(hostA, "ext-cli-tool")), false, "unmodified copy in hostA must be uninstalled");
+    assert.equal(existsSync(join(hostB, "ext-cli-tool", "SKILL.md")), true, "modified copy in hostB must remain protected");
+
+    const afterList = JSON.parse(runPskills(["source", "list", "--json"], { env }).stdout);
+    assert.equal(afterList.sources.length, 0);
   } finally {
     rmSync(sandboxRoot, { recursive: true, force: true });
   }

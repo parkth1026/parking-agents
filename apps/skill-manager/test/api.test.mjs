@@ -2,7 +2,7 @@ import { readCopyDiff, applyCopyAction } from "../server/copy-ops.mjs";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -1188,6 +1188,201 @@ test("Issue #263 AC-4: GET /api/state exposes catalog.delegated pstack-orca with
       assert.equal(existsSync(join(home, ".agents", "skills", "pstack-orca")), false);
       assert.equal(existsSync(join(home, ".parkth1026-pstack-orca", "releases", ".skill-receipt.json")), false);
     });
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Issue #272 Web API: /api/sources preview, add (409 collision block), update (AC-4 local edit protection), remove & /api/state externalSources", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-ext-sources-272-"));
+  const home = join(root, "home");
+  const gitHostRoot = join(root, "git-host");
+  const workDir = join(root, "work-repo");
+  const bareDir = join(gitHostRoot, "weborg", "web-pack.git");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(bareDir, { recursive: true });
+
+  const cleanGit = (cwd, args) =>
+    execFileSync("git", ["-C", cwd, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      encoding: "utf8",
+      windowsHide: true,
+    });
+
+  cleanGit(bareDir, ["init", "--bare"]);
+  cleanGit(workDir, ["init"]);
+  cleanGit(workDir, ["config", "core.autocrlf", "false"]);
+  cleanGit(workDir, ["config", "user.email", "web272@example.com"]);
+  cleanGit(workDir, ["config", "user.name", "Web 272"]);
+
+  mkdirSync(join(workDir, "skills", "ext-web-skill", "scripts"), { recursive: true });
+  writeFileSync(
+    join(workDir, "skills", "ext-web-skill", "SKILL.md"),
+    [
+      "---",
+      "name: ext-web-skill",
+      "description: External web workbench skill v1",
+      "---",
+      "# Web Skill v1",
+      "Uses WebFetch and AskUserQuestion in instructions.",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(join(workDir, "skills", "ext-web-skill", "scripts", "build.sh"), "#!/usr/bin/env sh\necho v1\n");
+  cleanGit(workDir, ["add", "."]);
+  cleanGit(workDir, ["commit", "-m", "v1"]);
+  const c1 = cleanGit(workDir, ["rev-parse", "HEAD"]).trim();
+  cleanGit(workDir, ["remote", "add", "origin", bareDir]);
+  cleanGit(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+  cleanGit(bareDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+  const clashDir = join(root, "clash-ceo");
+  mkdirSync(clashDir, { recursive: true });
+  writeFileSync(join(clashDir, "SKILL.md"), "---\nname: ceo-copilot\ndescription: Collision fixture\n---\n");
+
+  let srv;
+  try {
+    await withEnv(
+      {
+        PARKING_AGENTS_HOME: home,
+        PARKING_AGENTS_BACKUP_DIR: join(root, "bak"),
+        PARKING_AGENTS_GITHUB_BASE_URL: gitHostRoot,
+      },
+      async () => {
+        srv = await startServer({ port: 0, open: false });
+        const { port, token } = srv;
+        const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+        const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+        // 1. POST /api/sources/preview returns structured doctor (HTTP 200) without touching disk (AC-3)
+        const prevRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/preview",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            source: "weborg/web-pack",
+            ref: "main",
+            skills: ["ext-web-skill"],
+            agentIds: ["codex", "claude"],
+          }),
+        });
+        assert.equal(prevRes.status, 200, prevRes.body);
+        const prevJson = JSON.parse(prevRes.body);
+        assert.equal(prevJson.ok, true);
+        assert.equal(prevJson.doctor.blocked, false);
+        assert.ok(prevJson.doctor.toolNameWarnings.some((w) => w.tool === "WebFetch"));
+        assert.ok(prevJson.doctor.toolNameWarnings.some((w) => w.tool === "AskUserQuestion"));
+        assert.ok(prevJson.doctor.executables.some((e) => e.path === "scripts/build.sh"));
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-web-skill")), false);
+
+        // 2. Collision preview returns HTTP 200 with doctor.blocked=true; POST /api/sources/add returns HTTP 409 (AC-2)
+        const clashPrev = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/preview",
+          headers: jsonHeaders,
+          body: JSON.stringify({ source: clashDir, agentIds: ["codex"] }),
+        });
+        assert.equal(clashPrev.status, 200, clashPrev.body);
+        const clashPrevJson = JSON.parse(clashPrev.body);
+        assert.equal(clashPrevJson.doctor.blocked, true);
+        assert.ok(clashPrevJson.doctor.collisions.some((c) => c.kind === "builtin" && c.name === "ceo-copilot"));
+
+        const clashAdd = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({ source: clashDir, agentIds: ["codex"] }),
+        });
+        assert.equal(clashAdd.status, 409, clashAdd.body);
+        const clashAddJson = JSON.parse(clashAdd.body);
+        assert.equal(clashAddJson.ok, false);
+        assert.equal(clashAddJson.doctor.blocked, true);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ceo-copilot")), false);
+
+        // 3. POST /api/sources/add installs c1 to codex (shared) and claude
+        const addRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            source: "weborg/web-pack",
+            ref: "main",
+            skills: ["ext-web-skill"],
+            agentIds: ["codex", "claude"],
+          }),
+        });
+        assert.equal(addRes.status, 200, addRes.body);
+        const addJson = JSON.parse(addRes.body);
+        assert.equal(addJson.ok, true);
+        const sourceId = addJson.source.id;
+
+        // GET /api/state preserves 4 suites & 6 categories and surfaces externalSources
+        const stateRes = await rawHttp({ port, path: "/api/state", headers: authHeaders });
+        assert.equal(stateRes.status, 200);
+        const snap = JSON.parse(stateRes.body);
+        assert.equal(snap.catalog.suites.length, 4);
+        assert.equal(snap.catalog.categories.length, 6);
+        assert.equal(Array.isArray(snap.externalSources), true);
+        assert.equal(snap.externalSources.length, 1);
+        assert.equal(snap.externalSources[0].id, sourceId);
+
+        const listRes = await rawHttp({ port, path: "/api/sources", headers: authHeaders });
+        assert.equal(listRes.status, 200);
+        const listJson = JSON.parse(listRes.body);
+        assert.equal(listJson.sources.length, 1);
+
+        // 4. Locally modify claude copy, advance upstream to c2, run POST /api/sources/update (AC-4)
+        const sharedSkillMd = join(home, ".agents", "skills", "ext-web-skill", "SKILL.md");
+        const claudeSkillMd = join(home, ".claude", "skills", "ext-web-skill", "SKILL.md");
+        writeFileSync(claudeSkillMd, `${readFileSync(claudeSkillMd, "utf8")}\nCLAUDE LOCAL EDIT\n`);
+
+        writeFileSync(
+          join(workDir, "skills", "ext-web-skill", "SKILL.md"),
+          "---\nname: ext-web-skill\ndescription: External web workbench skill v2\n---\n# Web Skill v2 COMMIT2\n",
+        );
+        cleanGit(workDir, ["add", "."]);
+        cleanGit(workDir, ["commit", "-m", "v2"]);
+        const c2 = cleanGit(workDir, ["rev-parse", "HEAD"]).trim();
+        cleanGit(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+
+        const updRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/update",
+          headers: jsonHeaders,
+          body: JSON.stringify({ sourceId }),
+        });
+        assert.equal(updRes.status, 200, updRes.body);
+        const updJson = JSON.parse(updRes.body);
+        assert.equal(updJson.ok, true);
+        assert.equal(updJson.sources[0].oldCommit, c1);
+        assert.equal(updJson.sources[0].newCommit, c2);
+        assert.match(readFileSync(sharedSkillMd, "utf8"), /v2 COMMIT2/);
+        assert.match(readFileSync(claudeSkillMd, "utf8"), /CLAUDE LOCAL EDIT/);
+
+        // 5. POST /api/sources/remove with uninstall=true cleans shared copy, protects claude copy, removes source
+        const remRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/remove",
+          headers: jsonHeaders,
+          body: JSON.stringify({ sourceId, uninstall: true }),
+        });
+        assert.equal(remRes.status, 200, remRes.body);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-web-skill")), false);
+        assert.equal(existsSync(claudeSkillMd), true);
+
+        const listAfter = JSON.parse((await rawHttp({ port, path: "/api/sources", headers: authHeaders })).body);
+        assert.equal(listAfter.sources.length, 0);
+      },
+    );
   } finally {
     if (srv) await new Promise((r) => srv.server.close(r));
     rmSync(root, { recursive: true, force: true });

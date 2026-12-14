@@ -11,14 +11,17 @@ import {
   FilterIcon,
   GitBranchIcon,
   PlusIcon,
+  RefreshCwIcon,
   SearchIcon,
   SparklesIcon,
   StarIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { api } from "~/api";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { SkillIcon, SkillStatusBadges, SuiteIcon, ToneBadge } from "~/components/SkillIcons";
+import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Checkbox } from "~/components/ui/checkbox";
@@ -35,6 +38,7 @@ import {
 } from "~/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { Separator } from "~/components/ui/separator";
+import { Spinner } from "~/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { cn } from "~/lib/utils";
@@ -49,7 +53,14 @@ import {
   type SkillComputedStatus,
   type WorkspaceModel,
 } from "~/model";
-import type { CatalogDelegatedItem, CatalogSuite, PlanVerb, RepoSkill, Snapshot } from "~/types";
+import type {
+  CatalogDelegatedItem,
+  CatalogSuite,
+  ExternalSourceRecord,
+  PlanVerb,
+  RepoSkill,
+  Snapshot,
+} from "~/types";
 
 function toggleSetNames(prev: Set<string>, names: string[], remove: boolean): Set<string> {
   const next = new Set(prev);
@@ -788,6 +799,8 @@ export function SkillsCatalogView({
   openSkill,
   openSuite,
   openPlan,
+  openExternalSource,
+  onRefresh,
   searchInputRef,
   onNavigateStatus,
   overlayOpen,
@@ -802,6 +815,8 @@ export function SkillsCatalogView({
   openSkill: (name: string) => void;
   openSuite: (suiteId: string, query: string) => void;
   openPlan: (verb: PlanVerb, names: string[], label?: string, set?: string) => void;
+  openExternalSource: () => void;
+  onRefresh: () => Promise<void>;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onNavigateStatus: () => void;
   overlayOpen: boolean;
@@ -814,6 +829,8 @@ export function SkillsCatalogView({
   const [showNonFormal, setShowNonFormal] = useState(false);
   const [showOtherSources, setShowOtherSources] = useState(false);
   const [expandedCatIds, setExpandedCatIds] = useState<Set<string>>(() => new Set());
+  const [busySourceKey, setBusySourceKey] = useState<string | null>(null);
+  const [sourceNotice, setSourceNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
   const recSkills = snapshot.catalog.recommended.skills;
   const recSuiteIdSet = useMemo(
@@ -1019,6 +1036,64 @@ export function SkillsCatalogView({
     return [...names];
   }, [suiteSearchHits, visibleSuites, visibleCategories, showNonFormal, maturityGroups, matchedSkillSet]);
 
+  const visibleExternalSources = useMemo(
+    () =>
+      (snapshot.externalSources ?? []).filter((src: ExternalSourceRecord) => {
+        if (viewTab === "recommended") return false;
+        if (originFilter === "own") return false;
+        if (!normalizedQuery) return true;
+        const skillText = (src.skills ?? []).map((s) => s.name).join(" ");
+        return `${src.id} ${src.label} ${src.input} ${skillText}`
+          .toLowerCase()
+          .includes(normalizedQuery);
+      }),
+    [snapshot.externalSources, viewTab, originFilter, normalizedQuery],
+  );
+
+  const handleUpdateExternalSource = async (src: ExternalSourceRecord) => {
+    setBusySourceKey(`update:${src.id}`);
+    setSourceNotice(null);
+    try {
+      const res = await api.updateExternalSources({ sourceId: src.id });
+      const row = res.sources[0];
+      if (row) {
+        const updatedCount = row.targets.reduce((acc, t) => acc + t.repaired.length + t.created.length, 0);
+        const protectedCount = row.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+        const rev = row.advanced
+          ? `${(row.oldCommit ?? "").slice(0, 8)} → ${(row.newCommit ?? "").slice(0, 8)}`
+          : `已是最新 ${(row.newCommit ?? "").slice(0, 8)}`;
+        setSourceNotice({
+          tone: "info",
+          text: `${src.label}（${rev}）：已更新 ${updatedCount} 处副本${protectedCount > 0 ? `，保护跳过 ${protectedCount} 处含本地修改的副本` : ""}。`,
+        });
+      }
+      await onRefresh();
+    } catch (err) {
+      setSourceNotice({ tone: "error", text: (err as Error).message });
+    } finally {
+      setBusySourceKey(null);
+    }
+  };
+
+  const handleRemoveExternalSource = async (src: ExternalSourceRecord, uninstall: boolean) => {
+    setBusySourceKey(`remove:${src.id}`);
+    setSourceNotice(null);
+    try {
+      const res = await api.removeExternalSource({ sourceId: src.id, uninstall });
+      const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
+      const protectedCount = res.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+      setSourceNotice({
+        tone: "info",
+        text: `已移除外部源登记 ${src.label}${uninstall ? `（卸载 ${removedCount} 处未修改副本${protectedCount > 0 ? `，保留 ${protectedCount} 处含本地修改副本` : ""}）` : ""}。`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setSourceNotice({ tone: "error", text: (err as Error).message });
+    } finally {
+      setBusySourceKey(null);
+    }
+  };
+
   const startRecommendedSelection = () => {
     setBatchMode(true);
     setSelected(new Set(recSkills));
@@ -1039,6 +1114,16 @@ export function SkillsCatalogView({
           </div>
 
           <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-lg bg-white text-[13px] text-[#1a1918] border-[#dad7ce] hover:bg-[#efede7]"
+              onClick={openExternalSource}
+            >
+              <PlusIcon className="size-3.5" />
+              添加外部技能
+            </Button>
+
             <Button
               size="sm"
               variant="outline"
@@ -1078,12 +1163,14 @@ export function SkillsCatalogView({
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
-                  <DropdownMenuLabel>挂载其他仓库（规划中）</DropdownMenuLabel>
-                  <DropdownMenuItem disabled>添加本地技能仓库…</DropdownMenuItem>
-                  <DropdownMenuItem disabled>添加 Git 仓库地址…</DropdownMenuItem>
+                  <DropdownMenuLabel>用户态外部技能源</DropdownMenuLabel>
+                  <DropdownMenuItem onClick={openExternalSource}>
+                    <PlusIcon className="size-3.5" />
+                    添加外部技能（Git / 目录 / .skill）…
+                  </DropdownMenuItem>
                 </DropdownMenuGroup>
                 <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
-                  后续版本：他人仓库作为独立命名空间挂入，不自动下载远程文件。
+                  外部来源登记于 ~/.parking-agents/sources.json，不改动本仓工作树。
                 </div>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1538,6 +1625,130 @@ export function SkillsCatalogView({
           </section>
         )}
 
+        {(visibleExternalSources.length > 0 || sourceNotice) && (
+          <section className="sec" aria-label="已接入外部技能源">
+            <div className="sec-head">
+              <div className="sec-title-wrap">
+                <h2 className="sec-heading">已接入外部技能源</h2>
+                <span className="sec-meta">
+                  {visibleExternalSources.length} 项 · 独立登记于 ~/.parking-agents/sources.json · 升级自动保护本地改动
+                </span>
+              </div>
+              <Button size="xs" variant="outline" className="bg-white rounded-lg" onClick={openExternalSource}>
+                <PlusIcon className="size-3" />
+                添加外部技能
+              </Button>
+            </div>
+
+            {sourceNotice && (
+              <Alert variant={sourceNotice.tone} className="mb-3">
+                {sourceNotice.tone === "error" ? (
+                  <AlertTriangleIcon className="size-4" />
+                ) : (
+                  <CheckIcon className="size-4" />
+                )}
+                <AlertTitle>{sourceNotice.tone === "error" ? "外部源操作异常" : "外部源操作已完成"}</AlertTitle>
+                <AlertDescription>{sourceNotice.text}</AlertDescription>
+              </Alert>
+            )}
+
+            {visibleExternalSources.length > 0 && (
+              <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0">
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>外部源与锁定版本</TableHead>
+                        <TableHead>包含技能</TableHead>
+                        <TableHead>已安装副本状态</TableHead>
+                        <TableHead className="text-right">操作</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {visibleExternalSources.map((src) => {
+                        const isUpdating = busySourceKey === `update:${src.id}`;
+                        const isRemoving = busySourceKey === `remove:${src.id}`;
+                        const rowBusy = busySourceKey !== null;
+                        return (
+                          <TableRow key={src.id} data-external-source={src.id}>
+                            <TableCell className="text-xs">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-semibold text-[#1a1918]">{src.label}</span>
+                                <ToneBadge tone="muted">
+                                  {src.kind === "git" ? "Git" : src.kind === "archive" ? "归档包" : "本地目录"}
+                                </ToneBadge>
+                                {src.scope === "project" && <ToneBadge tone="info">项目级</ToneBadge>}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground font-mono mt-0.5 break-all">
+                                {src.commit ? `${src.ref ?? "HEAD"} @ ${src.commit.slice(0, 12)}` : src.input}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="flex flex-wrap gap-1">
+                                {(src.skills ?? []).map((sk) => (
+                                  <span key={sk.name} className="preview-chip">
+                                    {sk.name}
+                                  </span>
+                                ))}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {(src.installations?.length ?? 0) === 0 ? (
+                                <span>当前无受管副本</span>
+                              ) : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {src.installations!.map((inst) => (
+                                    <ToneBadge
+                                      key={`${inst.targetKey}:${inst.skillName}`}
+                                      tone={inst.localChanged ? "warn" : "ok"}
+                                    >
+                                      {inst.display}/{inst.skillName}
+                                      {inst.localChanged ? " · 本地有改动" : ""}
+                                    </ToneBadge>
+                                  ))}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="inline-flex items-center gap-1.5 justify-end flex-wrap">
+                                {src.kind === "git" && (
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={rowBusy}
+                                    onClick={() => void handleUpdateExternalSource(src)}
+                                  >
+                                    {isUpdating ? (
+                                      <Spinner className="size-3" />
+                                    ) : (
+                                      <RefreshCwIcon className="size-3" />
+                                    )}
+                                    检查更新
+                                  </Button>
+                                )}
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  className="border-[#e5a4a0] text-[#b42318] hover:bg-[#fef2f2]"
+                                  disabled={rowBusy}
+                                  onClick={() => void handleRemoveExternalSource(src, true)}
+                                >
+                                  {isRemoving ? <Spinner className="size-3" /> : <Trash2Icon className="size-3" />}
+                                  移除
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            )}
+          </section>
+        )}
+
         {visibleRetiredSkills.length > 0 && (
           <section className="sec">
             <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0">
@@ -1687,6 +1898,7 @@ export function SkillsCatalogView({
           visibleCategories.length === 0 &&
           suiteSearchHits.length === 0 &&
           visibleDelegated.length === 0 &&
+          visibleExternalSources.length === 0 &&
           visibleRetiredSkills.length === 0 && (
           <Card className="shadow-xs border-[#e2dfd7] py-12 text-center text-sm text-muted-foreground">
             没有符合当前搜索与筛选条件的技能。

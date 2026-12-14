@@ -11,7 +11,13 @@ import {
   WrenchIcon,
 } from "lucide-react";
 import { api } from "./api";
-import { AgentTargetPicker, CliPreviewDialog, PlanSheet, SkillDetailSheet } from "./components/Overlays";
+import {
+  AgentTargetPicker,
+  CliPreviewDialog,
+  ExternalSourceSheet,
+  PlanSheet,
+  SkillDetailSheet,
+} from "./components/Overlays";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Button } from "./components/ui/button";
 import {
@@ -55,6 +61,7 @@ export function App() {
   const [planEpoch, setPlanEpoch] = useState(0);
   const [detailSkill, setDetailSkill] = useState<string | null>(null);
   const [cliOpen, setCliOpen] = useState(false);
+  const [externalSourceOpen, setExternalSourceOpen] = useState(false);
 
   const agentsInitRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -104,7 +111,7 @@ export function App() {
     [refresh],
   );
 
-  const overlayOpen = Boolean(planReq || detailSkill || cliOpen);
+  const overlayOpen = Boolean(planReq || detailSkill || cliOpen || externalSourceOpen);
   const hasSelection = selectedSkills.size > 0;
   const keyStateRef = useRef({ overlayOpen, page, activeSuite, hasSelection, batchMode });
 
@@ -282,6 +289,8 @@ export function App() {
                 openSkill={(name) => setDetailSkill(name)}
                 openSuite={(id, q) => setActiveSuite({ id, query: q })}
                 openPlan={openPlan}
+                openExternalSource={() => setExternalSourceOpen(true)}
+                onRefresh={refresh}
                 searchInputRef={searchInputRef}
                 onNavigateStatus={() => setPage("status")}
                 overlayOpen={overlayOpen}
@@ -333,6 +342,14 @@ export function App() {
               onOpenPlan={openPlan}
               onFixIssue={handleFixIssue}
               onRefresh={refresh}
+            />
+          )}
+          {externalSourceOpen && (
+            <ExternalSourceSheet
+              selectedAgents={selectedAgents}
+              model={model}
+              onClose={() => setExternalSourceOpen(false)}
+              onApplied={refresh}
             />
           )}
           <CliPreviewDialog

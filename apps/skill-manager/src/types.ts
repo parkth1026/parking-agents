@@ -37,6 +37,7 @@ export interface SkillCopy {
   state: string;
   retired?: boolean;
   isLocalAdopted?: boolean;
+  isExternalManaged?: boolean;
   renamedTo?: string | null;
   isOwn?: boolean;
   preservedUserFiles?: string[];
@@ -222,6 +223,7 @@ export interface Snapshot {
   agents: AgentInfo[];
   sharedPrompts?: SharedPromptGroup[];
   defaultAgents: string[];
+  externalSources?: ExternalSourceRecord[];
   history: HistoryRecord[];
 }
 
@@ -366,4 +368,169 @@ export interface ForeignRemoveResponse {
   backup: string | null;
   linkTarget: string | null;
   historyEntry: HistoryRecord;
+}
+
+export interface ExternalDoctorToolWarning {
+  skill?: string;
+  file: string;
+  line: number;
+  harness: string;
+  tool: string;
+}
+
+export interface ExternalDoctorExecutable {
+  skill?: string;
+  path: string;
+  kind: "script" | "binary";
+  format: string;
+  executableBit: boolean;
+}
+
+export interface ExternalDoctorCollision {
+  skill?: string;
+  kind: "builtin" | "duplicate-in-source" | "target-occupied";
+  name: string;
+  target?: string;
+  targetDisplay?: string;
+  existingSource?: string;
+  builtInName?: string;
+}
+
+export interface ExternalDoctorSkillReport {
+  name: string;
+  subdir: string;
+  blocked: boolean;
+  status: "blocked" | "warn" | "ok";
+  frontmatter: {
+    valid: boolean;
+    hasSkillMd: boolean;
+    declaredName: string | null;
+    description: string | null;
+    errors: string[];
+    warnings: string[];
+  };
+  toolNameWarnings: ExternalDoctorToolWarning[];
+  executables: ExternalDoctorExecutable[];
+  collisions: ExternalDoctorCollision[];
+}
+
+export interface ExternalDoctorReport {
+  ok: boolean;
+  blocked: boolean;
+  status: "blocked" | "warn" | "ok";
+  summary: {
+    status: "blocked" | "warn" | "ok";
+    totalCandidates: number;
+    blockers: number;
+    warnings: number;
+    toolNameWarnings: number;
+    executables: number;
+    collisions: number;
+  };
+  toolNameWarnings: ExternalDoctorToolWarning[];
+  executables: ExternalDoctorExecutable[];
+  collisions: ExternalDoctorCollision[];
+  skills: ExternalDoctorSkillReport[];
+}
+
+export interface ExternalSourceSummary {
+  id: string;
+  kind: "git" | "dir" | "archive";
+  label: string;
+  input: string;
+  url: string | null;
+  ref: string | null;
+  commit: string | null;
+  scope: "global" | "project";
+  projectDir: string | null;
+}
+
+export interface ExternalSourceInstallation {
+  targetKey: string;
+  locationIds: string[];
+  display: string;
+  path: string;
+  skillName: string;
+  state: string;
+  localChanged: boolean;
+  installedRef: string;
+}
+
+export interface ExternalSourceRecord {
+  id: string;
+  kind: "git" | "dir" | "archive";
+  label: string;
+  input: string;
+  url: string | null;
+  ref: string | null;
+  commit: string | null;
+  skills: { name: string; subdir: string; artifact: string }[];
+  scope: "global" | "project";
+  projectDir: string | null;
+  addedAt: string;
+  updatedAt: string;
+  installations?: ExternalSourceInstallation[];
+}
+
+export interface ExternalTargetMutation {
+  key: string;
+  locationIds: string[];
+  path: string;
+  display: string;
+  created: string[];
+  repaired: string[];
+  kept: string[];
+  removed: string[];
+  skippedConflict: string[];
+  skippedSource: string[];
+  skipped: { name: string; reason: string; kind?: string }[];
+  ok: boolean;
+  error: string | null;
+}
+
+export interface ExternalSourcePreviewResponse {
+  ok: boolean;
+  blocked: boolean;
+  dryRun: boolean;
+  source: ExternalSourceSummary;
+  candidates: { name: string; subdir: string }[];
+  doctor: ExternalDoctorReport;
+  targets: ExternalTargetMutation[];
+}
+
+export interface ExternalSourceAddResponse extends ExternalSourcePreviewResponse {
+  installedSkills: string[];
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface ExternalSourceUpdateResponse {
+  ok: boolean;
+  dryRun: boolean;
+  sources: {
+    id: string;
+    label: string;
+    kind: string;
+    ref: string;
+    oldCommit: string | null;
+    newCommit: string | null;
+    advanced: boolean;
+    changedFiles: string[];
+    skills: string[];
+    targets: ExternalTargetMutation[];
+  }[];
+  historyEntry?: HistoryRecord | null;
+}
+
+export interface ExternalSourceRemoveResponse {
+  ok: boolean;
+  dryRun: boolean;
+  uninstall: boolean;
+  removedSource: {
+    id: string;
+    label: string;
+    kind: string;
+    skills: string[];
+  };
+  targets: ExternalTargetMutation[];
+  historyEntry?: HistoryRecord | null;
 }

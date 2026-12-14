@@ -47,6 +47,7 @@ import {
   deriveDefaultAgentIdsFromDetections,
   detectAgent,
   displayHomePath,
+  findAgent,
   findPromptAgent,
   findSkillLocation,
   resolveInstructionPath,
@@ -54,6 +55,12 @@ import {
   resolveLocationPath,
   userHome,
 } from "../../../scripts/agent-registry.mjs";
+import {
+  addExternalSource,
+  listExternalSources,
+  removeExternalSource,
+  updateExternalSources,
+} from "../../../scripts/skill-external-sources.mjs";
 import {
   buildEnrichedCatalogAndSkills,
   executeRoutedSkillPlan,
@@ -218,6 +225,7 @@ export function buildSnapshot() {
   }));
 
   const history = loadHistoryRecords().map(publicHistoryView);
+  const externalSources = listExternalSources({ home });
   const bRoot = backupRoot();
   return {
     scannedAt: new Date().toISOString(),
@@ -232,6 +240,7 @@ export function buildSnapshot() {
     agents,
     sharedPrompts,
     defaultAgents,
+    externalSources,
     history,
   };
 }
@@ -942,5 +951,234 @@ export function revealInFileManager(payload = {}) {
     openedPath: resolve(openedPath),
     mode,
     fallbackParent,
+  };
+}
+
+function normalizeExternalApiScope(payload = {}) {
+  const rawAgentIds = payload.agentIds ?? payload.agents ?? null;
+  let agents = null;
+  if (rawAgentIds !== null && rawAgentIds !== undefined) {
+    if (!Array.isArray(rawAgentIds)) {
+      throw httpError(400, "agentIds 必须是数组", "bad_request");
+    }
+    agents = rawAgentIds.map((id) => {
+      if (typeof id !== "string" || !findAgent(id)) {
+        throw httpError(400, `未知 Agent: ${String(id)}`, "bad_request");
+      }
+      return id;
+    });
+  }
+
+  let skills = null;
+  if (payload.skills !== undefined && payload.skills !== null && payload.skills !== "") {
+    const rawList = Array.isArray(payload.skills)
+      ? payload.skills
+      : typeof payload.skills === "string"
+        ? payload.skills.split(",").map((s) => s.trim()).filter(Boolean)
+        : null;
+    if (!rawList) {
+      throw httpError(400, "skills 必须是字符串数组或逗号分隔字符串", "bad_request");
+    }
+    for (const name of rawList) validateSkillEntryName(name);
+    skills = rawList.length > 0 ? [...new Set(rawList)] : null;
+  }
+
+  let projectDir = null;
+  if (payload.projectDir !== undefined && payload.projectDir !== null && String(payload.projectDir).trim() !== "") {
+    if (typeof payload.projectDir !== "string" || payload.projectDir.includes("\0")) {
+      throw httpError(400, "非法 projectDir 参数", "bad_request");
+    }
+    projectDir = payload.projectDir.trim();
+  }
+
+  if (projectDir !== null && agents !== null) {
+    throw httpError(400, "projectDir 与 agentIds 不能同时指定", "bad_request");
+  }
+
+  let ref = null;
+  if (payload.ref !== undefined && payload.ref !== null && String(payload.ref).trim() !== "") {
+    if (typeof payload.ref !== "string" || /[\0\r\n\s]/.test(payload.ref.trim()) || payload.ref.trim().startsWith("-")) {
+      throw httpError(400, "非法 Git ref 参数", "bad_request");
+    }
+    ref = payload.ref.trim();
+  }
+
+  return { agents, skills, projectDir, ref };
+}
+
+export function getExternalSources() {
+  return {
+    ok: true,
+    sources: listExternalSources({ home: userHome() }),
+  };
+}
+
+export function previewExternalSourceApi(payload = {}) {
+  if (!payload || typeof payload.source !== "string" || !payload.source.trim()) {
+    throw httpError(400, "缺少外部技能源地址或路径 source", "bad_request");
+  }
+  const { agents, skills, projectDir, ref } = normalizeExternalApiScope(payload);
+  try {
+    const res = addExternalSource({
+      source: payload.source.trim(),
+      ref,
+      skills,
+      agents,
+      projectDir,
+      dryRun: true,
+      home: userHome(),
+    });
+    return {
+      ok: Boolean(!res.blocked && res.ok),
+      blocked: Boolean(res.blocked),
+      dryRun: true,
+      source: res.source,
+      candidates: res.candidates,
+      doctor: res.doctor,
+      targets: res.targets,
+    };
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+}
+
+export function addExternalSourceApi(payload = {}) {
+  if (!payload || typeof payload.source !== "string" || !payload.source.trim()) {
+    throw httpError(400, "缺少外部技能源地址或路径 source", "bad_request");
+  }
+  const { agents, skills, projectDir, ref } = normalizeExternalApiScope(payload);
+  let res;
+  try {
+    res = addExternalSource({
+      source: payload.source.trim(),
+      ref,
+      skills,
+      agents,
+      projectDir,
+      dryRun: false,
+      home: userHome(),
+    });
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+
+  if (res.blocked) {
+    throw httpError(
+      409,
+      "安装前静态体检未通过（存在重名冲突或元数据阻断），未写入任何目标目录",
+      "conflict",
+      {
+        ok: false,
+        blocked: true,
+        source: res.source,
+        candidates: res.candidates,
+        doctor: res.doctor,
+        targets: [],
+      },
+    );
+  }
+
+  const createdCount = res.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
+  const historyEntry = appendHistoryEntry({
+    verb: "external-add",
+    summary: `接入外部技能源 ${res.source.label}（${res.installedSkills.join(", ")}） → +${createdCount} 副本`,
+    restorable: false,
+  });
+
+  return {
+    ...res,
+    historyEntry,
+  };
+}
+
+export function updateExternalSourcesApi(payload = {}) {
+  if (payload?.dryRun !== undefined && typeof payload.dryRun !== "boolean") {
+    throw httpError(400, "dryRun 必须是布尔值", "bad_request");
+  }
+  const sourceId =
+    payload?.sourceId !== undefined && payload?.sourceId !== null && String(payload.sourceId).trim() !== ""
+      ? String(payload.sourceId).trim()
+      : null;
+  const { agents, skills, projectDir } = normalizeExternalApiScope(payload ?? {});
+  const dryRun = Boolean(payload?.dryRun);
+
+  let res;
+  try {
+    res = updateExternalSources({
+      sourceId,
+      skills,
+      agents,
+      projectDir,
+      dryRun,
+      home: userHome(),
+    });
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+
+  let historyEntry = null;
+  if (!dryRun && res.sources.length > 0) {
+    const updatedCount = res.sources.reduce(
+      (acc, s) => acc + s.targets.reduce((n, t) => n + t.repaired.length + t.created.length, 0),
+      0,
+    );
+    const protectedCount = res.sources.reduce(
+      (acc, s) => acc + s.targets.reduce((n, t) => n + t.skippedConflict.length, 0),
+      0,
+    );
+    historyEntry = appendHistoryEntry({
+      verb: "external-update",
+      summary: `检查并更新 ${res.sources.length} 个外部 Git 技能源（更新 ${updatedCount} 处${protectedCount ? `，保护跳过 ${protectedCount} 处本地改动` : ""}）`,
+      restorable: false,
+    });
+  }
+
+  return {
+    ...res,
+    historyEntry,
+  };
+}
+
+export function removeExternalSourceApi(payload = {}) {
+  if (!payload || typeof payload.sourceId !== "string" || !payload.sourceId.trim()) {
+    throw httpError(400, "缺少外部技能源标识 sourceId", "bad_request");
+  }
+  if (payload.uninstall !== undefined && typeof payload.uninstall !== "boolean") {
+    throw httpError(400, "uninstall 必须是布尔值", "bad_request");
+  }
+  if (payload.dryRun !== undefined && typeof payload.dryRun !== "boolean") {
+    throw httpError(400, "dryRun 必须是布尔值", "bad_request");
+  }
+  const { agents, projectDir } = normalizeExternalApiScope(payload);
+  const dryRun = Boolean(payload.dryRun);
+  const uninstall = Boolean(payload.uninstall);
+
+  let res;
+  try {
+    res = removeExternalSource({
+      sourceId: payload.sourceId.trim(),
+      uninstall,
+      agents,
+      projectDir,
+      dryRun,
+      home: userHome(),
+    });
+  } catch (err) {
+    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+  }
+
+  let historyEntry = null;
+  if (!dryRun) {
+    const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
+    historyEntry = appendHistoryEntry({
+      verb: "external-remove",
+      summary: `解绑外部技能源 ${res.removedSource.label}${uninstall ? `（同步清理 ${removedCount} 个未修改副本）` : ""}`,
+      restorable: false,
+    });
+  }
+
+  return {
+    ...res,
+    historyEntry,
   };
 }

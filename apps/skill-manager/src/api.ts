@@ -1,5 +1,11 @@
 import type {
   CopyRef,
+  ExternalDoctorReport,
+  ExternalSourceAddResponse,
+  ExternalSourcePreviewResponse,
+  ExternalSourceRecord,
+  ExternalSourceRemoveResponse,
+  ExternalSourceUpdateResponse,
   FileDiff,
   FixIssueResponse,
   ForeignAdoptResponse,
@@ -21,6 +27,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly currentSha256?: string | null,
+    readonly doctor?: ExternalDoctorReport,
   ) {
     super(message);
   }
@@ -42,7 +49,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    throw new ApiError(err.error ?? `HTTP ${res.status}`, res.status, err.code, err.currentSha256);
+    throw new ApiError(err.error ?? `HTTP ${res.status}`, res.status, err.code, err.currentSha256, err.doctor);
   }
   return (await res.json()) as T;
 }
@@ -122,4 +129,33 @@ export const api = {
   writePrompt: (body: { agentId: string; fileId: string; content: string; baseSha256: string | null }) =>
     call<PromptContent>("PUT", "/api/prompts", body),
   revealPath: (body: RevealTarget) => call<RevealResponse>("POST", "/api/fs/reveal", body),
+  listSources: () => call<{ ok: boolean; sources: ExternalSourceRecord[] }>("GET", "/api/sources"),
+  previewExternalSource: (body: {
+    source: string;
+    ref?: string;
+    skills?: string[];
+    agentIds?: string[];
+    projectDir?: string;
+  }) => call<ExternalSourcePreviewResponse>("POST", "/api/sources/preview", body),
+  addExternalSource: (body: {
+    source: string;
+    ref?: string;
+    skills?: string[];
+    agentIds?: string[];
+    projectDir?: string;
+  }) => call<ExternalSourceAddResponse>("POST", "/api/sources/add", body),
+  updateExternalSources: (body: {
+    sourceId?: string;
+    skills?: string[];
+    agentIds?: string[];
+    projectDir?: string;
+    dryRun?: boolean;
+  }) => call<ExternalSourceUpdateResponse>("POST", "/api/sources/update", body),
+  removeExternalSource: (body: {
+    sourceId: string;
+    uninstall?: boolean;
+    agentIds?: string[];
+    projectDir?: string;
+    dryRun?: boolean;
+  }) => call<ExternalSourceRemoveResponse>("POST", "/api/sources/remove", body),
 };

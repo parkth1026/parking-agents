@@ -316,3 +316,50 @@ test("按「已退役」状态筛选同时展示无改动与含本地改动的�
     sb.cleanup();
   }
 });
+
+test("Issue #272: 添加外部技能抽屉执行安装前静态体检预览、确认安装并在已接入外部源卡片移除", async ({ page }) => {
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  const extDir = join(home, "sample-ext-source");
+  mkdirSync(join(extDir, "scripts"), { recursive: true });
+  writeFileSync(
+    join(extDir, "SKILL.md"),
+    "---\nname: ext-e2e-demo\ndescription: E2E external skill fixture\n---\n# Demo\nCalls AskUserQuestion here.\n",
+  );
+  writeFileSync(join(extDir, "scripts", "demo.sh"), "#!/usr/bin/env sh\necho hi\n");
+
+  let srv;
+  try {
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.goto(srv.url);
+
+    await page.getByRole("button", { name: "添加外部技能" }).first().click();
+    await expect(page.getByText("添加外部技能源与安装前体检")).toBeVisible();
+
+    await page.getByPlaceholder(/owner\/repo/).fill(extDir);
+    await page.getByRole("button", { name: "1. 体检预览" }).click();
+
+    await expect(page.getByText("安装前静态体检报告")).toBeVisible();
+    await expect(page.getByText("元数据合法")).toBeVisible();
+    await expect(page.getByText("AskUserQuestion")).toBeVisible();
+    await expect(page.getByText("scripts/demo.sh")).toBeVisible();
+
+    await page.getByRole("button", { name: "2. 确认安装" }).click();
+    await expect(page.getByText("外部技能安装完成")).toBeVisible();
+    await page.getByRole("button", { name: "完成", exact: true }).click();
+
+    expect(existsSync(join(home, ".agents", "skills", "ext-e2e-demo", ".skill-receipt.json"))).toBe(true);
+
+    const extSection = page.getByRole("region", { name: "已接入外部技能源" });
+    await expect(extSection).toBeVisible();
+    await expect(extSection.getByText("ext-e2e-demo").first()).toBeVisible();
+
+    await extSection.getByRole("button", { name: "移除" }).click();
+    await expect(page.getByText(/已移除外部源登记/)).toBeVisible();
+    expect(existsSync(join(home, ".agents", "skills", "ext-e2e-demo"))).toBe(false);
+  } finally {
+    if (srv) await new Promise((done) => srv.server.close(done));
+    sb.cleanup();
+  }
+});

@@ -36,6 +36,12 @@ import { copyBatch } from "./skill-install-batch.mjs";
 import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt, resolveSkillDir } from "./skill-install-copy.mjs";
 import { SETS, discoverRepoSkills, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
+import {
+  addExternalSource,
+  listExternalSources,
+  removeExternalSource,
+  updateExternalSources,
+} from "./skill-external-sources.mjs";
 
 export { runDoctor };
 import {
@@ -73,7 +79,16 @@ function usageText() {
   install     安装或按档同步本仓受管技能副本（按目标 Agent 自动物理路径去重）
               选项: --agents <a,b>  --skills <s1,s2>  --set <default|progress|all>
                     --only <分类>   --target <目标>   --dry-run  --json
-  remove      移除本仓受管技能副本（别名: uninstall；保留外来项与本地修改）
+  add         从外部技能源（owner/repo、Git URL、本地目录、.zip/.skill）体检并安装外部技能
+              用法: pskills add <source> [--ref <ref>] [--skill <s1,s2>]
+                    [--agents <a,b> | --target <目标> | --project <项目目录>] [--dry-run] [--json]
+  update      拉取已登记外部 Git 技能源的最新远端提交并安全升级（自动保护本地已修改副本）
+              选项: --source <id>  --skills <s1,s2>  --agents <a,b>  --target <目标>
+                    --project <项目目录>  --dry-run  --json
+  source      查看或解绑已登记外部技能源
+              用法: pskills source list [--json]
+                    pskills source remove <id> [--uninstall] [--dry-run] [--json]
+  remove      移除本仓或外部受管技能副本（别名: uninstall；保留外来项与本地修改）
               选项: --skills <s1,s2>  --agents <a,b>  --target <目标>  --all  --dry-run  --json
   adopt       只读预览或无损接管外来技能目录/软链为独立受管副本（绝不改动软链外部源目录）
               选项: --skills <s1,s2>  --target <目标>  --dry-run  --json
@@ -81,7 +96,7 @@ function usageText() {
               选项: --agents <a,b>  --skills <s1,s2>  --json
   doctor      跨宿主全量健康诊断（重复读取、外来条目/软链、本地漂移、已退役副本）
               选项: --json
-  list        列出本仓可用技能与套档分布
+  list        列出本仓可用技能、外部委托与用户已接入外部技能源
               选项: --set <default|progress|all>  --json
   ui          启动本地回环图形化管理工作台（127.0.0.1）
               选项: --port <0-65535>  --no-open  --rebuild  --build-only
@@ -276,6 +291,7 @@ export function runList({ set = null, home = userHome() } = {}) {
     categories,
     skills: filtered,
     delegated: catalog.delegated ?? [],
+    externalSources: listExternalSources({ home }),
   };
 }
 
@@ -295,6 +311,14 @@ function printListHuman(report, explicitSet) {
       const detLabel = d.detected ? `本机已探测 (${d.detectedDisplay})` : "本机未探测";
       console.log(`  ${d.name.padEnd(28)} [delegated · ${detLabel}] ${d.url}`);
       if (d.installHint) console.log(`    ↳ ${d.installHint}`);
+    }
+  }
+  if (report.externalSources?.length) {
+    console.log(`\n已接入外部技能源 (${report.externalSources.length} 项):`);
+    for (const src of report.externalSources) {
+      const ver = src.commit ? src.commit.slice(0, 12) : src.kind;
+      const skillNames = (src.skills ?? []).map((s) => s.name).join(", ");
+      console.log(`  ${src.id.padEnd(28)} [${src.kind} · ${ver}] ${src.label} (${skillNames})`);
     }
   }
   if (explicitSet) {
@@ -841,6 +865,9 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
   };
 
   const delegated = resolveDelegatedSkills(home).filter((d) => !skillFilter || skillFilter.has(d.name));
+  const externalSources = listExternalSources({ home }).filter(
+    (src) => !skillFilter || (src.skills ?? []).some((sk) => skillFilter.has(sk.name)),
+  );
 
   recordCliLocator({ repoRoot, home });
   return {
@@ -851,6 +878,7 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
     agents: selectedAgents,
     locations,
     delegated,
+    externalSources,
   };
 }
 
@@ -870,10 +898,101 @@ function printStatusHuman(report) {
       console.log(`  ${d.name.padEnd(28)} [delegated · ${detLabel}] — ${d.installHint}`);
     }
   }
+  if (report.externalSources?.length) {
+    console.log(`已接入外部技能源 (${report.externalSources.length}):`);
+    for (const src of report.externalSources) {
+      const ver = src.commit ? src.commit.slice(0, 12) : src.kind;
+      console.log(`  ${src.id.padEnd(28)} [${src.kind} · ${ver}] ${src.label}`);
+    }
+  }
+}
+
+function printExternalAddHuman(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  const src = report.source;
+  const ver = src.commit ? ` @ ${src.commit.slice(0, 12)}` : "";
+  console.log(`${prefix}外部技能源: ${src.label} (${src.kind}${ver})`);
+  if (report.doctor) {
+    console.log(
+      `  安装前静态体检: ${report.doctor.status.toUpperCase()}（候选 ${report.doctor.summary.totalCandidates} / 阻断 ${report.doctor.summary.blockers} / 提示 ${report.doctor.summary.warnings}）`,
+    );
+    for (const col of report.doctor.collisions ?? []) {
+      console.error(`    ✗ 冲突阻断 [${col.kind}]: ${col.name}${col.targetDisplay ? ` (${col.targetDisplay})` : ""}`);
+    }
+    for (const sk of report.doctor.skills ?? []) {
+      for (const err of sk.frontmatter.errors ?? []) {
+        console.error(`    ✗ ${sk.name} frontmatter: ${err}`);
+      }
+      for (const warn of sk.frontmatter.warnings ?? []) {
+        console.log(`    ! ${sk.name} frontmatter: ${warn}`);
+      }
+    }
+    if ((report.doctor.toolNameWarnings?.length ?? 0) > 0) {
+      console.log(`    ! 检出 ${report.doctor.toolNameWarnings.length} 处宿主私有工具名调用提示`);
+    }
+    if ((report.doctor.executables?.length ?? 0) > 0) {
+      console.log(
+        `    ! 携带可执行脚本/二进制 (${report.doctor.executables.length}): ${report.doctor.executables.map((e) => `${e.path}[${e.format}]`).join(", ")}`,
+      );
+    }
+  }
+  if (report.blocked) {
+    console.error(`${prefix}✗ 安装已被静态体检阻断，目标目录未做任何写入。`);
+    return;
+  }
+  for (const t of report.targets ?? []) {
+    const parts = [];
+    if (t.created.length) parts.push(`+${t.created.length} ${report.dryRun ? "将新建" : "新建"}`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
+    if (t.kept.length) parts.push(`${t.kept.length} 保持`);
+    if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过 (${t.skippedConflict.join(", ")})`);
+    console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+  }
+}
+
+function printExternalUpdateHuman(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  if (!report.sources?.length) {
+    console.log(`${prefix}当前无已登记的外部 Git 技能源需要更新。`);
+    return;
+  }
+  for (const src of report.sources) {
+    const revNote = src.advanced
+      ? `${(src.oldCommit ?? "").slice(0, 8)} -> ${(src.newCommit ?? "").slice(0, 8)}`
+      : `已是最新 ${(src.newCommit ?? "").slice(0, 8)}`;
+    console.log(`${prefix}${src.label} (${src.id}) [${revNote}]`);
+    for (const t of src.targets ?? []) {
+      const parts = [];
+      if (t.repaired.length) parts.push(`${t.repaired.length} 更新 (${t.repaired.join(", ")})`);
+      if (t.created.length) parts.push(`+${t.created.length} 新建`);
+      if (t.kept.length) parts.push(`${t.kept.length} 保持`);
+      if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过 (${t.skippedConflict.join(", ")})`);
+      console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+    }
+  }
+}
+
+function printSourceListHuman(sources) {
+  if (!sources.length) {
+    console.log("当前未登记任何外部技能源。");
+    return;
+  }
+  console.log(`已接入外部技能源 (${sources.length}):`);
+  for (const s of sources) {
+    const ver = s.commit ? `${s.ref ?? "HEAD"}@${s.commit.slice(0, 10)}` : s.kind;
+    const skillNames = (s.skills ?? []).map((sk) => sk.name).join(", ");
+    console.log(`  ${s.id}  [${ver}]  ${s.label}  → 技能: ${skillNames}`);
+  }
 }
 
 function parseSubcommandFlags(sub, rest) {
   const opts = {
+    positionals: [],
+    sourceInput: null,
+    sourceId: null,
+    ref: null,
+    projectDir: null,
+    uninstall: false,
     agents: null,
     skills: null,
     set: null,
@@ -893,18 +1012,28 @@ function parseSubcommandFlags(sub, rest) {
     };
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--json") opts.json = true;
-    else if (arg === "--dry-run" && ["install", "remove", "adopt"].includes(sub)) opts.dryRun = true;
-    else if (arg === "--all" && sub === "remove") opts.all = true;
-    else if (arg === "--agents" && ["install", "remove", "status"].includes(sub)) {
+    else if (arg === "--dry-run" && ["install", "remove", "adopt", "add", "update", "source"].includes(sub)) {
+      opts.dryRun = true;
+    } else if (arg === "--all" && sub === "remove") opts.all = true;
+    else if (arg === "--uninstall" && sub === "source") opts.uninstall = true;
+    else if (arg === "--ref" && sub === "add") opts.ref = nextVal();
+    else if (arg === "--source" && sub === "update") opts.sourceId = nextVal();
+    else if (arg === "--project" && ["add", "update", "source"].includes(sub)) opts.projectDir = nextVal();
+    else if (arg === "--agents" && ["install", "remove", "status", "add", "update", "source"].includes(sub)) {
       opts.agents = parseAgentList(nextVal());
-    } else if (arg === "--skills" && ["install", "remove", "adopt", "status"].includes(sub)) {
+    } else if (
+      (arg === "--skills" && ["install", "remove", "adopt", "status", "add", "update"].includes(sub)) ||
+      (arg === "--skill" && ["add", "update"].includes(sub))
+    ) {
       opts.skills = parseSkillList(nextVal());
     } else if (arg === "--set" && ["install", "list"].includes(sub)) {
       opts.set = nextVal();
     } else if (arg === "--only" && sub === "install") {
       opts.only = nextVal();
-    } else if (arg === "--target" && ["install", "remove", "adopt"].includes(sub)) {
+    } else if (arg === "--target" && ["install", "remove", "adopt", "add", "update", "source"].includes(sub)) {
       opts.target = nextVal();
+    } else if (!arg.startsWith("-") && ["add", "source"].includes(sub)) {
+      opts.positionals.push(arg);
     } else {
       throw new CliUsageError(`子命令 '${sub}' 不支持参数: ${arg}`);
     }
@@ -914,7 +1043,7 @@ function parseSubcommandFlags(sub, rest) {
 
 export function main(argv = process.argv.slice(2)) {
   if (argv.length === 0) {
-    console.error("ERROR: 请指定子命令（如 install / remove / status / doctor / list / ui）");
+    console.error("ERROR: 请指定子命令（如 install / add / update / source / remove / status / doctor / list / ui）");
     console.error(usageText());
     return 2;
   }
@@ -945,7 +1074,7 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   const normalizedSub = first === "uninstall" ? "remove" : first;
-  if (!["install", "remove", "adopt", "status", "doctor", "list"].includes(normalizedSub)) {
+  if (!["install", "remove", "adopt", "status", "doctor", "list", "add", "update", "source"].includes(normalizedSub)) {
     console.error(`ERROR: 未知子命令 '${first}'`);
     console.error(usageText());
     return 2;
@@ -965,6 +1094,67 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (normalizedSub === "add") {
+      if (opts.positionals.length !== 1) {
+        throw new CliUsageError("用法: pskills add <owner/repo | Git-URL | 目录 | .zip/.skill> [选项]");
+      }
+      const report = addExternalSource({
+        source: opts.positionals[0],
+        ref: opts.ref,
+        skills: opts.skills,
+        agents: opts.agents,
+        target: opts.target,
+        projectDir: opts.projectDir,
+        dryRun: opts.dryRun,
+      });
+      if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot });
+      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      else printExternalAddHuman(report);
+      return report.ok && !report.blocked ? 0 : 1;
+    }
+
+    if (normalizedSub === "update") {
+      const report = updateExternalSources({
+        sourceId: opts.sourceId,
+        skills: opts.skills,
+        agents: opts.agents,
+        target: opts.target,
+        projectDir: opts.projectDir,
+        dryRun: opts.dryRun,
+      });
+      if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot });
+      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      else printExternalUpdateHuman(report);
+      return report.ok ? 0 : 1;
+    }
+
+    if (normalizedSub === "source") {
+      const action = opts.positionals[0];
+      if (action === "list" && opts.positionals.length === 1) {
+        const sources = listExternalSources();
+        const report = { schemaVersion: 1, ok: true, command: "source-list", sources };
+        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        else printSourceListHuman(sources);
+        return 0;
+      }
+      if ((action === "remove" || action === "rm") && opts.positionals.length === 2) {
+        const report = removeExternalSource({
+          sourceId: opts.positionals[1],
+          uninstall: opts.uninstall,
+          agents: opts.agents,
+          target: opts.target,
+          projectDir: opts.projectDir,
+          dryRun: opts.dryRun,
+        });
+        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        else {
+          const prefix = report.dryRun ? "[DRY-RUN] " : "";
+          console.log(`${prefix}已解绑外部技能源: ${report.removedSource.label} (${report.removedSource.id})`);
+        }
+        return report.ok ? 0 : 1;
+      }
+      throw new CliUsageError("用法: pskills source list [--json] | pskills source remove <id> [--uninstall] [--dry-run] [--json]");
+    }
     if (normalizedSub === "list") {
       const report = runList({ set: opts.set });
       if (opts.json) console.log(JSON.stringify(report, null, 2));

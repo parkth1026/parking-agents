@@ -417,6 +417,8 @@ function preservedFilesFor(receiptSource, root = repoRoot) {
 
 const isAdoptedLocal = (receipt) =>
   Boolean(receipt?.source?.startsWith("local:") && receipt?.sourceRef === "adopted");
+const isExternalManaged = (receipt) =>
+  typeof receipt?.source === "string" && receipt.source.startsWith("external:");
 
 // Pass one new Map per read-only refresh across all target locations.
 // Mutations never accept that cache.
@@ -431,15 +433,18 @@ export function inspect(targetRoot, name, skill = null, cache, { root } = {}) {
     const kind = entryKind(installDir);
     const receipt = kind === "dir" ? readReceipt(installDir) : null;
     const standaloneLocal = !skill && isAdoptedLocal(receipt);
+    const standaloneExternal = !skill && isExternalManaged(receipt);
+    const standalone = standaloneLocal || standaloneExternal;
     const selected = (receipt?.included?.length || receipt?.excluded?.length) && receipt.source === skill?.source
       ? { ...skill, previousIncludes: receipt.included, previousExcludes: receipt.excluded } : skill;
-    const src = standaloneLocal
+    const src = standalone
       ? {}
       : skill && overlapsSource(targetRoot, skill)
         ? { error: "source and installation overlap" } : sourceManifest(selected, cache);
     st.publication = src;
     st.sourceArtifact = src.error ? null : (src.artifact ?? null);
     if (standaloneLocal) st.localAdopted = true;
+    if (standaloneExternal) st.externalManaged = true;
     if (src.delegated) return { ...st, kind: "delegated", state: "delegated", allowedActions: [] };
     if (kind === "absent") {
       st.states.push(DRIFT.MISSING);
@@ -492,7 +497,7 @@ function compare(st, skill, actual, root = repoRoot) {
   if (st.unknown.length) st.states.push(DRIFT.UNKNOWN_FILES);
   st.localChanged = st.states.length > 0;
   if (skill && (skill.source !== receipt.source || skill.name !== st.name)) st.sourceMismatch = skill.source;
-  if (!skill && isAdoptedLocal(receipt)) {
+  if (!skill && (isAdoptedLocal(receipt) || isExternalManaged(receipt))) {
     st.aligned = !st.localChanged && !actual.irregular.length && !actual.busy.length;
     return;
   }
@@ -1033,11 +1038,14 @@ function isPosixExecutable(srcPath) {
   try {
     const st = statSync(srcPath);
     if ((st.mode & 0o111) !== 0) return true;
-    if (st.size < 4) return false;
+    if (st.size < 2) return false;
     const fd = openSync(srcPath, "r");
     try {
+      const len = Math.min(4, st.size);
       const head = Buffer.alloc(4);
-      readSync(fd, head, 0, 4, 0);
+      readSync(fd, head, 0, len, 0);
+      if (head[0] === 0x23 && head[1] === 0x21) return true;
+      if (len < 4) return false;
       if (head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46) return true;
       const m = head.readUInt32BE(0);
       if (m === 0xfeedface || m === 0xcefaedfe || m === 0xfeedfacf || m === 0xcffaedfe || m === 0xcafebabe) return true;
@@ -1436,8 +1444,8 @@ export function archiveSkill({ targetRoot, hosts, host, name, backupDest = null,
   return withLock(targetRoot, name, () => {
     const st = inspect(targetRoot, name, null, undefined, { root });
     if (expectedPreview !== undefined && st.preview !== expectedPreview) return stale(name);
-    if (st.kind !== "managed" || (!st.retired && !st.localAdopted)) {
-      return { name, action: "blocked", reasons: ["仅已退役或本地接管的受管副本可执行备份归档"] };
+    if (st.kind !== "managed" || (!st.retired && !st.localAdopted && !st.externalManaged)) {
+      return { name, action: "blocked", reasons: ["仅已退役、本地接管或外部源受管副本可执行备份归档"] };
     }
     if (!st.localChanged && !st.preservedUserFiles?.length) {
       return { name, action: "blocked", reasons: ["无本地修改的退役副本请直接执行卸载"] };

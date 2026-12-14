@@ -11,13 +11,14 @@ import {
   TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
-import { api } from "~/api";
+import { ApiError, api } from "~/api";
 import { copyLabels } from "~/model";
 import { CopyDetails } from "~/components/CopyDetails";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
+import { Input } from "~/components/ui/input";
 import {
   Dialog,
   DialogDescription,
@@ -53,6 +54,9 @@ import {
 } from "~/model";
 import type {
   AgentInfo,
+  ExternalDoctorCollision,
+  ExternalSourceAddResponse,
+  ExternalSourcePreviewResponse,
   ForeignInspectKind,
   ForeignInspectResponse,
   PlanRequestState,
@@ -1620,6 +1624,420 @@ export function ForeignSkillSheet({
               {busyAction === "adopt" ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
               接管为独立副本
             </Button>
+          )}
+        </SheetFooter>
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+function formatCollisionReason(col: ExternalDoctorCollision): string {
+  if (col.kind === "builtin") {
+    return `${col.name} 与本仓内置/委托技能（${col.builtInName ?? col.name}）重名冲突`;
+  }
+  if (col.kind === "duplicate-in-source") {
+    return `${col.name} 在当前外部源内出现重复技能标识`;
+  }
+  return `${col.name} 在目标目录 ${col.targetDisplay ?? col.target ?? ""} 已被其他来源占用（${col.existingSource ?? "未知来源"}）`;
+}
+
+export function ExternalSourceSheet({
+  selectedAgents,
+  model,
+  onClose,
+  onApplied,
+}: {
+  selectedAgents: string[];
+  model: WorkspaceModel;
+  onClose: () => void;
+  onApplied: () => Promise<void>;
+}) {
+  const [sourceInput, setSourceInput] = useState("");
+  const [refInput, setRefInput] = useState("");
+  const [skillsInput, setSkillsInput] = useState("");
+  const [scopeMode, setScopeMode] = useState<"global" | "project">("global");
+  const [projectDirInput, setProjectDirInput] = useState("");
+  const [preview, setPreview] = useState<ExternalSourcePreviewResponse | null>(null);
+  const [installedRes, setInstalledRes] = useState<ExternalSourceAddResponse | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  const buildPayload = () => {
+    const skills = skillsInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      source: sourceInput.trim(),
+      ...(refInput.trim() ? { ref: refInput.trim() } : {}),
+      ...(skills.length > 0 ? { skills } : {}),
+      ...(scopeMode === "project"
+        ? { projectDir: projectDirInput.trim() }
+        : { agentIds: selectedAgents }),
+    };
+  };
+
+  const resetPreview = () => {
+    setPreview(null);
+    setInstalledRes(null);
+    setErrorMsg(null);
+  };
+
+  const handleRunPreview = async () => {
+    if (!sourceInput.trim()) {
+      setErrorMsg("请输入外部技能源（owner/repo、Git URL、本地文件夹路径或 .zip/.skill 文件路径）");
+      return;
+    }
+    if (scopeMode === "project" && !projectDirInput.trim()) {
+      setErrorMsg("选择项目作用域时，请填写目标项目根目录路径");
+      return;
+    }
+    if (scopeMode === "global" && selectedAgents.length === 0) {
+      setErrorMsg("全局作用域下请先在右上角勾选至少 1 个目标 Agent");
+      return;
+    }
+    setLoadingPreview(true);
+    setErrorMsg(null);
+    setInstalledRes(null);
+    try {
+      const res = await api.previewExternalSource(buildPayload());
+      setPreview(res);
+    } catch (err) {
+      setPreview(null);
+      setErrorMsg((err as Error).message);
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleConfirmInstall = async () => {
+    if (!preview || preview.doctor.blocked) return;
+    setInstalling(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.addExternalSource(buildPayload());
+      setInstalledRes(res);
+      await onApplied();
+    } catch (err) {
+      if (err instanceof ApiError && err.doctor && preview) {
+        setPreview({ ...preview, ok: false, blocked: err.doctor.blocked, doctor: err.doctor });
+      }
+      setErrorMsg((err as Error).message);
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const busy = loadingPreview || installing;
+  const doctor = preview?.doctor ?? null;
+
+  return (
+    <Sheet
+      open={true}
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <SheetPopup
+        side="right"
+        className="sm:max-w-[640px] w-[640px] gap-0 bg-white"
+        initialFocus={titleRef}
+      >
+        <SheetHeader className="border-b border-[#eae8e2]">
+          <SheetTitle ref={titleRef} tabIndex={-1} className="outline-none">
+            添加外部技能源与安装前体检
+          </SheetTitle>
+          <SheetDescription>
+            支持 GitHub <code className="path">owner/repo</code>、完整 Git URL、本机目录与{" "}
+            <code className="path">.zip</code> / <code className="path">.skill</code>{" "}
+            归档包；远端提交缓存于用户目录，绝不污染本仓工作树。
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-auto p-4 flex flex-col gap-3.5 text-xs">
+          <div className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-3.5 flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <label className="font-medium text-[#1a1918]">
+                外部技能源地址或本地路径 <span className="text-[#c83e37]">*</span>
+              </label>
+              <Input
+                value={sourceInput}
+                disabled={busy || Boolean(installedRes)}
+                onChange={(e) => {
+                  setSourceInput(e.target.value);
+                  resetPreview();
+                }}
+                placeholder="例如: owner/repo、https://github.com/org/skills.git、D:\skills\my-pack 或 ./demo.skill"
+                className="h-9 bg-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-[#1a1918]">Git 引用（可选 --ref）</label>
+                <Input
+                  value={refInput}
+                  disabled={busy || Boolean(installedRes)}
+                  onChange={(e) => {
+                    setRefInput(e.target.value);
+                    resetPreview();
+                  }}
+                  placeholder="分支、Tag 或 Commit SHA（默认 HEAD）"
+                  className="h-8 bg-white"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-[#1a1918]">指定子技能（可选 --skill）</label>
+                <Input
+                  value={skillsInput}
+                  disabled={busy || Boolean(installedRes)}
+                  onChange={(e) => {
+                    setSkillsInput(e.target.value);
+                    resetPreview();
+                  }}
+                  placeholder="逗号分隔，留空则安装源内全部技能"
+                  className="h-8 bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="font-medium text-[#1a1918]">写入作用域</label>
+              <Tabs
+                value={scopeMode}
+                onValueChange={(val) => {
+                  if (!busy && !installedRes) {
+                    setScopeMode(val as "global" | "project");
+                    resetPreview();
+                  }
+                }}
+              >
+                <TabsList className="bg-[#e8e6df]">
+                  <TabsTrigger value="global" disabled={busy || Boolean(installedRes)}>
+                    全局已选 Agent（{selectedAgents.length} 个 · {model.targets.length} 处）
+                  </TabsTrigger>
+                  <TabsTrigger value="project" disabled={busy || Boolean(installedRes)}>
+                    指定项目 .agents/skills
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+              {scopeMode === "project" ? (
+                <Input
+                  value={projectDirInput}
+                  disabled={busy || Boolean(installedRes)}
+                  onChange={(e) => {
+                    setProjectDirInput(e.target.value);
+                    resetPreview();
+                  }}
+                  placeholder="输入目标项目根目录绝对路径（将写入 <项目>/.agents/skills）"
+                  className="h-8 bg-white mt-1"
+                />
+              ) : (
+                <div className="text-[11px] text-muted-foreground">
+                  覆盖宿主：{formatAgentNames(selectedAgents, model.agentById) || "未选择"}
+                </div>
+              )}
+            </div>
+
+            {!installedRes && (
+              <div className="flex justify-end">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="bg-white"
+                  disabled={busy}
+                  onClick={() => void handleRunPreview()}
+                >
+                  {loadingPreview ? <Spinner className="size-3.5" /> : null}
+                  1. 体检预览
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>体检或安装异常</AlertTitle>
+              <AlertDescription>{errorMsg}</AlertDescription>
+            </Alert>
+          )}
+
+          {installedRes && (
+            <Alert variant="info">
+              <CheckIcon className="size-4" />
+              <AlertTitle>外部技能安装完成</AlertTitle>
+              <AlertDescription>
+                已接入 <b>{installedRes.source.label}</b>
+                {installedRes.source.commit ? ` (${installedRes.source.commit.slice(0, 10)})` : ""}，共安装技能：
+                <code className="path ml-1">{installedRes.installedSkills.join(", ")}</code>。
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {preview && doctor && (
+            <div className="flex flex-col gap-3">
+              <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-[13px] text-[#1a1918]">安装前静态体检报告</span>
+                    {doctor.blocked ? (
+                      <ToneBadge tone="bad">阻断 ({doctor.summary.blockers})</ToneBadge>
+                    ) : doctor.status === "warn" ? (
+                      <ToneBadge tone="warn">存在兼容/执行提示 ({doctor.summary.warnings})</ToneBadge>
+                    ) : (
+                      <ToneBadge tone="ok">全部通过</ToneBadge>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-muted-foreground font-mono">
+                    {preview.source.kind.toUpperCase()}
+                    {preview.source.commit ? ` · ${preview.source.commit.slice(0, 12)}` : ""}
+                  </span>
+                </div>
+
+                {doctor.collisions.length > 0 && (
+                  <Alert variant="error">
+                    <AlertTriangleIcon className="size-4" />
+                    <AlertTitle>重名冲突阻断（安装前已拦截，目标零写入）</AlertTitle>
+                    <AlertDescription>
+                      {doctor.collisions.map((c) => (
+                        <div key={`${c.kind}:${c.name}:${c.target ?? ""}`}>{formatCollisionReason(c)}</div>
+                      ))}
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="sec-title">① SKILL.md 元数据校验 ({doctor.skills.length} 个候选技能)</div>
+                  {doctor.skills.map((sk) => (
+                    <div
+                      key={sk.name}
+                      className="rounded-lg bg-[#faf9f6] border border-[#eae8e2] px-2.5 py-2 flex flex-col gap-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <code className="path font-semibold text-[#1a1918]">{sk.name}</code>
+                          {sk.subdir !== "." && (
+                            <span className="text-[11px] text-muted-foreground">({sk.subdir})</span>
+                          )}
+                        </div>
+                        {sk.frontmatter.errors.length > 0 ? (
+                          <ToneBadge tone="bad">SKILL.md 阻断</ToneBadge>
+                        ) : sk.frontmatter.valid ? (
+                          <ToneBadge tone="ok">元数据合法</ToneBadge>
+                        ) : (
+                          <ToneBadge tone="warn">元数据缺失字段</ToneBadge>
+                        )}
+                      </div>
+                      {sk.frontmatter.description && (
+                        <div className="text-[11.5px] text-[#57544f] line-clamp-2">
+                          {sk.frontmatter.description}
+                        </div>
+                      )}
+                      {sk.frontmatter.errors.map((e) => (
+                        <div key={e} className="text-[11px] text-[#c83e37]">
+                          ✗ {e}
+                        </div>
+                      ))}
+                      {sk.frontmatter.warnings.map((w) => (
+                        <div key={w} className="text-[11px] text-[#b45309]">
+                          ! {w}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="sec-title">
+                    ② 跨平台宿主私有工具名扫描 ({doctor.toolNameWarnings.length})
+                  </div>
+                  {doctor.toolNameWarnings.length === 0 ? (
+                    <div className="text-[11.5px] text-muted-foreground">
+                      未检出硬编码的单一宿主私有工具名。
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-[#fde68a] bg-[#fffbeb] p-2.5 flex flex-col gap-1 max-h-36 overflow-auto">
+                      {doctor.toolNameWarnings.map((w, idx) => (
+                        <div key={`${w.skill ?? ""}:${w.file}:${w.line}:${w.tool}:${idx}`} className="text-[11px] text-[#92400e]">
+                          <code className="path">
+                            {w.skill ? `${w.skill}/` : ""}
+                            {w.file}:{w.line}
+                          </code>{" "}
+                          使用了 <b>{w.harness}</b> 私有工具 <code className="path">{w.tool}</code>（跨宿主运行可能降级）
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="sec-title">
+                    ③ 可执行脚本与二进制清单 ({doctor.executables.length})
+                  </div>
+                  {doctor.executables.length === 0 ? (
+                    <div className="text-[11.5px] text-muted-foreground">纯文档技能，未携带脚本或二进制文件。</div>
+                  ) : (
+                    <div className="rounded-lg border border-[#eae8e2] divide-y divide-[#f0efe9] max-h-36 overflow-auto">
+                      {doctor.executables.map((ex) => (
+                        <div
+                          key={`${ex.skill ?? ""}:${ex.path}`}
+                          className="px-2.5 py-1.5 flex items-center justify-between gap-2"
+                        >
+                          <code className="path break-all text-[#1a1918]">
+                            {ex.skill ? `${ex.skill}/` : ""}
+                            {ex.path}
+                          </code>
+                          <ToneBadge tone={ex.kind === "binary" ? "warn" : "info"}>
+                            {ex.kind === "binary" ? "二进制" : "脚本"} · {ex.format}
+                          </ToneBadge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {!doctor.blocked && preview.targets.length > 0 && (
+                <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-2">
+                  <div className="sec-title">目标写入预览 ({preview.targets.length} 处)</div>
+                  {preview.targets.map((t) => (
+                    <div key={t.key} className="flex items-center justify-between gap-2 flex-wrap">
+                      <code className="path font-medium text-[#1a1918]">{t.display}</code>
+                      <div className="flex items-center gap-1.5">
+                        {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
+                        {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
+                        {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
+                        {t.skippedConflict.length > 0 && (
+                          <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <SheetFooter className="border-t border-[#eae8e2] flex-row items-center justify-end gap-2">
+          {installedRes ? (
+            <Button onClick={onClose}>完成</Button>
+          ) : (
+            <>
+              <Button variant="ghost" disabled={busy} onClick={onClose}>
+                取消
+              </Button>
+              <Button
+                disabled={busy || !preview || preview.doctor.blocked}
+                onClick={() => void handleConfirmInstall()}
+              >
+                {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+                2. 确认安装
+              </Button>
+            </>
           )}
         </SheetFooter>
       </SheetPopup>

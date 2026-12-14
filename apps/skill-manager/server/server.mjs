@@ -17,21 +17,26 @@ import { fileURLToPath } from "node:url";
 import { userHome } from "../../../scripts/agent-registry.mjs";
 import { readCopyDiff, applyCopyAction } from "./copy-ops.mjs";
 import {
+  addExternalSourceApi,
   adoptForeignEntry,
   applyAgentSkills,
   buildSnapshot,
   fixDirectoryIssue,
+  getExternalSources,
   inspectForeignEntry,
   installToLocations,
   planAgentSkills,
+  previewExternalSourceApi,
   readPrompt,
   readSkillDoc,
   readSkillIcon,
+  removeExternalSourceApi,
   removeForeignEntry,
   removeFromLocation,
   restoreHistoryEntry,
   revealInFileManager,
   uninstallRepoFromLocations,
+  updateExternalSourcesApi,
   writePrompt,
 } from "./api.mjs";
 
@@ -285,6 +290,19 @@ export function createApp({ token, getPort }) {
       }
       if (route === "POST /api/foreign/adopt") return sendJson(res, 200, adoptForeignEntry(await readBody(req)));
       if (route === "POST /api/foreign/remove") return sendJson(res, 200, removeForeignEntry(await readBody(req)));
+      if (route === "GET /api/sources") return sendJson(res, 200, getExternalSources());
+      if (route === "POST /api/sources/preview") {
+        return sendJson(res, 200, previewExternalSourceApi(await readBody(req)));
+      }
+      if (route === "POST /api/sources/add") {
+        return sendJson(res, 200, addExternalSourceApi(await readBody(req)));
+      }
+      if (route === "POST /api/sources/update") {
+        return sendJson(res, 200, updateExternalSourcesApi(await readBody(req)));
+      }
+      if (route === "POST /api/sources/remove") {
+        return sendJson(res, 200, removeExternalSourceApi(await readBody(req)));
+      }
       if (route === "POST /api/history/restore") return sendJson(res, 200, restoreHistoryEntry(await readBody(req)));
       if (route === "POST /api/fs/reveal") return sendJson(res, 200, revealInFileManager(await readBody(req)));
 
@@ -308,6 +326,12 @@ export function createApp({ token, getPort }) {
         return;
       }
       const body = { error: err?.message || "服务内部错误", code: err?.code ?? "internal_error" };
+      if (err?.ok !== undefined) body.ok = err.ok;
+      if (err?.blocked !== undefined) body.blocked = err.blocked;
+      if (err?.doctor !== undefined) body.doctor = err.doctor;
+      if (err?.source !== undefined) body.source = err.source;
+      if (err?.candidates !== undefined) body.candidates = err.candidates;
+      if (err?.targets !== undefined) body.targets = err.targets;
       if (err?.currentSha256 !== undefined) body.currentSha256 = err.currentSha256;
       if (err?.backupPath !== undefined) body.backupPath = err.backupPath;
       if (err?.historyEntry !== undefined) body.historyEntry = err.historyEntry;

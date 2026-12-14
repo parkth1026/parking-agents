@@ -77,17 +77,20 @@ export function scanCopies(targetRoot, entries, skills, cache) {
     const isLocalAdopted = Boolean(
       receipt?.source?.startsWith("local:") && receipt?.sourceRef === "adopted",
     );
+    const isExternalManaged = Boolean(receipt?.source?.startsWith("external:"));
     const isOwn = receipt?.source
       ? receipt.tier !== 1 &&
         !receipt.source.startsWith("parking-agents:skills/third-party/") &&
         !receipt.source.startsWith("parking-agents:tier1/") &&
-        !isLocalAdopted
+        !isLocalAdopted &&
+        !isExternalManaged
       : true;
     copies.push({
       name,
       state,
       retired: Boolean(retired),
       isLocalAdopted,
+      isExternalManaged,
       renamedTo: retRec?.renamedTo ?? null,
       isOwn,
       preservedUserFiles: st.preservedUserFiles ?? [],
@@ -119,23 +122,31 @@ export function scanCopies(targetRoot, entries, skills, cache) {
   return copies;
 }
 
-function current({ locationId, name, preview }, { allowRetired = false, allowLocalAdopted = false } = {}) {
+function current(
+  { locationId, name, preview },
+  { allowRetired = false, allowLocalAdopted = false, allowExternalManaged = false } = {},
+) {
   const location = findSkillLocation(locationId);
   if (!location) throw conflict("来源或目录未登记");
   const repo = discoverRepoSkills().find((s) => s.name === name);
-  if (!repo && !allowRetired && !allowLocalAdopted) throw conflict("来源或目录未登记");
+  if (!repo && !allowRetired && !allowLocalAdopted && !allowExternalManaged) throw conflict("来源或目录未登记");
   const targetRoot = resolveLocationPath(location);
   const skill = repo ? resolveSkillDir(repo.dir, { name }) : null;
   const st = inspect(targetRoot, name, skill);
   if (!preview || st.preview !== preview) throw conflict("预览已变化，请刷新后重试");
-  if (!repo && !(allowRetired && st.retired) && !(allowLocalAdopted && st.localAdopted)) {
+  if (
+    !repo &&
+    !(allowRetired && st.retired) &&
+    !(allowLocalAdopted && st.localAdopted) &&
+    !(allowExternalManaged && st.externalManaged)
+  ) {
     throw conflict("来源或目录未登记");
   }
   return { location, targetRoot, skill, st };
 }
 
 export function readCopyDiff(input) {
-  const { st } = current(input, { allowRetired: true, allowLocalAdopted: true });
+  const { st } = current(input, { allowRetired: true, allowLocalAdopted: true, allowExternalManaged: true });
   const path = input.path;
   if (st.kind !== "managed" || st.sourceMismatch || !changedFiles(st).some((f) => f.path === path)) {
     throw conflict("仅可查看已核对的变更文件");
@@ -165,19 +176,24 @@ export function readCopyDiff(input) {
 
 export function applyCopyAction(input) {
   const action = input.action;
-  const allowRetired = action === "uninstall" || action === "archive";
-  const { location, targetRoot, skill, st } = current(input, { allowRetired, allowLocalAdopted: allowRetired });
+  const allowStandalone = action === "uninstall" || action === "archive";
+  const { location, targetRoot, skill, st } = current(input, {
+    allowRetired: allowStandalone,
+    allowLocalAdopted: allowStandalone,
+    allowExternalManaged: allowStandalone,
+  });
   const locDisplay = displayHomePath(targetRoot);
 
   if (action === "uninstall") {
-    if ((!st.retired && !st.localAdopted) || !st.allowedActions.includes("uninstall")) {
+    if ((!st.retired && !st.localAdopted && !st.externalManaged) || !st.allowedActions.includes("uninstall")) {
       throw conflict("当前状态不允许此操作");
     }
     const result = uninstallSkill({ targetRoot, name: st.name, expectedPreview: st.preview });
     if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
+    const kindTag = st.externalManaged ? "外部源" : st.localAdopted ? "本地接管" : "已退役";
     const historyEntry = appendHistoryEntry({
       verb: "uninstall",
-      summary: `卸载${st.localAdopted ? "本地接管" : "已退役"}技能 ${st.name} · ${locDisplay}`,
+      summary: `卸载${kindTag}技能 ${st.name} · ${locDisplay}`,
       restorable: false,
     });
     return { ...result, historyEntry };
@@ -185,7 +201,7 @@ export function applyCopyAction(input) {
 
   if (action === "archive") {
     if (
-      (!st.retired && !st.localAdopted) ||
+      (!st.retired && !st.localAdopted && !st.externalManaged) ||
       (!st.localChanged && !st.preservedUserFiles?.length) ||
       st.busy.length > 0 ||
       input.confirm !== st.name
