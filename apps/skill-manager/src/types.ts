@@ -172,6 +172,21 @@ export interface CatalogCategory {
   skills: string[];
 }
 
+export interface CatalogDelegatedItem {
+  id: string;
+  name: string;
+  title: string;
+  origin: string;
+  url: string;
+  manager: string;
+  probePaths: string[][];
+  installHint: string;
+  blurb: string;
+  state: "delegated";
+  detected: boolean;
+  detectedDisplay: string | null;
+}
+
 export interface CatalogData {
   suites: CatalogSuite[];
   categories: CatalogCategory[];
@@ -180,6 +195,7 @@ export interface CatalogData {
     singleNames: string[];
     skills: string[];
   };
+  delegated?: CatalogDelegatedItem[];
   overrides: Record<string, { summary?: string; icon?: string }>;
 }
 

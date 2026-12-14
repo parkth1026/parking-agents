@@ -189,6 +189,24 @@
       "lark-meeting-refine"
     ]
   },
+  "delegated": [
+    {
+      "id": "pstack-orca",
+      "name": "pstack-orca",
+      "title": "pstack-orca",
+      "origin": "外部委托分发 · parkth1026/pstack-orca",
+      "url": "https://github.com/parkth1026/pstack-orca",
+      "manager": "pstack-orca",
+      "probePaths": [
+        [
+          ".parkth1026-pstack-orca",
+          "releases"
+        ]
+      ],
+      "installHint": "由 pstack-orca 自有安装器管理与自更新，本仓仅登记展示，不写入其目录",
+      "blurb": "Orca 多模型编排、TDD、Arena 与代码审查套件（独立发布与自更新）。"
+    }
+  ],
   "overrides": {
     "aes-glab": {
       "summary": "自建 GitLab 命令行全流程：安装、认证、Issue 与 MR 操作",

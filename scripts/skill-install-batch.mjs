@@ -9,7 +9,12 @@ const nameKey = (n, platform = process.platform) =>
 
 export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map(), expected, root, sweepRetired, platform = process.platform }) {
   const sourceRoot = root ?? repoRoot;
-  const effectiveRoot = root ?? (all.some(s => resolveSkillDir(s.dir).source.startsWith("parking-agents:skills/")) ? repoRoot : null);
+  const isRepoEntry = (s) => {
+    if (typeof s?.source === "string") return s.source.startsWith("parking-agents:");
+    if (typeof s?.dir === "string" && s.dir) return resolveSkillDir(s.dir).source.startsWith("parking-agents:skills/");
+    return false;
+  };
+  const effectiveRoot = root ?? (all.some(isRepoEntry) ? repoRoot : null);
   const result = { created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skippedSource: [], skipped: [],
     failures: [], previews: {}, restore: [], bytesCopied: 0 };
   const skip = (name, reason, kind = "conflict") => {
@@ -26,7 +31,8 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
     if (unique.has(key)) collisions.add(key);
     unique.add(key);
   }
-  for (const { name, dir } of all) {
+  for (const entry of all) {
+    const { name, dir } = entry;
     const removing = verb === "uninstall" || !names.has(name);
     if (!names.has(name) && verb !== "sync-set") continue;
     if (collisions.has(nameKey(name, platform))) {
@@ -38,7 +44,9 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
     }
     try {
       if (removing && !lstatSync(join(target, name), { throwIfNoEntry: false })) continue;
-      const skill = resolveSkillDir(dir, { name, root: sourceRoot });
+      const skill = entry.delegated || entry.sourceError || (typeof entry.source === "string" && Number.isInteger(entry.tier))
+        ? entry
+        : resolveSkillDir(dir, { name, root: sourceRoot });
       const st = inspect(target, name, skill, cache, { root: sourceRoot });
       const mode = removing ? "uninstall" : st.kind === "absent" ? "install" : st.state === "version-changed" ? "refresh" : "update";
       const preview = mode + "/" + st.preview;

@@ -777,3 +777,68 @@ test("Issue #269: pskills adopt supports --dry-run preview and lossless adoption
     rmSync(sandboxRoot, { recursive: true, force: true });
   }
 });
+
+test("Issue #263 AC-4: pskills list & status surface delegated pstack-orca and pskills install never writes delegated directories", () => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-delegated-263-"));
+  const fakeHome = join(sandboxRoot, "home");
+  const customTarget = join(sandboxRoot, "custom-target");
+  mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+  mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+  const env = makeIsolatedEnv(fakeHome);
+
+  try {
+    // 1. Before pstack-orca exists on host: list & status report state="delegated", detected=false
+    const listBefore = runPskills(["list", "--json"], { env });
+    assert.equal(listBefore.status, 0, listBefore.stderr);
+    const listBeforeJson = JSON.parse(listBefore.stdout);
+    assert.ok(Array.isArray(listBeforeJson.delegated), "pskills list --json must include delegated array");
+    const pstackListBefore = listBeforeJson.delegated.find((d) => d.name === "pstack-orca");
+    assert.ok(pstackListBefore, "pstack-orca must appear in pskills list --json delegated");
+    assert.equal(pstackListBefore.state, "delegated");
+    assert.equal(pstackListBefore.detected, false);
+    assert.equal(pstackListBefore.url, "https://github.com/parkth1026/pstack-orca");
+    assert.match(pstackListBefore.installHint, /pstack-orca/);
+
+    const statusBefore = runPskills(["status", "--json"], { env });
+    assert.equal(statusBefore.status, 0, statusBefore.stderr);
+    const statusBeforeJson = JSON.parse(statusBefore.stdout);
+    assert.ok(Array.isArray(statusBeforeJson.delegated), "pskills status --json must include delegated array");
+    const pstackStatusBefore = statusBeforeJson.delegated.find((d) => d.name === "pstack-orca");
+    assert.ok(pstackStatusBefore, "pstack-orca must appear in pskills status --json delegated");
+    assert.equal(pstackStatusBefore.state, "delegated");
+    assert.equal(pstackStatusBefore.detected, false);
+
+    // 2. Simulate pstack-orca installed under ~/.parkth1026-pstack-orca/releases -> detected=true
+    const pstackReleases = join(fakeHome, ".parkth1026-pstack-orca", "releases");
+    mkdirSync(pstackReleases, { recursive: true });
+
+    const statusAfter = runPskills(["status", "--skills", "pstack-orca", "--json"], { env });
+    assert.equal(statusAfter.status, 0, statusAfter.stderr);
+    const statusAfterJson = JSON.parse(statusAfter.stdout);
+    const pstackStatusAfter = statusAfterJson.delegated.find((d) => d.name === "pstack-orca");
+    assert.ok(pstackStatusAfter);
+    assert.equal(pstackStatusAfter.detected, true);
+    assert.equal(pstackStatusAfter.detectedDisplay, "~/.parkth1026-pstack-orca/releases");
+
+    // 3. pskills install --skills pstack-orca refuses to write any directory (routed & --target)
+    const instRouted = runPskills(["install", "--agents", "codex,claude", "--skills", "pstack-orca", "--json"], { env });
+    assert.notEqual(instRouted.status, 0, "installing a delegated skill explicitly must fail/block");
+    const instRoutedJson = JSON.parse(instRouted.stdout);
+    assert.equal(instRoutedJson.ok, false);
+    assert.equal(existsSync(join(fakeHome, ".agents", "skills", "pstack-orca")), false);
+    assert.equal(existsSync(join(fakeHome, ".claude", "skills", "pstack-orca")), false);
+
+    const instTarget = runPskills(["install", "--target", customTarget, "--skills", "pstack-orca", "--json"], { env });
+    assert.notEqual(instTarget.status, 0);
+    assert.equal(existsSync(join(customTarget, "pstack-orca")), false);
+
+    // 4. pskills install --set all never includes or writes pstack-orca
+    const setAllDry = runPskills(["install", "--agents", "codex", "--set", "all", "--dry-run", "--json"], { env });
+    assert.equal(setAllDry.status, 0, setAllDry.stderr);
+    const setAllJson = JSON.parse(setAllDry.stdout);
+    assert.equal(setAllJson.skills.includes("pstack-orca"), false);
+    assert.equal(setAllJson.targets[0].created.includes("pstack-orca"), false);
+  } finally {
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  }
+});

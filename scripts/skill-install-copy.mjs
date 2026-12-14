@@ -257,14 +257,48 @@ function changes(before, after, busy = []) {
 
 function sourceManifest(skill, cache) {
   if (!skill) return { error: "source not supplied" };
-  if (skill.delegated) return { error: "delegated installation", delegated: skill.delegated };
+  if (skill.delegated) {
+    const hint = skill.delegated?.entry?.installHint;
+    return { error: hint ? `delegated: ${hint}` : "delegated installation", delegated: skill.delegated };
+  }
+  if (skill.sourceError) return { error: String(skill.sourceError) };
   const key = JSON.stringify([skill.dir, skill.source, skill.sourceRef, skill.rulesHash,
-    skill.upstreamHash, skill.manifest, skill.includeUntracked, skill.excludeUntracked, skill.previousIncludes, skill.previousExcludes]);
+    skill.upstreamHash, skill.manifest, skill.expectedFiles, skill.expectedArtifact,
+    skill.includeUntracked, skill.excludeUntracked, skill.previousIncludes, skill.previousExcludes]);
   if (cache?.has(key)) return cache.get(key);
   let result;
   try {
     validateSkill(skill);
     if (entryKind(skill.dir) !== "dir") throw Error("source directory unavailable");
+    if (skill.expectedFiles || skill.expectedArtifact) {
+      const fullTree = scanTree(skill.dir, { strict: true });
+      const actualByPath = new Map(fullTree.files.map((f) => [f.path, f]));
+      if (skill.expectedFiles) {
+        const expEntries = Object.entries(skill.expectedFiles).map(([p, h]) => [
+          p,
+          String(h).trim().replace(/^sha256:/i, "").toLowerCase(),
+        ]);
+        const expMap = new Map(expEntries);
+        for (const [expPath, expSha] of expMap.entries()) {
+          const act = actualByPath.get(expPath);
+          if (!act) throw Error(`SHA-256 mismatch: missing cached file ${expPath}`);
+          if (act.sha256 !== expSha) {
+            throw Error(`SHA-256 mismatch for ${expPath}: expected ${expSha}, got ${act.sha256}`);
+          }
+        }
+        for (const actPath of actualByPath.keys()) {
+          if (!expMap.has(actPath)) throw Error(`SHA-256 mismatch: unexpected cached file ${actPath}`);
+        }
+      }
+      if (skill.expectedArtifact) {
+        const expArt = skill.expectedArtifact.startsWith("sha256:")
+          ? skill.expectedArtifact.toLowerCase()
+          : `sha256:${String(skill.expectedArtifact).toLowerCase()}`;
+        if (fullTree.artifact !== expArt) {
+          throw Error(`SHA-256 mismatch: expected artifact ${expArt}, got ${fullTree.artifact}`);
+        }
+      }
+    }
     const { paths, digests, ...meta } = publication(skill, cache);
     const tree = paths ? hashFiles(skill.dir, paths, cache) : scanTree(skill.dir);
     result = { ...meta, files: tree.files, artifact: tree.artifact };
@@ -321,7 +355,8 @@ function overlapsSource(root, skill) {
 }
 
 function inferRoot(skill, fallback = repoRoot) {
-  if (skill?.dir && typeof skill.source === "string" && skill.source.startsWith("parking-agents:")) {
+  if (skill?.repoRoot) return resolve(skill.repoRoot);
+  if (skill?.tier !== 1 && skill?.dir && typeof skill.source === "string" && skill.source.startsWith("parking-agents:")) {
     const rel = skill.source.slice("parking-agents:".length);
     if (safePath(rel)) return resolve(skill.dir, ...rel.split("/").map(() => ".."));
   }
@@ -692,7 +727,10 @@ export function planInstall({ targetRoot, hosts, host, skill, force = false, mod
     plan.reasons.push(`installed copy in use by another process (unreadable: ${st.busy.join(", ")}); old version kept`);
     return plan;
   }
-  if (!plan.artifact) return block(`${DRIFT.SOURCE_UNREACHABLE}: ${st.publication.error}`);
+  if (!plan.artifact) {
+    const errText = String(st.publication.error ?? "");
+    return block(errText.startsWith(`${DRIFT.SOURCE_UNREACHABLE}:`) ? errText : `${DRIFT.SOURCE_UNREACHABLE}: ${errText}`);
+  }
   if (st.kind === "absent") {
     if (!st.allowedActions.includes(mode)) return block(st.previousInstall ? "previous installation missing; run restore" : "not installed; run install");
     plan.action = "install";
@@ -1030,6 +1068,10 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (skill.delegated || overlapsSource(targetRoot, skill)) {
     return { name: skill.name, action: "blocked", reasons: ["delegated installation or overlapping source"] };
+  }
+  if (!existsSync(targetRoot)) {
+    const pre = planInstall({ targetRoot, skill, force, mode, root });
+    if (pre.action === "blocked") return { name: skill.name, action: "blocked", reasons: pre.reasons };
   }
   mkdirSync(targetRoot, { recursive: true });
   return withLock(targetRoot, skill.name, () => {

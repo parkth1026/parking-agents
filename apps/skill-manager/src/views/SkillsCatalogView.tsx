@@ -7,6 +7,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   FilterIcon,
   GitBranchIcon,
   PlusIcon,
@@ -48,7 +49,7 @@ import {
   type SkillComputedStatus,
   type WorkspaceModel,
 } from "~/model";
-import type { CatalogSuite, PlanVerb, RepoSkill, Snapshot } from "~/types";
+import type { CatalogDelegatedItem, CatalogSuite, PlanVerb, RepoSkill, Snapshot } from "~/types";
 
 function toggleSetNames(prev: Set<string>, names: string[], remove: boolean): Set<string> {
   const next = new Set(prev);
@@ -960,6 +961,21 @@ export function SkillsCatalogView({
     [normalizedQuery, drift, snapshot.catalog.suites, matchedSkillSet, sortByQueryRelevance],
   );
 
+  const visibleDelegated = useMemo(
+    () =>
+      (snapshot.catalog.delegated ?? []).filter((item: CatalogDelegatedItem) => {
+        if (viewTab === "recommended" || viewTab === "singles") return false;
+        if (originFilter === "own") return false;
+        if (viewTab === "installed" && !item.detected) return false;
+        if (onlyIssue || drift) return false;
+        if (!normalizedQuery) return true;
+        return `${item.name} ${item.title} ${item.origin} ${item.blurb} ${item.installHint}`
+          .toLowerCase()
+          .includes(normalizedQuery);
+      }),
+    [snapshot.catalog.delegated, viewTab, originFilter, onlyIssue, drift, normalizedQuery],
+  );
+
   const visibleRetiredSkills = useMemo(
     () =>
       model.retiredSkills.filter((item) => {
@@ -1466,6 +1482,62 @@ export function SkillsCatalogView({
             );
           })}
 
+        {visibleDelegated.length > 0 && (
+          <section className="sec" aria-label="外部委托分发">
+            <div className="sec-head">
+              <div className="sec-title-wrap">
+                <h2 className="sec-heading">外部委托分发</h2>
+                <span className="sec-meta">
+                  {visibleDelegated.length} 项 · 独立安装器自管理 · 本仓仅登记展示，不写入目录
+                </span>
+              </div>
+            </div>
+            <div className="suite-grid">
+              {visibleDelegated.map((item) => (
+                <article
+                  key={item.id}
+                  data-delegated={item.id}
+                  className="suite-card relative"
+                >
+                  <header className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-[16px] font-semibold text-[#1a1918] tracking-tight">
+                          {item.title}
+                        </h3>
+                        <ToneBadge tone={item.detected ? "ok" : "muted"}>
+                          {item.detected ? "本机已探测" : "外部委托"}
+                        </ToneBadge>
+                      </div>
+                      <div className="text-[11.5px] text-[#8a867e] mt-0.5">{item.origin}</div>
+                    </div>
+                    {item.url && (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#dad7ce] bg-white px-2.5 py-1 text-xs font-medium text-[#1a1918] hover:bg-[#efede7] shrink-0"
+                      >
+                        上游仓库
+                        <ExternalLinkIcon className="size-3" />
+                      </a>
+                    )}
+                  </header>
+
+                  <p className="text-[13px] text-[#57544f] leading-relaxed">{item.blurb}</p>
+
+                  <footer className="flex items-center justify-between gap-3 pt-2 border-t border-[#f0efe9] text-xs text-[#6a675f]">
+                    <span>{item.installHint}</span>
+                    {item.detectedDisplay && (
+                      <code className="path shrink-0">{item.detectedDisplay}</code>
+                    )}
+                  </footer>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
         {visibleRetiredSkills.length > 0 && (
           <section className="sec">
             <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0">
@@ -1614,6 +1686,7 @@ export function SkillsCatalogView({
         {visibleSuites.length === 0 &&
           visibleCategories.length === 0 &&
           suiteSearchHits.length === 0 &&
+          visibleDelegated.length === 0 &&
           visibleRetiredSkills.length === 0 && (
           <Card className="shadow-xs border-[#e2dfd7] py-12 text-center text-sm text-muted-foreground">
             没有符合当前搜索与筛选条件的技能。

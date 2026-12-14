@@ -59,6 +59,7 @@ import {
   executeRoutedSkillPlan,
   isHostMetadata,
   isValidSkillEntryName,
+  loadCatalog,
   normalizePathForCompare,
   resolveSingleSkillIconFile,
 } from "../../../scripts/skill-routing.mjs";
@@ -134,7 +135,7 @@ function fileMeta(path, home = userHome()) {
 
 export function buildSnapshot() {
   const home = userHome();
-  const { catalog, skills } = buildEnrichedCatalogAndSkills();
+  const { catalog, skills } = buildEnrichedCatalogAndSkills({ home });
   cachedSkillDirByName = new Map(skills.map((s) => [s.name, s.dir]));
 
   const metaCache = new Map();
@@ -655,6 +656,17 @@ export function installToLocations({ locations, skills = null, set = "default", 
   if (!Array.isArray(locations) || locations.length === 0) throw httpError(400, "locations 不能为空", "bad_request");
   if (skills !== null && (!Array.isArray(skills) || skills.length === 0)) {
     throw httpError(400, "skills 必须是非空数组或省略", "bad_request");
+  }
+  if (Array.isArray(skills)) {
+    const delegatedByName = new Map(loadCatalog().delegated.map((d) => [d.name, d]));
+    const hits = skills.map((n) => delegatedByName.get(n)).filter(Boolean);
+    if (hits.length > 0) {
+      throw httpError(
+        400,
+        `外部委托分发技能不支持通过本安装器写入: ${hits.map((d) => d.name).join(", ")}`,
+        "bad_request",
+      );
+    }
   }
   if (!(set in SETS)) throw httpError(400, `未知套档: ${set}`, "bad_request");
   return {

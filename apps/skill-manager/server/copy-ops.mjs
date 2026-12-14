@@ -78,7 +78,10 @@ export function scanCopies(targetRoot, entries, skills, cache) {
       receipt?.source?.startsWith("local:") && receipt?.sourceRef === "adopted",
     );
     const isOwn = receipt?.source
-      ? !receipt.source.startsWith("parking-agents:skills/third-party/") && !isLocalAdopted
+      ? receipt.tier !== 1 &&
+        !receipt.source.startsWith("parking-agents:skills/third-party/") &&
+        !receipt.source.startsWith("parking-agents:tier1/") &&
+        !isLocalAdopted
       : true;
     copies.push({
       name,

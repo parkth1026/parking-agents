@@ -23,6 +23,7 @@ import {
 import {
   deriveWriteTargets,
   detectDuplicateReadRisks,
+  displayHomePath,
   findAgent,
   normalizeLocationKey,
   recordCliLocator,
@@ -218,8 +219,39 @@ export function loadCatalog() {
       singleNames,
       skills: recommendedSkills,
     },
+    delegated: Array.isArray(raw.delegated) ? raw.delegated : [],
     overrides: raw.overrides ?? {},
   };
+}
+
+export function resolveDelegatedSkills(home = userHome(), rawDelegated = loadCatalog().delegated) {
+  const list = Array.isArray(rawDelegated) ? rawDelegated : [];
+  return list.map((d) => {
+    const probes = Array.isArray(d.probePaths) ? d.probePaths : [];
+    let matchedPath = null;
+    for (const segments of probes) {
+      if (!Array.isArray(segments) || segments.length === 0) continue;
+      const candidate = join(home, ...segments);
+      if (existsSync(candidate)) {
+        matchedPath = candidate;
+        break;
+      }
+    }
+    return {
+      id: d.id,
+      name: d.name,
+      title: d.title ?? d.name,
+      origin: d.origin ?? "",
+      url: d.url ?? "",
+      manager: d.manager ?? d.id,
+      probePaths: probes,
+      installHint: d.installHint ?? "",
+      blurb: d.blurb ?? "",
+      state: "delegated",
+      detected: Boolean(matchedPath),
+      detectedDisplay: matchedPath ? displayHomePath(matchedPath, home) : null,
+    };
+  });
 }
 
 function passesOpenaiYamlQualityGate({ shortDescription, isOwnSkill, fallbackDescription }) {
@@ -232,8 +264,12 @@ function passesOpenaiYamlQualityGate({ shortDescription, isOwnSkill, fallbackDes
   return true;
 }
 
-export function buildEnrichedCatalogAndSkills() {
-  const catalog = loadCatalog();
+export function buildEnrichedCatalogAndSkills({ home = userHome() } = {}) {
+  const rawCatalog = loadCatalog();
+  const catalog = {
+    ...rawCatalog,
+    delegated: resolveDelegatedSkills(home, rawCatalog.delegated),
+  };
   const suiteBySkill = new Map();
   for (const suite of catalog.suites) {
     for (const name of suite.skills) suiteBySkill.set(name, suite);
@@ -398,6 +434,15 @@ export function executeRoutedSkillPlan({
     });
     selectedSkillNames = [...new Set(normalizedInput)];
     if (verb === "install") {
+      const delegatedByName = new Map(loadCatalog().delegated.map((d) => [d.name, d]));
+      const delegatedHits = selectedSkillNames.map((n) => delegatedByName.get(n)).filter(Boolean);
+      if (delegatedHits.length > 0) {
+        throw badRequest(
+          `外部委托分发技能不支持通过本安装器写入: ${delegatedHits
+            .map((d) => `${d.name}（${d.installHint || "由上游自有安装器管理"}）`)
+            .join("；")}`,
+        );
+      }
       const unknown = selectedSkillNames.filter((n) => !repoSkillByName.has(n));
       if (unknown.length > 0) {
         throw badRequest(`未知技能: ${unknown.join(", ")}`);

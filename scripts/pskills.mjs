@@ -44,6 +44,8 @@ import {
   executeRoutedSkillPlan,
   filterSkillsBySet,
   isHostMetadata,
+  loadCatalog,
+  resolveDelegatedSkills,
 } from "./skill-routing.mjs";
 
 const LEGACY_LOCATION_ALIASES = {
@@ -234,11 +236,11 @@ function projectTargetRow(t) {
   };
 }
 
-export function runList({ set = null, home: _home = userHome() } = {}) {
+export function runList({ set = null, home = userHome() } = {}) {
   if (set !== null && !(set in SETS)) {
     throw new CliUsageError(`非法 --set '${set}'（可选: ${Object.keys(SETS).join(", ")}）`);
   }
-  const { skills } = buildEnrichedCatalogAndSkills();
+  const { catalog, skills } = buildEnrichedCatalogAndSkills({ home });
   const catMap = new Map();
   for (const sk of skills) {
     const key = sk.category ?? "(无分类)";
@@ -273,6 +275,7 @@ export function runList({ set = null, home: _home = userHome() } = {}) {
     },
     categories,
     skills: filtered,
+    delegated: catalog.delegated ?? [],
   };
 }
 
@@ -286,6 +289,14 @@ function printListHuman(report, explicitSet) {
   console.log(
     `\n共 ${report.counts.all} 个技能: default ${report.counts.default} / progress ${report.counts.progress} / all ${report.counts.all}`,
   );
+  if (report.delegated?.length) {
+    console.log(`\n外部委托分发 (${report.delegated.length} 项，本仓仅登记展示，不写入目录):`);
+    for (const d of report.delegated) {
+      const detLabel = d.detected ? `本机已探测 (${d.detectedDisplay})` : "本机未探测";
+      console.log(`  ${d.name.padEnd(28)} [delegated · ${detLabel}] ${d.url}`);
+      if (d.installHint) console.log(`    ↳ ${d.installHint}`);
+    }
+  }
   if (explicitSet) {
     console.log(`\n[${explicitSet}] 档包含 ${report.skills.length} 个技能:`);
     for (const sk of report.skills) {
@@ -297,6 +308,17 @@ function printListHuman(report, explicitSet) {
 function resolveInstallSelection({ skills, only, set }) {
   const allRepo = discoverRepoSkills();
   if (skills) {
+    const delegatedByName = new Map(loadCatalog().delegated.map((d) => [d.name, d]));
+    const delegatedHits = skills.map((n) => delegatedByName.get(n)).filter(Boolean);
+    if (delegatedHits.length > 0) {
+      const err = new Error(
+        `外部委托分发技能不支持通过本安装器写入: ${delegatedHits
+          .map((d) => `${d.name}（${d.installHint || "由上游自有安装器管理"}）`)
+          .join("；")}`,
+      );
+      err.exitCode = 1;
+      throw err;
+    }
     const byName = new Map(allRepo.map((s) => [s.name, s]));
     const unknown = skills.filter((n) => !byName.has(n));
     if (unknown.length > 0) throw new CliUsageError(`未知技能: ${unknown.join(", ")}`);
@@ -818,6 +840,8 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
     foreignEntries: locations.reduce((acc, l) => acc + l.counts.foreign, 0),
   };
 
+  const delegated = resolveDelegatedSkills(home).filter((d) => !skillFilter || skillFilter.has(d.name));
+
   recordCliLocator({ repoRoot, home });
   return {
     schemaVersion: 1,
@@ -826,6 +850,7 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
     summary,
     agents: selectedAgents,
     locations,
+    delegated,
   };
 }
 
@@ -837,6 +862,13 @@ function printStatusHuman(report) {
     console.log(
       `  ${loc.display.padEnd(28)} 受管 ${String(loc.counts.managed).padStart(3)} (同步 ${loc.counts.synced}, 漂移 ${loc.counts.drifted}, 退役 ${loc.counts.retired}) · 外来 ${loc.counts.foreign}`,
     );
+  }
+  if (report.delegated?.length) {
+    console.log(`外部委托分发 (${report.delegated.length}):`);
+    for (const d of report.delegated) {
+      const detLabel = d.detected ? `本机已探测 (${d.detectedDisplay})` : "本机未探测";
+      console.log(`  ${d.name.padEnd(28)} [delegated · ${detLabel}] — ${d.installHint}`);
+    }
   }
 }
 

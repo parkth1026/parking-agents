@@ -1144,3 +1144,52 @@ test("Issue #269 HTTP API: GET /api/foreign/inspect, POST /api/foreign/adopt, PO
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Issue #263 AC-4: GET /api/state exposes catalog.delegated pstack-orca with host detection and blocks routed install writes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-delegated-263-"));
+  const home = join(root, "home");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  let srv;
+  try {
+    await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(root, "bak") }, async () => {
+      srv = await startServer({ port: 0, open: false });
+      const { port, token } = srv;
+      const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+
+      // 1. Before probePath exists -> detected: false
+      const res0 = await rawHttp({ port, path: "/api/state", headers: authHeaders });
+      assert.equal(res0.status, 200, res0.body);
+      const snap0 = JSON.parse(res0.body);
+      assert.equal(snap0.catalog.suites.length, 4);
+      assert.equal(snap0.catalog.categories.length, 6);
+      assert.ok(Array.isArray(snap0.catalog.delegated), "catalog.delegated must be an array");
+      const pstack0 = snap0.catalog.delegated.find((d) => d.id === "pstack-orca");
+      assert.ok(pstack0, "pstack-orca must be registered in catalog.delegated");
+      assert.equal(pstack0.name, "pstack-orca");
+      assert.equal(pstack0.state, "delegated");
+      assert.equal(pstack0.detected, false);
+      assert.equal(pstack0.url, "https://github.com/parkth1026/pstack-orca");
+      assert.match(pstack0.installHint, /pstack-orca/);
+
+      // 2. Create ~/.parkth1026-pstack-orca/releases -> detected: true
+      mkdirSync(join(home, ".parkth1026-pstack-orca", "releases"), { recursive: true });
+      const res1 = await rawHttp({ port, path: "/api/state", headers: authHeaders });
+      assert.equal(res1.status, 200);
+      const snap1 = JSON.parse(res1.body);
+      const pstack1 = snap1.catalog.delegated.find((d) => d.id === "pstack-orca");
+      assert.equal(pstack1.detected, true);
+      assert.equal(pstack1.detectedDisplay, "~/.parkth1026-pstack-orca/releases");
+
+      // 3. Attempting to install pstack-orca never writes any directory on disk
+      assert.throws(
+        () => applyAgentSkills({ verb: "install", agents: ["codex"], skills: ["pstack-orca"] }),
+        (err) => err.status === 400 && /委托|delegated|pstack-orca/i.test(err.message),
+      );
+      assert.equal(existsSync(join(home, ".agents", "skills", "pstack-orca")), false);
+      assert.equal(existsSync(join(home, ".parkth1026-pstack-orca", "releases", ".skill-receipt.json")), false);
+    });
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
