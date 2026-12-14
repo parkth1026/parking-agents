@@ -1,0 +1,7 @@
+interface:
+  display_name: "ai-vip-tweet-archive"
+  short_description: "定期抓取并归档 9 位硅谷 AI 领袖新推文、原图与引用链，提炼三档标签与中文心得"
+  default_prompt: "使用 $ai-vip-tweet-archive 执行本期 9 位硅谷 AI 领袖推文发现、确定性归档校验与中文心得打标。"
+
+policy:
+  allow_implicit_invocation: true

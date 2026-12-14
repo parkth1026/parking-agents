@@ -1,0 +1,26 @@
+{
+  "_README": "模板：拷贝到 ~/.config/parking-agents/ai-vip-tweet-archive.json 后按机器改 library_root（支持 ~/ 前缀与 Windows 盘符路径）。$SKILL_ENV 指向文件则该文件即本域配置，指向目录则读 <目录>/ai-vip-tweet-archive.json；CLI --library/--config-file 优先于本文件。people 为 9 人初始名单（handle 已按尖刺核验修正：swyx、_sholtodouglas）；display_name 用于名单核验的登记名一致性比对。",
+  "people": [
+    { "handle": "karpathy", "display_name": "Andrej Karpathy" },
+    { "handle": "DrJimFan", "display_name": "Jim Fan" },
+    { "handle": "swyx", "display_name": "swyx" },
+    { "handle": "natfriedman", "display_name": "Nat Friedman" },
+    { "handle": "_sholtodouglas", "display_name": "Sholto Douglas" },
+    { "handle": "ylecun", "display_name": "Yann LeCun" },
+    { "handle": "drfeifei", "display_name": "Fei-Fei Li" },
+    { "handle": "DemisHassabis", "display_name": "Demis Hassabis" },
+    { "handle": "Dylan522p", "display_name": "Dylan Patel" }
+  ],
+  "library_root": "<repo>/exports/ai-vip-tweets",
+  "first_run_window_days": 30,
+  "incremental_grace_days": 14,
+  "per_run_fuse": 30,
+  "discovery": {
+    "guest": { "enabled": true, "stale_days": 14 },
+    "archive_sites": ["threadreaderapp", "unrollnow"],
+    "exa": { "enabled": true, "mode": "fallback", "num_results": 25, "env_file": "~/.dsh/.env" }
+  },
+  "verify": { "min_followers": 10000 },
+  "retry_limits": { "fetch_failed_max": 3, "asset_missing_max": 3 },
+  "http": { "tweet_delay_ms": 300, "media_delay_ms": 200, "timeout_ms": 25000 }
+}

@@ -135,11 +135,12 @@
     {
       "id": "ops",
       "title": "本机与远程运维",
-      "blurb": "Codex / Dots 故障修复、RDM 与跨平台 SSH 免密",
+      "blurb": "Codex / Dots 故障修复、RDM、百度网盘与跨平台 SSH 免密",
       "skills": [
         "fix-codex",
         "fix-codex-project",
         "fix-dots",
+        "baiduwangpan",
         "rdm-cli",
         "ssh-easy-link"
       ]
@@ -153,6 +154,7 @@
         "humanizer-zh",
         "karpathy-llm-wiki",
         "lark-meeting-refine",
+        "ai-vip-tweet-archive",
         "embodied-hot-daily",
         "github-trending-weekly"
       ]
@@ -197,6 +199,10 @@
     "aes-qa": {
       "summary": "AES 闭环独立验证角色，逐轮实测并出具绑定提交的验收报告"
     },
+    "ai-vip-tweet-archive": {
+      "summary": "定期归档 9 位硅谷 AI 领袖动态并整理中文要点",
+      "icon": "newspaper"
+    },
     "ambitious": {
       "summary": "按高度、深度、广度三种野心重写普通任务，产出更高水准方案",
       "icon": "sparkles"
@@ -206,6 +212,10 @@
     },
     "b2b-product-review": {
       "icon": "shield-alert"
+    },
+    "baiduwangpan": {
+      "summary": "通过 bdp 命令行浏览、搜索、免下载读取与传输百度网盘及群文件",
+      "icon": "layers"
     },
     "biz-research-wiki": {
       "summary": "围绕行业、场景或公司做商业调研，输出可追溯报告",
