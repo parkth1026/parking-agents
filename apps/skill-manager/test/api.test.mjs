@@ -165,6 +165,8 @@ test("api: 技能安装/移除/卸载 与 System Prompt 读写、备份、冲突
       mkdirSync(join(root, ".codex"), { recursive: true });
       const snap0 = buildSnapshot();
       assert.ok(snap0.repo.skills.length > 0);
+      assert.equal(typeof snap0.backupRootDisplay, "string");
+      assert.ok(snap0.backupRootDisplay.length > 0);
       assert.equal(snap0.agents.find((a) => a.id === "codex").detected, true);
       const sampleSkill = snap0.repo.skills.find((s) => s.category && s.category !== "deprecated" && s.category !== "in-progress").name;
 

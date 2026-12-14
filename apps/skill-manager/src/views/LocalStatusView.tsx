@@ -1,5 +1,18 @@
 import { useMemo, useState } from "react";
-import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, ShieldCheckIcon, Trash2Icon, UsersIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ArchiveIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  FileDiffIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  UsersIcon,
+} from "lucide-react";
 import { api } from "~/api";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { ForeignSkillSheet } from "~/components/Overlays";
@@ -21,22 +34,557 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { cn } from "~/lib/utils";
 import {
+  copyLabels,
   formatAgentNames,
   formatAgentWriteDest,
   toggleAgentId,
+  type BadgeTone,
   type DirectoryIssue,
+  type TriageCopyItem,
+  type TriageForeignEntry,
   type WorkspaceModel,
 } from "~/model";
-import type { AgentInfo, SkillEntry, Snapshot } from "~/types";
+import type { AgentInfo, FileDiff, SkillEntry, Snapshot } from "~/types";
 
 type ForeignTargetRef = { locationId: string; locationDisplay: string; name: string };
+type TriageFilterId =
+  | "all"
+  | "both-changed"
+  | "local-changed"
+  | "source-changed"
+  | "duplicate"
+  | "foreign"
+  | "retired";
 
-interface ForeignEntryRow {
-  key: string;
-  locationId: string;
-  locationDisplay: string;
-  locationPath: string;
-  entry: SkillEntry;
+const CHANGE_KIND_LABELS: Record<string, string> = {
+  added: "新增",
+  modified: "修改",
+  missing: "缺失",
+};
+
+function InlineCopyDiffView({ file }: { file: FileDiff }) {
+  const sourceLines = file.source?.text?.split("\n") ?? [];
+  const localLines = file.local?.text?.split("\n") ?? [];
+  const bothText =
+    file.source !== null &&
+    file.local !== null &&
+    file.source.text !== undefined &&
+    file.local.text !== undefined;
+
+  let first = 0;
+  let end = 0;
+  let equal = false;
+  if (bothText) {
+    while (first < sourceLines.length && sourceLines[first] === localLines[first]) {
+      first += 1;
+    }
+    while (
+      end < Math.min(sourceLines.length, localLines.length) - first &&
+      sourceLines[sourceLines.length - 1 - end] === localLines[localLines.length - 1 - end]
+    ) {
+      end += 1;
+    }
+    equal = first === sourceLines.length && first === localLines.length;
+  }
+
+  const sourceSlice = bothText
+    ? sourceLines.slice(first, sourceLines.length - end)
+    : sourceLines;
+  const localSlice = bothText
+    ? localLines.slice(first, localLines.length - end)
+    : localLines;
+
+  return (
+    <div className="rounded-xl border border-[#e2dfd7] bg-[#faf9f6] p-3 text-xs flex flex-col gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <code className="path font-semibold text-[#1a1918] break-all">{file.path}</code>
+        {bothText && !equal && (
+          <span className="text-[11px] text-muted-foreground">
+            差异起始：第 {first + 1} 行
+          </span>
+        )}
+      </div>
+
+      {bothText && equal ? (
+        <div className="text-xs text-[#177245]">当前仓库版本与本地版本字节完全一致。</div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
+          <div className="rounded-lg border border-[#fecaca] bg-[#fff5f5] p-2.5 flex flex-col gap-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-[#991b1b]">仓库版本 (−)</span>
+              <span className="font-mono text-[10.5px] text-[#991b1b]/80">
+                {file.source ? `${file.source.size} B · ${file.source.sha256.slice(0, 8)}` : "无仓库源"}
+              </span>
+            </div>
+            {!file.source ? (
+              <div className="text-[11.5px] text-[#7f1d1d]">
+                当前仓库无此文件（技能已退役或属本地新增文件）。
+              </div>
+            ) : file.source.text === undefined ? (
+              <div className="text-[11.5px] text-[#7f1d1d]">二进制或超大文件，仅展示摘要。</div>
+            ) : (
+              <pre className="font-mono text-[11px] leading-relaxed text-[#7f1d1d] whitespace-pre-wrap break-all max-h-52 overflow-auto">
+                {sourceSlice.length > 0
+                  ? sourceSlice.map((line) => `− ${line}`).join("\n")
+                  : "（无删除行）"}
+              </pre>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-[#bbf7d0] bg-[#f0fdf4] p-2.5 flex flex-col gap-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-[#166534]">本地版本 (+)</span>
+              <span className="font-mono text-[10.5px] text-[#166534]/80">
+                {file.local ? `${file.local.size} B · ${file.local.sha256.slice(0, 8)}` : "本地缺失"}
+              </span>
+            </div>
+            {!file.local ? (
+              <div className="text-[11.5px] text-[#14532d]">本地目录缺失此文件。</div>
+            ) : file.local.text === undefined ? (
+              <div className="text-[11.5px] text-[#14532d]">二进制或超大文件，仅展示摘要。</div>
+            ) : (
+              <pre className="font-mono text-[11px] leading-relaxed text-[#14532d] whitespace-pre-wrap break-all max-h-52 overflow-auto">
+                {localSlice.length > 0
+                  ? localSlice.map((line) => `+ ${line}`).join("\n")
+                  : "（无新增行）"}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function describeTriageCopyBadge(item: TriageCopyItem): { label: string; tone: BadgeTone } {
+  const { copy } = item;
+  if (copy.retired) {
+    const hasLocal = copy.state === "local-changed" || (copy.preservedUserFiles?.length ?? 0) > 0;
+    return hasLocal
+      ? { label: "已退役 · 含本地修改", tone: "warn" }
+      : { label: "已退役", tone: "muted" };
+  }
+  if (copy.state === "both-changed") return { label: "两边都有改动", tone: "bad" };
+  if (copy.state === "local-changed") return { label: "本地有改动", tone: "warn" };
+  if (copy.state === "source-changed") return { label: "仓库有更新", tone: "info" };
+  if (copy.state === "receipt-pending") return { label: "回执待刷新", tone: "info" };
+  if (copy.state === "version-changed") return { label: "版本记录变化", tone: "info" };
+  return { label: copyLabels[copy.state] ?? copy.state, tone: "warn" };
+}
+
+function DriftedCopiesTriageCard({
+  items,
+  backupBaseDisplay,
+  keptKeys,
+  onToggleKeepLocal,
+  onActionSuccess,
+  onActionError,
+  onRefresh,
+}: {
+  items: TriageCopyItem[];
+  backupBaseDisplay: string;
+  keptKeys: Set<string>;
+  onToggleKeepLocal: (key: string) => void;
+  onActionSuccess: (title: string, backupPath?: string | null) => void;
+  onActionError: (msg: string) => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [openDiffByKey, setOpenDiffByKey] = useState<
+    Record<string, { loading: boolean; path: string; file: FileDiff | null; error: string | null }>
+  >({});
+  const [confirmState, setConfirmState] = useState<{
+    key: string;
+    action: "replace" | "archive";
+  } | null>(null);
+
+  const loadDiffForPath = async (item: TriageCopyItem, filePath: string) => {
+    setOpenDiffByKey((prev) => ({
+      ...prev,
+      [item.key]: { loading: true, path: filePath, file: null, error: null },
+    }));
+    try {
+      const diff = await api.diff({
+        locationId: item.locationId,
+        name: item.copy.name,
+        preview: item.copy.preview,
+        path: filePath,
+      });
+      setOpenDiffByKey((prev) => ({
+        ...prev,
+        [item.key]: { loading: false, path: filePath, file: diff, error: null },
+      }));
+    } catch (err) {
+      setOpenDiffByKey((prev) => ({
+        ...prev,
+        [item.key]: { loading: false, path: filePath, file: null, error: (err as Error).message },
+      }));
+    }
+  };
+
+  const toggleDiff = async (item: TriageCopyItem) => {
+    const existing = openDiffByKey[item.key];
+    if (existing) {
+      setOpenDiffByKey((prev) => {
+        const next = { ...prev };
+        delete next[item.key];
+        return next;
+      });
+      return;
+    }
+    const preferredChange =
+      item.copy.changes.find((c) => c.path === "SKILL.md") ??
+      item.copy.changes.find((c) => Boolean(c.local)) ??
+      item.copy.changes[0];
+    if (!preferredChange) return;
+    await loadDiffForPath(item, preferredChange.path);
+  };
+
+  const executeCopyAction = async (
+    item: TriageCopyItem,
+    action: "refresh" | "update" | "repair" | "replace" | "uninstall" | "archive",
+  ) => {
+    const needsConfirm = action === "replace" || action === "archive";
+    setBusyKey(item.key);
+    onActionError("");
+    try {
+      const res = await api.changeCopy({
+        locationId: item.locationId,
+        name: item.copy.name,
+        preview: item.copy.preview,
+        action,
+        confirm: needsConfirm ? item.copy.name : undefined,
+      });
+      setConfirmState(null);
+      if (action === "replace") {
+        onActionSuccess(
+          `已自动备份本地修改并将 ${item.locationDisplay}/${item.copy.name} 更新为仓库新版。`,
+          res.backup ?? null,
+        );
+      } else if (action === "archive") {
+        onActionSuccess(
+          `已安全备份并从 ${item.locationDisplay}/${item.copy.name} 移除退役副本。`,
+          res.backup ?? null,
+        );
+      } else if (action === "uninstall") {
+        onActionSuccess(`已卸载无改动的退役副本 ${item.locationDisplay}/${item.copy.name}。`);
+      } else if (action === "refresh") {
+        onActionSuccess(`已刷新 ${item.locationDisplay}/${item.copy.name} 的受管回执（本地文件零改动）。`);
+      } else if (action === "update") {
+        onActionSuccess(`已将 ${item.locationDisplay}/${item.copy.name} 更新至仓库最新版本。`);
+      } else {
+        onActionSuccess(`已补齐 ${item.locationDisplay}/${item.copy.name} 的缺失文件。`);
+      }
+      await onRefresh();
+    } catch (err) {
+      onActionError(`${item.locationDisplay}/${item.copy.name}：${(err as Error).message}`);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <Card className="shadow-xs border-[#e2dfd7] py-0 gap-0 overflow-hidden mb-4">
+      <CardHeader className="px-5 py-4 border-b border-[#eae8e2]">
+        <CardTitle className="text-[15px]">副本漂移与退役精修 ({items.length})</CardTitle>
+        <CardDescription className="text-xs">
+          直接内联比对仓库版本与本地版本文本差异；破坏性替换或归档前均完整备份至{" "}
+          <code className="path">{backupBaseDisplay}/skills/&lt;目录&gt;/</code>，可在「历史」页一键恢复。
+        </CardDescription>
+      </CardHeader>
+
+      {items.length === 0 ? (
+        <CardContent className="py-10 text-center text-xs text-muted-foreground">
+          当前筛选分类下暂无待处理的副本漂移或退役条目。
+        </CardContent>
+      ) : (
+        <CardContent className="p-0 divide-y divide-[#eae8e2]">
+          {items.map((item) => {
+            const { copy } = item;
+            const badge = describeTriageCopyBadge(item);
+            const isKept = keptKeys.has(item.key);
+            const diffState = openDiffByKey[item.key];
+            const isBusy = busyKey !== null;
+            const isRowBusy = busyKey === item.key;
+            const isConfirming = confirmState?.key === item.key ? confirmState.action : null;
+
+            const hasRetiredLocalChanges =
+              Boolean(copy.retired) &&
+              (copy.state === "local-changed" || (copy.preservedUserFiles?.length ?? 0) > 0);
+            const canKeepLocal =
+              copy.state === "local-changed" ||
+              copy.state === "both-changed" ||
+              hasRetiredLocalChanges;
+            const canRefreshReceipt = copy.allowedActions.includes("refresh");
+            const showRefreshButton =
+              !copy.retired &&
+              ["receipt-pending", "version-changed", "local-changed", "both-changed"].includes(
+                copy.state,
+              );
+            const canUpdateRepo =
+              !copy.retired &&
+              copy.state === "source-changed" &&
+              copy.allowedActions.includes("update");
+            const canRepairMissing = !copy.retired && copy.allowedActions.includes("repair");
+            const canReplaceWithBackup =
+              !copy.retired && (copy.state === "local-changed" || copy.state === "both-changed");
+            const canUninstallRetired =
+              Boolean(copy.retired) && copy.allowedActions.includes("uninstall");
+            const canArchiveRetired =
+              Boolean(copy.retired) && !canUninstallRetired && hasRetiredLocalChanges;
+
+            const backupPreviewPath = `${backupBaseDisplay}/skills/${item.locationId}/<时间戳>-${copy.name}`;
+
+            return (
+              <div
+                key={item.key}
+                data-triage-copy={item.key}
+                className={cn(
+                  "p-4 flex flex-col gap-2.5 text-xs transition-colors min-w-0",
+                  isKept ? "bg-[#faf9f6]/70" : "bg-white",
+                )}
+              >
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
+                    <span className="font-mono text-[13.5px] font-semibold text-[#1a1918]">
+                      {copy.name}
+                    </span>
+                    <ToneBadge tone={badge.tone}>{badge.label}</ToneBadge>
+                    {isKept && <ToneBadge tone="ok">已保留本地，暂不处理</ToneBadge>}
+                    <LocalPath
+                      display={`${item.locationDisplay}/${copy.name}`}
+                      copyPath={copy.installDir}
+                      reveal={{
+                        kind: "location",
+                        locationId: item.locationId,
+                        skillName: copy.name,
+                      }}
+                      codeClassName="break-all text-[#57544f]"
+                    />
+                  </div>
+
+                  {copy.changes.length > 0 && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void toggleDiff(item)}
+                    >
+                      <FileDiffIcon className="size-3" />
+                      {diffState ? "收起差异对比" : "展开差异对比"}
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3 flex-wrap text-[11.5px] text-[#6a675f]">
+                  <span>读取宿主：{copy.readers.length > 0 ? copy.readers.join("、") : "暂无"}</span>
+                  {copy.renamedTo && (
+                    <span>
+                      替代技能：<code className="path">{copy.renamedTo}</code>
+                    </span>
+                  )}
+                  {(copy.preservedUserFiles?.length ?? 0) > 0 && (
+                    <span>保留定制文件：{copy.preservedUserFiles!.join("、")}</span>
+                  )}
+                  {copy.reason && <span className="text-[#b45309]">{copy.reason}</span>}
+                </div>
+
+                {copy.changes.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] text-muted-foreground">变更文件：</span>
+                    {copy.changes.map((chg) => {
+                      const activeFile = diffState?.path === chg.path;
+                      const tags = [
+                        chg.source ? `仓库${CHANGE_KIND_LABELS[chg.source] ?? chg.source}` : "",
+                        chg.local ? `本地${CHANGE_KIND_LABELS[chg.local] ?? chg.local}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return (
+                        <button
+                          key={chg.path}
+                          type="button"
+                          onClick={() => void loadDiffForPath(item, chg.path)}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
+                            activeFile
+                              ? "border-[#1a1918] bg-[#1a1918] text-white"
+                              : "border-[#dad7ce] bg-[#faf9f6] text-[#1a1918] hover:bg-[#efede7]",
+                          )}
+                        >
+                          <span>{chg.path}</span>
+                          {tags && (
+                            <span
+                              className={cn(
+                                "font-sans text-[10px]",
+                                activeFile ? "text-[#e5e3dc]" : "text-[#78746c]",
+                              )}
+                            >
+                              ({tags})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {diffState && (
+                  <div>
+                    {diffState.loading ? (
+                      <div className="rounded-xl border border-[#eae8e2] bg-[#faf9f6] p-3 flex items-center gap-2 text-xs text-muted-foreground">
+                        <Spinner className="size-3.5" /> 正在比对仓库版本与本地版本…
+                      </div>
+                    ) : diffState.error ? (
+                      <Alert variant="error">
+                        <AlertTriangleIcon className="size-4" />
+                        <AlertTitle>读取差异失败</AlertTitle>
+                        <AlertDescription>{diffState.error}</AlertDescription>
+                      </Alert>
+                    ) : diffState.file ? (
+                      <InlineCopyDiffView file={diffState.file} />
+                    ) : null}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  {canKeepLocal && (
+                    <Button
+                      size="xs"
+                      variant={isKept ? "default" : "outline"}
+                      disabled={isBusy}
+                      onClick={() => onToggleKeepLocal(item.key)}
+                    >
+                      <CheckIcon className="size-3" />
+                      {isKept ? "恢复待处理" : "保留本地不动"}
+                    </Button>
+                  )}
+
+                  {canUpdateRepo && (
+                    <Button
+                      size="xs"
+                      disabled={isBusy}
+                      onClick={() => void executeCopyAction(item, "update")}
+                    >
+                      {isRowBusy ? <Spinner className="size-3" /> : <RefreshCwIcon className="size-3" />}
+                      更新为仓库新版
+                    </Button>
+                  )}
+
+                  {canRepairMissing && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={isBusy}
+                      onClick={() => void executeCopyAction(item, "repair")}
+                    >
+                      {isRowBusy ? <Spinner className="size-3" /> : null}
+                      补齐缺失文件
+                    </Button>
+                  )}
+
+                  {showRefreshButton && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={isBusy || !canRefreshReceipt}
+                      title={
+                        canRefreshReceipt
+                          ? "两端内容已一致，仅刷新受管回执而不重写文件"
+                          : "需先将本地修改同步回仓库源码使两端字节一致，方可仅刷新回执"
+                      }
+                      onClick={() => void executeCopyAction(item, "refresh")}
+                    >
+                      {isRowBusy && canRefreshReceipt ? <Spinner className="size-3" /> : null}
+                      已手工带回源码，仅刷新回执
+                    </Button>
+                  )}
+
+                  {canReplaceWithBackup && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="border-[#dfa056] text-[#92400e] hover:bg-[#fffbeb]"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setConfirmState(
+                          isConfirming === "replace" ? null : { key: item.key, action: "replace" },
+                        )
+                      }
+                    >
+                      <ArchiveIcon className="size-3" />
+                      自动备份本地修改并替换为新版
+                    </Button>
+                  )}
+
+                  {canUninstallRetired && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="border-[#e5a4a0] text-[#b42318] hover:bg-[#fef2f2]"
+                      disabled={isBusy}
+                      onClick={() => void executeCopyAction(item, "uninstall")}
+                    >
+                      {isRowBusy ? <Spinner className="size-3" /> : <Trash2Icon className="size-3" />}
+                      卸载退役副本
+                    </Button>
+                  )}
+
+                  {canArchiveRetired && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="border-[#dfa056] text-[#92400e] hover:bg-[#fffbeb]"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setConfirmState(
+                          isConfirming === "archive" ? null : { key: item.key, action: "archive" },
+                        )
+                      }
+                    >
+                      <ArchiveIcon className="size-3" />
+                      备份并移除退役副本
+                    </Button>
+                  )}
+                </div>
+
+                {isConfirming && (
+                  <div className="rounded-xl border border-[#f59e0b]/50 bg-[#fffbeb] p-3 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="min-w-0 flex-1 text-xs text-[#78350f]">
+                      <span className="font-semibold">备份落点预览：</span>
+                      将先把当前本地目录完整备份至{" "}
+                      <code className="path font-semibold text-[#1a1918] break-all">
+                        {backupPreviewPath}
+                      </code>
+                      （可在「历史」页一键恢复），
+                      {isConfirming === "replace" ? "再写入仓库新版副本。" : "再从当前目录安全移除。"}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={isBusy}
+                        onClick={() => setConfirmState(null)}
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        size="xs"
+                        disabled={isBusy}
+                        onClick={() => void executeCopyAction(item, isConfirming)}
+                      >
+                        {isRowBusy ? <Spinner className="size-3" /> : null}
+                        {isConfirming === "replace" ? "确认备份并替换" : "确认备份并移除"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </CardContent>
+      )}
+    </Card>
+  );
 }
 
 function formatUpstreamWriteComparison(agent: AgentInfo): { label: string; mismatch: boolean } {
@@ -55,11 +603,13 @@ function formatUpstreamWriteComparison(agent: AgentInfo): { label: string; misma
 function IssuesOverviewCard({
   model,
   issues,
+  hideWhenEmpty = false,
   onFixIssue,
   onOpenForeign,
 }: {
   model: WorkspaceModel;
   issues: DirectoryIssue[];
+  hideWhenEmpty?: boolean;
   onFixIssue: (issue: DirectoryIssue) => Promise<void>;
   onOpenForeign: (target: ForeignTargetRef) => void;
 }) {
@@ -69,6 +619,10 @@ function IssuesOverviewCard({
   const [fixNotice, setFixNotice] = useState<string | null>(null);
   const dupIssues = issues.filter((i) => i.kind === "duplicate-remove" && i.preview);
   const dupCount = dupIssues.length;
+
+  if (hideWhenEmpty && issues.length === 0 && !fixNotice && !fixError) {
+    return null;
+  }
 
   const removeDuplicates = async () => {
     setFixError(null);
@@ -98,7 +652,7 @@ function IssuesOverviewCard({
       <CardHeader className="px-5 py-4 border-b border-[#eae8e2]">
         <CardTitle className="text-[15px]">目录问题与重复副本</CardTitle>
         <CardDescription className="text-xs">
-          保留坏链接与外来目录。仅可移除与共享副本一致的受管重复安装。
+          保留共享目录并一键清理冗余私有副本；坏链接与外来目录保持不动，绝不覆盖。
         </CardDescription>
         {dupCount > 0 && (
           <CardAction>
@@ -247,13 +801,15 @@ function IssuesOverviewCard({
 function ForeignEntriesCard({
   rows,
   notice,
+  showEmpty = false,
   onOpenForeign,
 }: {
-  rows: ForeignEntryRow[];
+  rows: TriageForeignEntry[];
   notice: string | null;
+  showEmpty?: boolean;
   onOpenForeign: (target: ForeignTargetRef) => void;
 }) {
-  if (rows.length === 0 && !notice) return null;
+  if (rows.length === 0 && !notice && !showEmpty) return null;
 
   const badgeForStatus = (status: SkillEntry["status"]): { label: string; tone: "info" | "muted" | "warn" | "bad" } => {
     if (status === "foreign-link" || status === "repo-link") return { label: "外来软链", tone: "info" };
@@ -844,36 +1400,24 @@ export function LocalStatusView({
   onFixIssue: (issue: DirectoryIssue) => Promise<void>;
   onRefresh: () => Promise<void>;
 }) {
-  const foreignRows = useMemo<ForeignEntryRow[]>(() => {
-    const out: ForeignEntryRow[] = [];
-    for (const loc of model.uniqueLocations) {
-      if (!loc.exists) continue;
-      for (const e of loc.entries) {
-        if (
-          e.status === "foreign-link" ||
-          e.status === "foreign-dir" ||
-          e.status === "broken-link" ||
-          e.status === "repo-link" ||
-          e.status === "anomaly"
-        ) {
-          out.push({
-            key: `${loc.id}:${e.name}`,
-            locationId: loc.id,
-            locationDisplay: loc.display,
-            locationPath: loc.path,
-            entry: e,
-          });
-        }
-      }
-    }
-    return out;
-  }, [model.uniqueLocations]);
+  const foreignRows = model.foreignEntries;
+  const counts = model.triageCounts;
+  const backupBaseDisplay =
+    snapshot.backupRootDisplay ?? snapshot.backupDisplay ?? "~/.parking-agents/backups";
 
   const [subTab, setSubTab] = useState<string>(() =>
-    model.issues.length > 0 || foreignRows.length > 0 ? "issues" : "agents",
+    counts.total > 0 ? "issues" : "agents",
   );
+  const [triageFilter, setTriageFilter] = useState<TriageFilterId>("all");
+  const [keptKeys, setKeptKeys] = useState<Set<string>>(() => new Set());
+  const [triageNotice, setTriageNotice] = useState<{
+    title: string;
+    backupPath?: string | null;
+  } | null>(null);
+  const [triageError, setTriageError] = useState<string | null>(null);
   const [selectedForeign, setSelectedForeign] = useState<ForeignTargetRef | null>(null);
   const [foreignNotice, setForeignNotice] = useState<string | null>(null);
+
   const detectedCount = useMemo(
     () => snapshot.agents.filter((a) => a.detected).length,
     [snapshot.agents],
@@ -883,13 +1427,48 @@ export function LocalStatusView({
     [model.uniqueLocations],
   );
 
+  const filterPills: { id: TriageFilterId; label: string; count: number }[] = [
+    { id: "all", label: "全部异常", count: counts.total },
+    { id: "both-changed", label: "两边都有改动", count: counts.bothChanged },
+    { id: "local-changed", label: "本地有改动", count: counts.localChanged },
+    { id: "source-changed", label: "仓库有更新", count: counts.sourceChanged },
+    { id: "duplicate", label: "重复读取风险", count: counts.duplicate },
+    { id: "foreign", label: "未接管外来项", count: counts.foreign },
+    { id: "retired", label: "已退役", count: counts.retired },
+  ];
+
+  const filteredTriageCopies = useMemo(() => {
+    if (triageFilter === "duplicate" || triageFilter === "foreign") return [];
+    if (triageFilter === "all") return model.triageCopies;
+    return model.triageCopies.filter((item) => item.category === triageFilter);
+  }, [model.triageCopies, triageFilter]);
+
+  const showDriftedCard =
+    triageFilter === "both-changed" ||
+    triageFilter === "local-changed" ||
+    triageFilter === "source-changed" ||
+    triageFilter === "retired" ||
+    (triageFilter === "all" && model.triageCopies.length > 0);
+
+  const showDuplicateCard = triageFilter === "all" || triageFilter === "duplicate";
+  const showForeignCard = triageFilter === "all" || triageFilter === "foreign";
+
+  const handleToggleKeepLocal = (key: string) => {
+    setKeptKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <h1 className="hero-title">本机状态与目录路由</h1>
+          <h1 className="hero-title">本机状态与冲突精修中心</h1>
           <p className="page-sub mt-1">
-            查看 {snapshot.agents.length} 个编程 Agent 的读取路径和安装位置，核对坏链接、重复加载与同名冲突。
+            查看 {snapshot.agents.length} 个编程 Agent 的读取路径和安装位置，一站式精修多端文本漂移、重复加载、外来软链与已退役副本。
           </p>
         </div>
       </div>
@@ -897,16 +1476,16 @@ export function LocalStatusView({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-6">
         <Card className="shadow-xs border-[#e2dfd7] py-4 px-5 gap-1.5">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>目录健康度</span>
+            <span>目录与副本健康度</span>
             <ShieldCheckIcon className="size-4 text-[#78746c]" />
           </div>
           <div className="text-xl font-semibold text-[#1a1918]">
-            {model.issues.length === 0 ? "全部正常" : `${model.issues.length} 项待处理`}
+            {counts.total === 0 ? "全部正常" : `${counts.total} 项待处理`}
           </div>
           <div className="text-xs text-muted-foreground">
-            {model.issues.length === 0
-              ? "无坏链接、重复加载或同名冲突"
-              : "仅可移除两处均已同步的受管重复副本"}
+            {counts.total === 0
+              ? "无文本漂移、重复加载、未接管外来项或已退役副本"
+              : `备份落点根目录：${backupBaseDisplay}`}
           </div>
         </Card>
 
@@ -932,7 +1511,7 @@ export function LocalStatusView({
             {existingLocCount} 个物理目录已存在
           </div>
           <div className="text-xs text-muted-foreground">
-            共监控 {model.uniqueLocations.length} 个去重物理路径 · 其他来源 {model.otherSources.length} 项
+            共监控 {model.uniqueLocations.length} 个去重物理路径 · 外来条目 {foreignRows.length} 项
           </div>
         </Card>
       </div>
@@ -940,24 +1519,100 @@ export function LocalStatusView({
       <Tabs value={subTab} onValueChange={setSubTab}>
         <TabsList className="bg-[#e8e6df] p-1 rounded-[10px] mb-4">
           <TabsTrigger value="issues">
-            目录问题{model.issues.length > 0 ? ` (${model.issues.length})` : " (0)"}
+            异常与冲突精修 ({counts.total})
           </TabsTrigger>
           <TabsTrigger value="agents">Agent 路由 ({snapshot.agents.length})</TabsTrigger>
           <TabsTrigger value="locations">技能目录 ({model.uniqueLocations.length})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="issues">
-          <IssuesOverviewCard
-            model={model}
-            issues={model.issues}
-            onFixIssue={onFixIssue}
-            onOpenForeign={setSelectedForeign}
-          />
-          <ForeignEntriesCard
-            rows={foreignRows}
-            notice={foreignNotice}
-            onOpenForeign={setSelectedForeign}
-          />
+          <fieldset
+            aria-label="异常类型筛选"
+            className="flex items-center gap-1.5 flex-wrap mb-4 border-0 p-0 min-w-0"
+          >
+            {filterPills.map((pill) => {
+              const active = triageFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setTriageFilter(pill.id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                    active
+                      ? "border-[#1a1918] bg-[#1a1918] text-white shadow-2xs"
+                      : "border-[#e2dfd7] bg-white text-[#5c5a55] hover:bg-[#faf9f6] hover:text-[#1a1918]",
+                  )}
+                >
+                  <span>
+                    {pill.label} ({pill.count})
+                  </span>
+                </button>
+              );
+            })}
+          </fieldset>
+
+          {triageError && (
+            <div className="mb-4">
+              <Alert variant="error">
+                <AlertTriangleIcon className="size-4" />
+                <AlertTitle>冲突处置失败</AlertTitle>
+                <AlertDescription>{triageError}</AlertDescription>
+              </Alert>
+            </div>
+          )}
+
+          {triageNotice && (
+            <div className="mb-4">
+              <Alert variant="success">
+                <CheckIcon className="size-4" />
+                <AlertTitle>{triageNotice.title}</AlertTitle>
+                {triageNotice.backupPath && (
+                  <AlertDescription className="text-xs break-all mt-1">
+                    原副本备份落点：<code className="path">{triageNotice.backupPath}</code>
+                    （可在「历史」页查看或一键恢复）
+                  </AlertDescription>
+                )}
+              </Alert>
+            </div>
+          )}
+
+          {showDriftedCard && (
+            <DriftedCopiesTriageCard
+              items={filteredTriageCopies}
+              backupBaseDisplay={backupBaseDisplay}
+              keptKeys={keptKeys}
+              onToggleKeepLocal={handleToggleKeepLocal}
+              onActionSuccess={(title, backupPath) => {
+                setTriageError(null);
+                setTriageNotice({ title, backupPath });
+              }}
+              onActionError={(msg) => {
+                setTriageError(msg || null);
+              }}
+              onRefresh={onRefresh}
+            />
+          )}
+
+          {showDuplicateCard && (
+            <IssuesOverviewCard
+              model={model}
+              issues={triageFilter === "duplicate" ? model.duplicateIssues : model.issues}
+              hideWhenEmpty={triageFilter === "all" && counts.total > 0}
+              onFixIssue={onFixIssue}
+              onOpenForeign={setSelectedForeign}
+            />
+          )}
+
+          {showForeignCard && (
+            <ForeignEntriesCard
+              rows={foreignRows}
+              notice={foreignNotice}
+              showEmpty={triageFilter === "foreign"}
+              onOpenForeign={setSelectedForeign}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="agents">
@@ -982,9 +1637,11 @@ export function LocalStatusView({
         <ForeignSkillSheet
           key={`${selectedForeign.locationId}:${selectedForeign.name}`}
           target={selectedForeign}
+          backupRootDisplay={backupBaseDisplay}
           onClose={() => setSelectedForeign(null)}
           onCompleted={async (notice) => {
             setForeignNotice(notice);
+            setTriageNotice({ title: notice });
             await onRefresh();
           }}
         />

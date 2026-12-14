@@ -93,6 +93,41 @@ export interface RetiredSkillItem {
   hasRemovableCopy: boolean;
 }
 
+export type TriageCopyCategory =
+  | "both-changed"
+  | "local-changed"
+  | "source-changed"
+  | "retired"
+  | "other-drift";
+
+export interface TriageCopyItem {
+  key: string;
+  category: TriageCopyCategory;
+  locationId: string;
+  locationDisplay: string;
+  locationPath: string;
+  copy: SkillCopy;
+}
+
+export interface TriageForeignEntry {
+  key: string;
+  locationId: string;
+  locationDisplay: string;
+  locationPath: string;
+  entry: SkillEntry;
+}
+
+export interface TriageCounts {
+  total: number;
+  bothChanged: number;
+  localChanged: number;
+  sourceChanged: number;
+  duplicate: number;
+  foreign: number;
+  retired: number;
+  otherDrift: number;
+}
+
 export interface WorkspaceModel {
   targets: DerivedTarget[];
   uniqueLocations: SkillLocation[];
@@ -103,6 +138,10 @@ export interface WorkspaceModel {
   unconditionalReaderIdsByKey: Map<string, string[]>;
   isFreshInstall: boolean;
   issues: DirectoryIssue[];
+  duplicateIssues: DirectoryIssue[];
+  triageCopies: TriageCopyItem[];
+  foreignEntries: TriageForeignEntry[];
+  triageCounts: TriageCounts;
   statusByName: Record<string, SkillComputedStatus>;
   otherSources: OtherSourceItem[];
   retiredSkills: RetiredSkillItem[];
@@ -534,6 +573,89 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
 
   retiredSkills.sort((a, b) => a.name.localeCompare(b.name));
 
+  const triageCopies: TriageCopyItem[] = [];
+  const foreignEntries: TriageForeignEntry[] = [];
+  let bothChanged = 0;
+  let localChanged = 0;
+  let sourceChanged = 0;
+  let retired = 0;
+  let otherDrift = 0;
+
+  for (const loc of uniqueLocations) {
+    for (const copy of loc.copies) {
+      let category: TriageCopyCategory | null = null;
+      if (copy.retired) {
+        category = "retired";
+        retired += 1;
+      } else if (copy.state === "both-changed") {
+        category = "both-changed";
+        bothChanged += 1;
+      } else if (copy.state === "local-changed") {
+        category = "local-changed";
+        localChanged += 1;
+      } else if (
+        copy.state === "source-changed" ||
+        copy.state === "version-changed" ||
+        copy.state === "receipt-pending"
+      ) {
+        category = "source-changed";
+        sourceChanged += 1;
+      } else if (copy.state === "source-mismatch" || copy.state === "unavailable") {
+        category = "other-drift";
+        otherDrift += 1;
+      }
+      if (category) {
+        triageCopies.push({
+          key: `${loc.id}:${copy.name}`,
+          category,
+          locationId: loc.id,
+          locationDisplay: loc.display,
+          locationPath: loc.path,
+          copy,
+        });
+      }
+    }
+
+    if (loc.exists) {
+      for (const e of loc.entries) {
+        if (
+          e.status === "foreign-link" ||
+          e.status === "foreign-dir" ||
+          e.status === "broken-link" ||
+          e.status === "repo-link" ||
+          e.status === "anomaly"
+        ) {
+          foreignEntries.push({
+            key: `${loc.id}:${e.name}`,
+            locationId: loc.id,
+            locationDisplay: loc.display,
+            locationPath: loc.path,
+            entry: e,
+          });
+        }
+      }
+    }
+  }
+
+  const duplicateIssues = issues.filter((i) => i.kind === "duplicate-remove");
+  const triageCounts: TriageCounts = {
+    bothChanged,
+    localChanged,
+    sourceChanged,
+    duplicate: duplicateIssues.length,
+    foreign: foreignEntries.length,
+    retired,
+    otherDrift,
+    total:
+      bothChanged +
+      localChanged +
+      sourceChanged +
+      duplicateIssues.length +
+      foreignEntries.length +
+      retired +
+      otherDrift,
+  };
+
   return {
     targets,
     uniqueLocations,
@@ -544,6 +666,10 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
     unconditionalReaderIdsByKey,
     isFreshInstall,
     issues,
+    duplicateIssues,
+    triageCopies,
+    foreignEntries,
+    triageCounts,
     statusByName,
     otherSources,
     retiredSkills,

@@ -1394,10 +1394,12 @@ function formatForeignBlockReason(reason: string): string {
 
 export function ForeignSkillSheet({
   target,
+  backupRootDisplay,
   onClose,
   onCompleted,
 }: {
   target: { locationId: string; locationDisplay: string; name: string };
+  backupRootDisplay?: string;
   onClose: () => void;
   onCompleted: (notice: string) => Promise<void>;
 }) {
@@ -1434,13 +1436,14 @@ export function ForeignSkillSheet({
     setBusyAction("adopt");
     setErrorMsg(null);
     try {
-      await api.adoptForeign({
+      const res = await api.adoptForeign({
         locationId: target.locationId,
         name: target.name,
         preview: info.preview,
       });
+      const backupSuffix = res.backup ? `（原条目备份落点：${res.backup}）` : "";
       await onCompleted(
-        `已将 ${target.locationDisplay}/${target.name} 无损接管为独立受管副本${info.kind === "foreign-link" ? "（外部源目录未改动）" : "（原目录已备份）"}。`,
+        `已将 ${target.locationDisplay}/${target.name} 无损接管为独立受管副本${info.kind === "foreign-link" ? "（外部源目录未改动）" : ""}${backupSuffix}。`,
       );
       onClose();
     } catch (err) {
@@ -1462,7 +1465,7 @@ export function ForeignSkillSheet({
       });
       const note =
         res.action === "backed-up"
-          ? `已将 ${target.locationDisplay}/${target.name} 备份移出（可在「历史」页一键恢复）。`
+          ? `已将 ${target.locationDisplay}/${target.name} 备份移出${res.backup ? `（备份落点：${res.backup}）` : ""}，可在「历史」页一键恢复。`
           : `已移除软链 ${target.locationDisplay}/${target.name}（外部源目录未改动，可在「历史」页恢复软链）。`;
       await onCompleted(note);
       onClose();
@@ -1541,12 +1544,21 @@ export function ForeignSkillSheet({
                     )}
                   </>
                 )}
-                <div className="text-[11px] text-[#5c5a55] pt-1 border-t border-[#eae8e2]">
-                  {info.kind === "foreign-link"
-                    ? "接管时将在当前目录创建独立物理副本并把原软链归档至 .skills-previous-links，外部软链源目录保持 100% 原样不写入回执。"
-                    : info.kind === "foreign-dir"
-                      ? "接管时将先备份原未纳管目录，再在受管副本内写入 .skill-receipt.json；后续按档同步不会误删此本地技能。"
-                      : "此条目无法直接接管为受管副本，可执行「安全备份移除」清理目录异常。"}
+                <div className="text-[11px] text-[#5c5a55] pt-1 border-t border-[#eae8e2] flex flex-col gap-1">
+                  <div>
+                    {info.kind === "foreign-link"
+                      ? "接管时将在当前目录创建独立物理副本，外部软链源目录保持 100% 原样不写入回执。"
+                      : info.kind === "foreign-dir"
+                        ? "接管时将先备份原未纳管目录，再在受管副本内写入 .skill-receipt.json；后续按档同步不会误删此本地技能。"
+                        : "此条目无法直接接管为受管副本，可执行「安全备份移除」清理目录异常。"}
+                  </div>
+                  <div className="text-[#78746c]">
+                    备份落点：
+                    {info.kind === "foreign-link"
+                      ? "接管归档至同级 .skills-previous-links；移除仅解除软链不删源目录"
+                      : `接管备份至 ${target.locationDisplay}/.skill-install/backup；移除移至同级 skills-backup-<时间戳>/${target.name}`}
+                    {backupRootDisplay ? `（历史日志归档于 ${backupRootDisplay}）` : ""}
+                  </div>
                 </div>
               </div>
 

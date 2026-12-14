@@ -230,6 +230,7 @@ export interface Snapshot {
   home: string;
   backupRoot?: string;
   backupDisplay?: string;
+  backupRootDisplay?: string;
   repo: { root: string; skills: RepoSkill[] };
   catalog: CatalogData;
   presets?: SkillPreset[];

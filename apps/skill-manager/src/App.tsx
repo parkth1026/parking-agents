@@ -2,15 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   BookOpenIcon,
+  CheckIcon,
   FileTextIcon,
   HistoryIcon,
   LayersIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
+  SparklesIcon,
   TerminalIcon,
   WrenchIcon,
+  XIcon,
 } from "lucide-react";
 import { api } from "./api";
+import { FirstRunOnboarding } from "./components/FirstRunOnboarding";
 import {
   AgentTargetPicker,
   CliPreviewDialog,
@@ -68,6 +72,9 @@ export function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [savePresetSkills, setSavePresetSkills] = useState<string[] | null>(null);
   const [activePresetApply, setActivePresetApply] = useState<SkillPreset | null>(null);
+  const [onboardingMode, setOnboardingMode] = useState<"auto" | "open" | "closed">("auto");
+  const [onboardingEpoch, setOnboardingEpoch] = useState(0);
+  const [onboardingDoneNotice, setOnboardingDoneNotice] = useState<string | null>(null);
 
   const agentsInitRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -163,7 +170,21 @@ export function App() {
     [activeSuite, snapshot],
   );
 
-  const issueCount = model?.issues.length ?? 0;
+  const hasManagedReceipts = useMemo(
+    () =>
+      Boolean(
+        snapshot?.locations.some(
+          (loc) =>
+            loc.entries.some((e) => e.status === "managed") ||
+            loc.copies.some((c) => c.state !== "absent" && c.state !== "install-missing"),
+        ),
+      ),
+    [snapshot],
+  );
+  const showOnboarding =
+    onboardingMode === "open" || (onboardingMode === "auto" && !hasManagedReceipts);
+
+  const issueCount = model?.triageCounts.total ?? 0;
 
   return (
     <div className="shell">
@@ -205,6 +226,27 @@ export function App() {
               <Button
                 variant="outline"
                 size="sm"
+                aria-expanded={page === "skills" && !activeSuite && showOnboarding}
+                className="h-8 rounded-lg border-[#e2dfd7] bg-white hover:bg-[#efede7] text-[#1a1918] text-xs px-2.5 gap-1"
+                onClick={() => {
+                  if (page === "skills" && !activeSuite && showOnboarding) {
+                    setOnboardingMode("closed");
+                  } else {
+                    setPage("skills");
+                    setActiveSuite(null);
+                    setOnboardingDoneNotice(null);
+                    setOnboardingEpoch((n) => n + 1);
+                    setOnboardingMode("open");
+                  }
+                }}
+              >
+                <SparklesIcon className="size-3.5 text-[#c26d18]" />
+                开箱向导
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
                 className="h-8 rounded-lg border-[#e2dfd7] bg-white hover:bg-[#efede7] text-[#1a1918] font-mono text-xs px-2.5"
                 onClick={() => setCliOpen(true)}
               >
@@ -227,6 +269,18 @@ export function App() {
                 <DropdownMenuContent align="end" className="w-60">
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>高级维护</DropdownMenuLabel>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setPage("skills");
+                        setActiveSuite(null);
+                        setOnboardingDoneNotice(null);
+                        setOnboardingEpoch((n) => n + 1);
+                        setOnboardingMode("open");
+                      }}
+                    >
+                      <SparklesIcon className="size-3.5" />
+                      首次开箱向导…
+                    </DropdownMenuItem>
                     <DropdownMenuItem
                       onClick={() => openPlan("sync-set", [], "按套档整档同步", "default")}
                     >
@@ -311,6 +365,46 @@ export function App() {
                 searchInputRef={searchInputRef}
                 onNavigateStatus={() => setPage("status")}
                 overlayOpen={overlayOpen}
+                onboardingActive={showOnboarding}
+                onboardingSlot={
+                  <>
+                    {onboardingDoneNotice && !showOnboarding && (
+                      <div className="mb-5">
+                        <Alert variant="success">
+                          <CheckIcon className="size-4" />
+                          <AlertTitle>首次开箱配置完成</AlertTitle>
+                          <AlertDescription className="flex items-center justify-between gap-2 flex-wrap">
+                            <span>{onboardingDoneNotice}</span>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => setOnboardingDoneNotice(null)}
+                            >
+                              <XIcon className="size-3" />
+                              进入主工作台
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      </div>
+                    )}
+                    {showOnboarding && (
+                      <FirstRunOnboarding
+                        key={`onboarding-${onboardingEpoch}`}
+                        snapshot={snapshot}
+                        model={model}
+                        selectedAgents={selectedAgents}
+                        setSelectedAgents={setSelectedAgents}
+                        hasManagedReceipts={hasManagedReceipts}
+                        onDismiss={() => setOnboardingMode("closed")}
+                        onCompleted={async (summary) => {
+                          setOnboardingMode("closed");
+                          setOnboardingDoneNotice(summary);
+                          await refresh();
+                        }}
+                      />
+                    )}
+                  </>
+                }
               />
             ))}
 

@@ -241,6 +241,7 @@ export function buildSnapshot() {
     home,
     backupRoot: bRoot,
     backupDisplay: displayHomePath(bRoot, home),
+    backupRootDisplay: displayHomePath(bRoot, home),
     repo: { root: repoRoot, skills: repoSkills },
     catalog,
     presets,

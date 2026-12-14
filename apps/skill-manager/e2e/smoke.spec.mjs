@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, lstatSync, symlinkSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -437,6 +437,282 @@ test("Issue #273: 场景预设组展示与自定义预设创建/应用/删除，
     // 4. 删除自定义预设
     await customCard.getByRole("button", { name: "删除预设 E2E 精简预设" }).click();
     await expect(customCard).toHaveCount(0);
+  } finally {
+    if (srv) await new Promise((done) => srv.server.close(done));
+    sb.cleanup();
+  }
+});
+
+test("Issue #274 AC-1: 全新空白目录自动展示首次开箱 3 步向导完成安装，已有受管副本启动不打断且支持顶栏随时唤起", async ({ page }) => {
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  let srv;
+  try {
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+
+    const consoleErrors = [];
+    page.on("pageerror", (err) => consoleErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(srv.url);
+
+    // 1. 空白目录自动展示内联 3 步开箱向导，同时不遮挡主导航且双视口零横向溢出
+    const wizard = page.getByRole("region", { name: "首次开箱向导" });
+    await expect(wizard).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+
+    await page.setViewportSize({ width: 960, height: 900 });
+    const noOverflow960 = await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+    );
+    expect(noOverflow960).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Step 1: 识别本机 Agent（makeSandbox 创建了 .claude 与 .codex）与共享 ~/.agents/skills 去重说明
+    await expect(wizard.getByText(/1\.\s*识别本机 Agent 与共享去重/)).toBeVisible();
+    await expect(wizard.getByText(/~\/\.agents\/skills/).first()).toBeVisible();
+    await expect(wizard.getByText(/物理去重写\s*2\s*处目录/)).toBeVisible();
+    await wizard.getByRole("button", { name: "下一步：选择技能方案" }).click();
+
+    // Step 2: 支持切换推荐内置预设与导入 skills-profile.json 清单
+    await expect(wizard.getByText("朋友通用精选")).toBeVisible();
+    await wizard.getByRole("button", { name: /导入.*skills-profile\.json/ }).click();
+    const profilePayload = JSON.stringify(
+      {
+        kind: "parking-skills-profile",
+        schemaVersion: 1,
+        builtinSkills: ["gh", "mindmap"],
+        externalSources: [],
+        presets: [],
+      },
+      null,
+      2,
+    );
+    await wizard.getByLabel("粘贴 skills-profile.json 内容").fill(profilePayload);
+    await wizard.getByRole("button", { name: "下一步：预览与体检" }).click();
+
+    // Step 3: 预览去重目录、技能清单与静态体检摘要，一键完成安装并自动收起向导
+    await expect(wizard.getByText("哈希与预检通过")).toBeVisible();
+    await expect(wizard.getByText("gh")).toBeVisible();
+    await expect(wizard.getByText("mindmap")).toBeVisible();
+    await wizard.getByRole("button", { name: "一键完成安装" }).click();
+
+    await expect(wizard).toHaveCount(0);
+    expect(existsSync(join(home, ".agents", "skills", "gh", ".skill-receipt.json"))).toBe(true);
+    expect(existsSync(join(home, ".claude", "skills", "gh", ".skill-receipt.json"))).toBe(true);
+    expect(existsSync(join(home, ".agents", "skills", "mindmap", ".skill-receipt.json"))).toBe(true);
+
+    // 2. 已有受管安装的机器刷新重新进入：直接进入常规主视图，不自动弹出开箱向导
+    await page.goto(srv.url);
+    await expect(page.getByRole("heading", { name: "技能仓库" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "首次开箱向导" })).toHaveCount(0);
+
+    // 3. 点击顶栏「开箱向导」可随时重新唤起，也可一键收起（顺便验证内置预设预览路径）
+    await page.getByRole("button", { name: "开箱向导" }).click();
+    const reopened = page.getByRole("region", { name: "首次开箱向导" });
+    await expect(reopened).toBeVisible();
+    await reopened.getByRole("button", { name: "下一步：选择技能方案" }).click();
+    await expect(reopened.getByText("朋友通用精选")).toBeVisible();
+    await reopened.getByRole("button", { name: "下一步：预览与体检" }).click();
+    await expect(reopened.getByRole("button", { name: "一键完成安装" })).toBeVisible();
+    await reopened.getByRole("button", { name: "收起向导" }).click();
+    await expect(reopened).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+  } finally {
+    if (srv) await new Promise((done) => srv.server.close(done));
+    sb.cleanup();
+  }
+});
+
+test("Issue #274 AC-2: 冲突与漂移精修中心准确聚合筛选五类异常场景、内联对比差异并展示破坏性替换备份落点", async ({ page }) => {
+  const { createHash } = await import("node:crypto");
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  const backupRootDir = process.env.PARKING_AGENTS_BACKUP_DIR;
+  const shared = join(home, ".agents", "skills");
+  const codexOwn = join(home, ".codex", "skills");
+  let srv;
+  try {
+    const { startServer } = await import("../server/server.mjs");
+    const { installSkill, resolveSkillDir } = await import("../../../scripts/skill-install-copy.mjs");
+
+    // 1. local-changed: mindmap 安装后在本地修改
+    const mindmapSrc = resolve(appDir, "../../skills/pub/mindmap");
+    expect(installSkill({ targetRoot: shared, skill: resolveSkillDir(mindmapSrc) }).action).toBe("installed");
+    const mindmapLocalMd = join(shared, "mindmap", "SKILL.md");
+    writeFileSync(mindmapLocalMd, "---\nname: mindmap\n---\nlocal mindmap custom edit\n");
+
+    // 2. both-changed: story-workflow 从旧版本源安装后，本地也做了修改（与当前仓库源产生双端差异）
+    const olderRoot = join(home, "older-repo");
+    const olderSw = join(olderRoot, "skills/workflow/story-workflow");
+    mkdirSync(olderSw, { recursive: true });
+    writeFileSync(join(olderSw, "SKILL.md"), "---\nname: story-workflow\n---\nold repo story-workflow line\n");
+    expect(
+      installSkill({
+        targetRoot: shared,
+        skill: resolveSkillDir(olderSw, { root: olderRoot, manifest: ["SKILL.md"] }),
+      }).action,
+    ).toBe("installed");
+    const swLocalMd = join(shared, "story-workflow", "SKILL.md");
+    writeFileSync(swLocalMd, "---\nname: story-workflow\n---\nmy local story-workflow line\n");
+
+    // 3. duplicate: clone-to-worktree 同时安装在共享目录与 ~/.codex/skills
+    const cloneSrc = resolve(appDir, "../../skills/pub/clone-to-worktree");
+    for (const targetRoot of [shared, codexOwn]) {
+      expect(installSkill({ targetRoot, skill: resolveSkillDir(cloneSrc) }).action).toBe("installed");
+    }
+
+    // 4. foreign-link: 指向外部真实技能目录的软链
+    const extTargetDir = join(home, "external-handcrafted", "ext-triage-demo");
+    mkdirSync(extTargetDir, { recursive: true });
+    writeFileSync(
+      join(extTargetDir, "SKILL.md"),
+      "---\nname: ext-triage-demo\ndescription: Handcrafted external skill for triage\n---\n# Ext Triage\n",
+    );
+    symlinkSync(
+      extTargetDir,
+      join(shared, "ext-triage-demo"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    // 5. retired (含本地修改): uu-cli 已退役且本地修改过 SKILL.md
+    const uuDir = join(shared, "uu-cli");
+    mkdirSync(uuDir, { recursive: true });
+    const uuBaseBody = "---\nname: uu-cli\ndescription: retired base\n---\n";
+    const uuSha = createHash("sha256").update(Buffer.from(uuBaseBody)).digest("hex");
+    const uuArt = `sha256:${createHash("sha256").update(`SKILL.md\0${uuSha}\n`).digest("hex")}`;
+    writeFileSync(join(uuDir, "SKILL.md"), `${uuBaseBody}\nretired local custom notes\n`);
+    writeFileSync(
+      join(uuDir, ".skill-receipt.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        installer: "parking-agents/skill-install-copy",
+        name: "uu-cli",
+        tier: 3,
+        source: "parking-agents:skills/pub/uu-cli",
+        sourceRef: "0914170",
+        target: { root: shared, host: null },
+        hashes: { upstream: null, rules: null, artifact: uuArt },
+        files: [{ path: "SKILL.md", size: Buffer.byteLength(uuBaseBody), sha256: uuSha }],
+        included: [],
+        excluded: [],
+        installedAt: new Date().toISOString(),
+      }),
+    );
+
+    const consoleErrors = [];
+    page.on("pageerror", (err) => consoleErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(`console.error: ${msg.text()}`);
+    });
+
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(srv.url);
+
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /本机状态/ }).click();
+
+    // 验证顶部聚合筛选胶囊与精确计数
+    const filterGroup = page.getByRole("group", { name: "异常类型筛选" });
+    await expect(filterGroup).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "全部异常 (5)" })).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "两边都有改动 (1)" })).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "本地有改动 (1)" })).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "仓库有更新 (0)" })).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "重复读取风险 (1)" })).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "未接管外来项 (1)" })).toBeVisible();
+    await expect(filterGroup.getByRole("button", { name: "已退役 (1)" })).toBeVisible();
+
+    // 场景 A: 双端修改 (both-changed) — 筛选、展开内联差异、预览备份落点、备份并替换为新版
+    await filterGroup.getByRole("button", { name: "两边都有改动 (1)" }).click();
+    const swCard = page.locator("[data-triage-copy='shared:story-workflow']");
+    await expect(swCard).toBeVisible();
+    await expect(page.locator("[data-triage-copy='shared:mindmap']")).toHaveCount(0);
+    await expect(swCard.getByRole("button", { name: "已手工带回源码，仅刷新回执" })).toBeDisabled();
+
+    await swCard.getByRole("button", { name: "展开差异对比" }).click();
+    await expect(swCard.getByText("仓库版本 (−)")).toBeVisible();
+    await expect(swCard.getByText("本地版本 (+)")).toBeVisible();
+    await expect(swCard.getByText(/\+\s*my local story-workflow line/)).toBeVisible();
+
+    await swCard.getByRole("button", { name: "自动备份本地修改并替换为新版" }).click();
+    await expect(swCard.getByText(/备份落点预览/)).toBeVisible();
+    await expect(swCard.getByText(/skills[\\/]shared[\\/].*-story-workflow/)).toBeVisible();
+    await swCard.getByRole("button", { name: "确认备份并替换" }).click();
+
+    await expect(filterGroup.getByRole("button", { name: "两边都有改动 (0)" })).toBeVisible();
+    const sharedBackupsAfterSw = readdirSync(join(backupRootDir, "skills", "shared"));
+    const swBackupDirName = sharedBackupsAfterSw.find((d) => d.endsWith("-story-workflow"));
+    expect(swBackupDirName).toBeTruthy();
+    await expect(page.getByText(new RegExp(swBackupDirName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toBeVisible();
+    expect(readFileSync(join(backupRootDir, "skills", "shared", swBackupDirName, "SKILL.md"), "utf8")).toContain(
+      "my local story-workflow line",
+    );
+    expect(readFileSync(swLocalMd)).toEqual(
+      readFileSync(resolve(appDir, "../../skills/workflow/story-workflow/SKILL.md")),
+    );
+
+    // 场景 B: 本地修改 (local-changed) — 展开差异并选择「保留本地不动」
+    await filterGroup.getByRole("button", { name: "本地有改动 (1)" }).click();
+    const mindmapCard = page.locator("[data-triage-copy='shared:mindmap']");
+    await expect(mindmapCard).toBeVisible();
+    await mindmapCard.getByRole("button", { name: "展开差异对比" }).click();
+    await expect(mindmapCard.getByText(/\+\s*local mindmap custom edit/)).toBeVisible();
+    await mindmapCard.getByRole("button", { name: "保留本地不动" }).click();
+    await expect(mindmapCard.getByText("已保留本地，暂不处理")).toBeVisible();
+    expect(readFileSync(mindmapLocalMd, "utf8")).toContain("local mindmap custom edit");
+
+    // 场景 C: 重复读取风险 (duplicate) — 保留共享目录并一键清理冗余私有副本
+    await filterGroup.getByRole("button", { name: "重复读取风险 (1)" }).click();
+    await page.getByRole("button", { name: "移除受管重复副本 (1)" }).click();
+    await expect(page.getByText(/已移除 1 个重复副本/)).toBeVisible();
+    expect(existsSync(join(codexOwn, "clone-to-worktree"))).toBe(false);
+    expect(existsSync(join(shared, "clone-to-worktree", "SKILL.md"))).toBe(true);
+
+    // 场景 D: 未接管外来项 (foreign-link) — 预览与无损接管为受管副本（外部源目录零写入）
+    await filterGroup.getByRole("button", { name: "未接管外来项 (1)" }).click();
+    const foreignRow = page.getByRole("row").filter({ hasText: "ext-triage-demo" });
+    await expect(foreignRow).toBeVisible();
+    await foreignRow.getByRole("button", { name: "预览与接管" }).click();
+    await expect(page.getByRole("dialog").getByText(/备份落点/)).toBeVisible();
+    await page.getByRole("button", { name: "接管为独立副本" }).click();
+    await expect(filterGroup.getByRole("button", { name: "未接管外来项 (0)" })).toBeVisible();
+    expect(lstatSync(join(shared, "ext-triage-demo")).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(shared, "ext-triage-demo", ".skill-receipt.json"))).toBe(true);
+    expect(existsSync(join(extTargetDir, ".skill-receipt.json"))).toBe(false);
+
+    // 场景 E: 已退役副本 (retired + local-changed) — 预览备份落点并备份移除退役副本
+    await filterGroup.getByRole("button", { name: "已退役 (1)" }).click();
+    const uuCard = page.locator("[data-triage-copy='shared:uu-cli']");
+    await expect(uuCard).toBeVisible();
+    await expect(uuCard.getByText(/已退役.*含本地修改/)).toBeVisible();
+    await uuCard.getByRole("button", { name: "备份并移除退役副本" }).click();
+    await expect(uuCard.getByText(/备份落点预览/)).toBeVisible();
+    await expect(uuCard.getByText(/skills[\\/]shared[\\/].*-uu-cli/)).toBeVisible();
+    await uuCard.getByRole("button", { name: "确认备份并移除" }).click();
+
+    await expect(filterGroup.getByRole("button", { name: "已退役 (0)" })).toBeVisible();
+    expect(existsSync(uuDir)).toBe(false);
+    const sharedBackupsAfterUu = readdirSync(join(backupRootDir, "skills", "shared"));
+    const uuBackupDirName = sharedBackupsAfterUu.find((d) => d.endsWith("-uu-cli"));
+    expect(uuBackupDirName).toBeTruthy();
+    await expect(page.getByText(new RegExp(uuBackupDirName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toBeVisible();
+    expect(readFileSync(join(backupRootDir, "skills", "shared", uuBackupDirName, "SKILL.md"), "utf8")).toContain(
+      "retired local custom notes",
+    );
+
+    // 960px 半屏宽度下零横向溢出
+    await page.setViewportSize({ width: 960, height: 900 });
+    const noOverflow960 = await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+    );
+    expect(noOverflow960).toBe(true);
+    expect(consoleErrors).toEqual([]);
   } finally {
     if (srv) await new Promise((done) => srv.server.close(done));
     sb.cleanup();

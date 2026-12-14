@@ -819,6 +819,8 @@ export function SkillsCatalogView({
   searchInputRef,
   onNavigateStatus,
   overlayOpen,
+  onboardingSlot,
+  onboardingActive = false,
 }: {
   snapshot: Snapshot;
   selectedAgents: string[];
@@ -838,6 +840,8 @@ export function SkillsCatalogView({
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onNavigateStatus: () => void;
   overlayOpen: boolean;
+  onboardingSlot?: React.ReactNode;
+  onboardingActive?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [viewTab, setViewTab] = useState<string>("all");
@@ -1163,6 +1167,8 @@ export function SkillsCatalogView({
   return (
     <>
       <main className="canvas">
+        {onboardingSlot}
+
         <div className="page-head">
           <div className="flex items-baseline gap-3 flex-wrap">
             <h1 className="hero-title">技能仓库</h1>
@@ -1423,7 +1429,7 @@ export function SkillsCatalogView({
           </DropdownMenu>
         </div>
 
-        {model.isFreshInstall && !normalizedQuery && viewTab === "all" && (
+        {model.isFreshInstall && !onboardingActive && !normalizedQuery && viewTab === "all" && (
           <div className="calm-banner">
             <StarIcon className="size-4 fill-[#d97706] text-[#d97706] shrink-0" />
             <div className="min-w-0 flex-1 text-[#57544f]">
