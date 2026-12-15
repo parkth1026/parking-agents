@@ -1113,6 +1113,55 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     const preservedPreset = listPresets({ home: homePresetRace, repoRoot }).find((p) => p.id === "team-race");
     assert.equal(preservedPreset?.title, "User Concurrent Title");
     assert.equal(existsSync(join(homePresetRace, ".agents", "skills", "mindmap")), false);
+
+    // 4. Codex R3 #2: PKCS#8 ENCRYPTED PRIVATE KEY header blocked in assertSerializedProfilePrivacy
+    assert.throws(
+      () =>
+        assertSerializedProfilePrivacy(
+          JSON.stringify({ note: ["-----BEGIN ENCRYPTED ", "PRIVATE KEY-----"].join("") }),
+          homeA,
+        ),
+      /隐私安全门|令牌/,
+    );
+
+    // 5. Codex R3 #3: Pre-existing mixed state (record.commit already at c2, leg-a at c2, leg-b still at c1 WITHOUT sk.commit)
+    // followed by another partial update of leg-a MUST NOT stamp c2 onto leg-b; it must recover leg-b's c1 from its installed receipt!
+    const mixedReg = loadExternalSourcesRegistry({ home: homeA });
+    mixedReg.sources[0].ref = "main";
+    mixedReg.sources[0].commit = c2;
+    mixedReg.sources[0].skills = mixedReg.sources[0].skills.map((sk) =>
+      sk.name === "leg-b" ? (({ commit: _omit, ...rest }) => rest)(sk) : sk,
+    );
+    saveExternalSourcesRegistry(mixedReg, { home: homeA });
+
+    updateExternalSources({
+      sourceId: mixedReg.sources[0].id,
+      skills: ["leg-a"],
+      home: homeA,
+      repoRoot,
+    });
+
+    const exportedAfterMixed = exportProfile({
+      skills: ["leg-a", "leg-b"],
+      includeCustomPresets: false,
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(
+      exportedAfterMixed.profile.externalSources.length,
+      2,
+      "pre-existing mixed legacy record must recover leg-b=c1 from receipt instead of mis-stamping c2",
+    );
+    const homeMixedImport = join(caseDir, "home-mixed-import");
+    mkdirSync(join(homeMixedImport, ".codex"), { recursive: true });
+    const importedAfterMixed = importProfile({
+      profile: exportedAfterMixed.profile,
+      agents: ["codex"],
+      home: homeMixedImport,
+      githubBaseUrl: gitHostRoot,
+      repoRoot,
+    });
+    assert.equal(importedAfterMixed.ok, true);
   });
 });
 

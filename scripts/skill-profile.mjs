@@ -63,6 +63,8 @@ import { inspectExternalCandidates } from "./skill-static-doctor.mjs";
 import {
   Tier1IntegrityError,
   assertSafeRelPath,
+  computeCommitTreeDigests,
+  ensureBareRepo,
   extractTreeAtCommit,
   fetchCommit,
   fetchRef,
@@ -91,7 +93,7 @@ function writeTextAtomic(filePath, text) {
 const CREDENTIAL_PARAM_RE =
   /(?:^|[?&#\s"'`])(?:access_token|auth_token|private_token|refresh_token|id_token|api_key|apikey|client_secret|password|passwd|secret|token)\s*=/i;
 const CREDENTIAL_TOKEN_RE =
-  /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{15,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----/;
+  /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{15,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b|-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----/;
 
 export function stripUrlCredentials(rawUrl) {
   const trimmed = String(rawUrl ?? "").trim();
@@ -461,17 +463,48 @@ export function exportProfile({
       }
       continue;
     }
+    let bareDirForVerify = null;
+    try {
+      bareDirForVerify = ensureBareRepo(record.url, { home }).bareDir;
+    } catch {
+      bareDirForVerify = null;
+    }
+    const commitMatchesSkillArtifact = (candSha, sk) => {
+      if (!COMMIT_SHA_RE.test(candSha)) return false;
+      if (!sk.artifact || !bareDirForVerify) return true;
+      try {
+        const d = computeCommitTreeDigests({
+          bareDir: bareDirForVerify,
+          commit: candSha,
+          subdir: sk.subdir ?? ".",
+        });
+        return d.artifact === sk.artifact;
+      } catch {
+        return false;
+      }
+    };
+
     const skillsByCommit = new Map();
     for (const sk of chosenSkills) {
       const instReceipt = installedReceipts.get(sk.name)?.receipt;
       const receiptCommit =
-        !sk.commit &&
         instReceipt?.source === `external:${record.id}/${sk.name}` &&
         COMMIT_SHA_RE.test(String(instReceipt?.sourceRef ?? "").trim()) &&
         (!sk.artifact || instReceipt?.hashes?.artifact === sk.artifact)
           ? String(instReceipt.sourceRef).trim().toLowerCase()
           : null;
-      const skillCommit = String(sk.commit || receiptCommit || record.commit).trim().toLowerCase();
+      const declaredSkCommit = sk.commit ? String(sk.commit).trim().toLowerCase() : null;
+      const recordCommit = record.commit ? String(record.commit).trim().toLowerCase() : null;
+      let skillCommit = "";
+      if (declaredSkCommit && commitMatchesSkillArtifact(declaredSkCommit, sk)) {
+        skillCommit = declaredSkCommit;
+      } else if (receiptCommit && commitMatchesSkillArtifact(receiptCommit, sk)) {
+        skillCommit = receiptCommit;
+      } else if (recordCommit && commitMatchesSkillArtifact(recordCommit, sk)) {
+        skillCommit = recordCommit;
+      } else {
+        skillCommit = String(declaredSkCommit || receiptCommit || recordCommit || "").trim().toLowerCase();
+      }
       if (!COMMIT_SHA_RE.test(skillCommit)) {
         pushExcluded(sk.name, "git", "缺少可锁定的 Git 提交版本");
         continue;

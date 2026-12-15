@@ -69,23 +69,21 @@ const SANITIZATION_RULES = [
   },
   {
     id: "credential-token",
-    re: /\bghp_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|https?:\/\/[^/\s:@]+:[^/\s@"'`<>]+@/g,
+    re: /\bghp_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----|https?:\/\/[^/\s:@]+:[^/\s@"'`<>]+@/g,
   },
 ];
 
+const URL_CREDENTIALS_REDACT_RE = /(https?:\/\/)[^/\s:@"'`<>]+:[^/\s@"'`<>]+(@)/gi;
 const CREDENTIAL_REDACT_RE =
-  /\b(ghp_|github_pat_|glpat-|sk-(?:proj-|ant-|live-|test-)?|AKIA)[A-Za-z0-9_-]{12,}\b|(-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----)|(https?:\/\/[^/\s:@]+:)[^/\s@"'`<>]+(@)/g;
+  /\b(ghp_|github_pat_|glpat-|sk-(?:proj-|ant-|live-|test-)?|AKIA)[A-Za-z0-9_-]{12,}\b|(-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----)/g;
 
 function redactSecretsInText(input) {
-  return String(input ?? "").replace(
-    CREDENTIAL_REDACT_RE,
-    (_full, tokPrefix, keyHeader, urlPrefix, urlAt) => {
-      if (tokPrefix) return `${tokPrefix}[REDACTED]`;
-      if (keyHeader) return "[REDACTED_PRIVATE_KEY_HEADER]";
-      if (urlPrefix && urlAt) return `${urlPrefix}[REDACTED]${urlAt}`;
-      return "[REDACTED]";
-    },
-  );
+  const step1 = String(input ?? "").replace(URL_CREDENTIALS_REDACT_RE, "$1[REDACTED_CREDENTIALS]$2");
+  return step1.replace(CREDENTIAL_REDACT_RE, (_full, tokPrefix, keyHeader) => {
+    if (tokPrefix) return `${tokPrefix}[REDACTED]`;
+    if (keyHeader) return "[REDACTED_PRIVATE_KEY_HEADER]";
+    return "[REDACTED]";
+  });
 }
 
 // Explicit file-path + exact-value allowlist for verified benign upstream tutorial RFC1918 examples
@@ -231,7 +229,7 @@ function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens 
             file: relPosix,
             line: i + 1,
             rule: "copyleft-license",
-            snippet: lines[i].trim().slice(0, 160),
+            snippet: redactSecretsInText(lines[i].trim()).slice(0, 160),
           });
           break;
         }

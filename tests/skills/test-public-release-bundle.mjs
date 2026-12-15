@@ -837,6 +837,36 @@ test("Codex R2 #5, #8, new-risk: catches staged leading-space filenames, catches
       const parsed = JSON.parse(r.stdout);
       assert.ok(parsed.hits.some((h) => h.file === "skills/third-party/sub/SKILL.md" && h.rule === "credential-token"));
     }
+
+    // 3. Codex R3 #2 & #8: ENCRYPTED PRIVATE KEY detection + full URL userinfo secret masking + copyleft-license snippet masking
+    const urlUserSecret = `sk-proj-${"B".repeat(48)}`;
+    const encKeyHeader = ["-----BEGIN ENCRYPTED ", "PRIVATE KEY-----"].join("");
+    writeFileSync(
+      join(tmpGit, "skills", "third-party", "sub", "SKILL.md"),
+      [
+        "---",
+        "name: sub",
+        "description: test",
+        "---",
+        `AGPL-3.0 ${urlUserSecret}`,
+        [`https://${urlUserSecret}`, "x@example.org/repo.git"].join(":"),
+        encKeyHeader,
+      ].join("\n"),
+      "utf8",
+    );
+    const r3Json = spawnSync(process.execPath, [sanitizeScript, "--dir", tmpGit, "--check-license", "--json"], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(r3Json.status, 1);
+    assert.equal(r3Json.stdout.includes(urlUserSecret), false, "URL username secret & copyleft snippet must be redacted");
+    assert.equal(r3Json.stdout.includes(encKeyHeader), false, "ENCRYPTED PRIVATE KEY header must be redacted");
+    const r3Human = spawnSync(process.execPath, [sanitizeScript, "--dir", tmpGit, "--check-license"], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(r3Human.status, 1);
+    assert.equal(r3Human.stderr.includes(urlUserSecret), false, "human stderr must redact secret even on copyleft-license line");
   } finally {
     rmSync(tmpGit, { recursive: true, force: true });
   }
