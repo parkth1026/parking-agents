@@ -127,20 +127,30 @@ async function testBridgeResolutionAndFourWorkflows() {
     const fakeBinDir = join(sandbox, "fake-bin");
     mkdirSync(fakeBinDir, { recursive: true });
     if (process.platform === "win32") {
+      const scriptsLink = join(sandbox, "linked scripts");
+      symlinkSync(dirname(repoPskillsPath), scriptsLink, "junction");
       writeFileSync(
         join(fakeBinDir, "pskills.cmd"),
-        `@echo off\r\n"${process.execPath}" "${repoPskillsPath}" %*\r\n`,
+        `@echo off\r\n"${process.execPath}" "${join(scriptsLink, "pskills.mjs")}" %*\r\n`,
         "utf8",
       );
     } else {
-      const posixShim = join(fakeBinDir, "pskills");
-      writeFileSync(posixShim, `#!/usr/bin/env sh\nexec "${process.execPath}" "${repoPskillsPath}" "$@"\n`, "utf8");
-      chmodSync(posixShim, 0o755);
+      symlinkSync(repoPskillsPath, join(fakeBinDir, "pskills"));
+      symlinkSync(process.execPath, join(fakeBinDir, "node"));
     }
-    const pathFallbackRes = runNode(unlinkedBridge, ["--version", "--json"], {
+    const pathOptions = {
       env: makeIsolatedEnv(noLocatorHome, { PATH: fakeBinDir, Path: fakeBinDir }),
       cwd: noLocatorHome,
-    });
+    };
+    const resolved = runNode(unlinkedBridge, ["--resolve-cli", "--json"], pathOptions);
+    assert.equal(resolved.status, 0, resolved.stderr || resolved.stdout);
+    assert.equal(JSON.parse(resolved.stdout).source, "PATH");
+    const protocol = runNode(unlinkedBridge, ["protocol", "--json"], pathOptions);
+    assert.equal(protocol.status, 0, protocol.stderr || protocol.stdout);
+    const descriptor = JSON.parse(protocol.stdout);
+    assert.equal(descriptor.tool, "pskills");
+    assert.equal(descriptor.protocolVersion, 1);
+    const pathFallbackRes = runNode(unlinkedBridge, ["--version", "--json"], pathOptions);
     assert.equal(pathFallbackRes.status, 0, pathFallbackRes.stderr || pathFallbackRes.stdout);
     assert.equal(JSON.parse(pathFallbackRes.stdout).name, "parking-skills");
 

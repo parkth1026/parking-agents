@@ -15,9 +15,8 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   AGENTS,
   SKILL_LOCATIONS,
@@ -1644,6 +1643,17 @@ export async function main(argv = process.argv.slice(2)) {
   return 2;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isMainModule() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  const entry = process.argv[1];
+  if (!entry || entry === "-") return false;
+  try {
+    return realpathSync(entry) === realpathSync(import.meta.filename);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   process.exitCode = await main(process.argv.slice(2));
 }

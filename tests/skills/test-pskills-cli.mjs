@@ -1141,6 +1141,45 @@ test("Issue #273: pskills preset list/save/apply/delete, install --preset, expor
   }
 });
 
+for (const kind of ["directory", "file"]) {
+  test(`#288 linked ${kind} entry returns protocol JSON`, t => {
+    const home = mkdtempSync(join(tmpdir(), "pskills link "));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const link = join(home, "pskills");
+    if (kind === "directory") {
+      symlinkSync(dirname(pskillsPath), link, process.platform === "win32" ? "junction" : "dir");
+    } else {
+      try {
+        symlinkSync(pskillsPath, link, "file");
+      } catch (err) {
+        if (process.platform === "win32" && err.code === "EPERM") return t.skip("File symlink permission required");
+        throw err;
+      }
+    }
+    const entry = kind === "directory" ? join(link, "pskills.mjs") : link;
+    const r = spawnSync(process.execPath, [entry, "protocol", "--json"], {
+      cwd: home, env: makeIsolatedEnv(home), encoding: "utf8", timeout: 15000, windowsHide: true,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.trim(), "exit 0 with empty protocol stdout");
+    const protocol = JSON.parse(r.stdout);
+    assert.equal(protocol.tool, "pskills");
+    assert.equal(protocol.protocolVersion, 1);
+  });
+}
+
+test("#288 importing pskills from stdin does not run the CLI", t => {
+  const home = mkdtempSync(join(tmpdir(), "pskills-import-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const url = new URL("../../scripts/pskills.mjs", import.meta.url);
+  const r = spawnSync(process.execPath, ["--input-type=module", "-", "protocol", "--json"], {
+    input: `import ${JSON.stringify(url.href)};`,
+    cwd: home, env: makeIsolatedEnv(home), encoding: "utf8", timeout: 15000, windowsHide: true,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "");
+});
+
 test("#288 protocol is read-only and deployments come only from receipts in the requested scope", t => {
   const home = mkdtempSync(join(tmpdir(), "pskills-contract-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

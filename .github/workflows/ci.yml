@@ -21,12 +21,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js without import.meta.main
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.15.1"
+
+      - name: Verify linked CLI entry and imports on Node.js 22.15.1
+        if: runner.os == 'Windows'
+        run: node --test tests/skills/test-pskills-cli.mjs
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: apps/skill-manager/package-lock.json
+
+      - name: Verify manage-skills CLI discovery and protocol
+        run: node skills/pub/manage-skills/run-tests.mjs
 
       - name: Install apps/skill-manager dependencies
         run: npm --prefix apps/skill-manager ci

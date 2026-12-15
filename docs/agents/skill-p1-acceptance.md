@@ -1,6 +1,6 @@
 # 技能分发 P1 逐条验收
 
-2026-12-16 在 Windows 上使用 Node.js 24.19.0。基线为 `215a627`。测试使用临时用户目录、临时项目和本地 Git 仓库。浏览器连接到本机随机端口。以下结果只覆盖实测环境。
+2026-12-16 在 Windows 上使用 Node.js 24.19.0。P1 的基线为 `215a627`。在 `638f217` 上复现链接启动故障后，另用 Node.js 22.15.1 和 24.19.0 复测 #288。测试使用临时用户目录、临时项目和本地 Git 仓库。浏览器连接到本机随机端口。以下结果只覆盖实测环境。
 
 ## [#288 写入前核对命令行接口](https://github.com/parkth1026/parking-agents/issues/288)
 
@@ -12,7 +12,7 @@
 | AC-4 | 通过。更换路径、同路径替换程序、更改版本、实现摘要或能力、增加技能或宿主均使旧确认失效。桥接拒绝强制参数。 | `testProtocolGuard` 在最后一次有效确认前断言写入 0 次 |
 | AC-5 | 通过。新建 1 个副本、保护 1 个外来目录、2 个目标缺少发布文件。返回非零退出码和分项路径、原因。另测过期确认、目标冲突、纯保护和写入中断。 | 命令行测试的 `#288 mixed` 和 `#288 a missing` |
 | AC-6 | 通过。可用的 mindmap 保存到预设后全局部署仍为 0。仅装到项目后全局为 0，项目为 1。再给 Codex 和 ZCode 安装只新增 1 个全局副本。 | `#288 protocol` 核对项目路径、回执内容及实际目标 |
-| AC-7 | Windows 通过。真实执行 .cmd 包装器和安装副本。诊断退出码为 1 时仍能解析 JSON。3 个 .command 脚本通过静态检查和 Windows Git Bash 演练。macOS 未实机运行，该平台未通过验收。 | [使用说明](../../skills/pub/manage-skills/SKILL.md)、[字段与恢复步骤](../../skills/pub/manage-skills/references/design.md#协议与确认) 和两组测试 |
+| AC-7 | Windows 通过。已运行 .cmd 包装器和安装副本。诊断退出码为 1 时仍能解析 JSON。3 个 .command 脚本通过静态检查和 Windows Git Bash 演练。文件链接和目录联接均能返回协议版本 1。**macOS 未实测，AC-7 仍待验收。** | [使用说明](../../skills/pub/manage-skills/SKILL.md)、[字段与恢复步骤](../../skills/pub/manage-skills/references/design.md#协议与确认) 和两组测试 |
 
 ### 写入与失败样本
 
@@ -28,9 +28,9 @@
 
 | SHA-256 核对项 | 操作前 | 操作后 |
 | --- | --- | --- |
-| 查询协议的 5 个文件 | `49b32425731e204c237522bbdce137583e05abbcaccebd03a88146822b797976` | 与查询前相同 |
+| 查询协议的 5 个文件 | `3b8692cdfe78f09cfa552ffc307a88e53d140bdfa1d6fc25d3a888c446dfa1ec` | 与查询前相同 |
 | 共享 mindmap 的 SKILL.md | 缺失，预览后仍缺失 | `198ef986923186095b4437634e26a6a878216cffa12993e93f8956f26bd03dfe` |
-| 同一副本的 .skill-receipt.json | 缺失，预览后仍缺失 | `7237be56a8409b7c3bd4382ee94e43c14b1201f232ac2b0eafff237dd4a8da1c` |
+| 同一副本的 .skill-receipt.json | 缺失，预览后仍缺失 | `09962707d73207a40ceac7e2716b27afde2824afd13f736c199b6b2e9509db69` |
 
 再次预览返回空计划。回执含时间和临时路径，复跑时在同一次运行中比较前后值。
 
@@ -41,6 +41,10 @@
 | 只有受保护项，未执行写入 | `outcome=protected`、`code=target_conflict`、`ok=false`、退出码 1 |
 | 写入一个目标，另一个受保护 | `outcome=partial`、`code=target_conflict`、`ok=true`、退出码 0。需读取分项结果 |
 | 单独模拟写入中断 | 替身写入第一个目标后输出 ENOSPC 与敏感标记，退出码 7。桥接返回 `write_interrupted`，识别 1 个回执变化，另 1 项待核实，未回显敏感标记。回执变化不保证文件完整 |
+| 文件链接与目录联接 | 修复前，两种链接启动时退出码均为 0，标准输出为空。修复后，两种链接均返回协议版本 1。 |
+| 标准输入导入 | 修复前后均无输出。此项用于防止导入模块时意外执行命令。 |
+| 桥接程序通过 PATH 启动 | 从临时目录中的 .cmd 定位到目录联接下的 pskills.mjs。两个 Node.js 版本对照结果相同。用 `638f217` 的入口时返回 `invalid_response`，退出码为 1。改用修复后的入口时返回协议版本 1，退出码为 0。 |
+| 隔离的 PATH | Windows Git Bash 仅使用临时目录中的 pskills 和 node.exe 链接。两个 Node.js 版本都返回协议版本 1 和工具版本 0.1.0。macOS 上还需运行下方桥接和命令行测试，验证可执行链接和 .command 脚本。 |
 | 3 个 .command 启动脚本 | Windows Git Bash 打开或关闭标准输入各执行一次。管理、安装、卸载依次使用 `--unknown-flag`、`--list`、`--unknown-flag`，退出码依次为 2、0、2。6 次都未等待按键 |
 
 ## [#289 工作台选择与预设](https://github.com/parkth1026/parking-agents/issues/289)
@@ -76,16 +80,22 @@
 
 ## 复跑命令
 
-在仓库根目录执行。命令行测试也包含在 39 项核心测试中。下表不累计重叠的用例。
+在仓库根目录执行。命令行测试也包含在 42 项核心测试中。下表不累计重叠的用例。
+
+用 Node.js 22.15.1 和 24.19.0 分别执行前两条命令。前者通过真实路径识别入口，后者读取 `import.meta.main`。确认两个版本都执行了 6 项 `#288` 测试。Windows 上需要文件符号链接权限才能覆盖全部用例。
+
+另行复跑 Git Bash 演练时，在空临时目录内创建两个文件符号链接。用 `pskills` 指向仓库的 `scripts/pskills.mjs`，用 `node.exe` 指向待测 Node.js。进入临时目录，执行 `PATH="$PWD" pskills protocol --json` 和 `PATH="$PWD" pskills --version --json`。这两条命令只验证链接启动。桥接程序由下表第一条命令验证。
 
 | 命令 | 结果 |
 | --- | --- |
 | `node skills/pub/manage-skills/run-tests.mjs` | 桥接流程与技能资产检查通过 |
-| `node --test tests/skills/test-pskills-cli.mjs` | 13/13 |
-| `node --test tests/skills/test-update-preview.mjs tests/skills/test-external-sources.mjs tests/skills/test-presets-and-profile.mjs tests/skills/test-pskills-cli.mjs` | 39/39 |
+| `node --test tests/skills/test-pskills-cli.mjs` | 两个版本各 16/16，其中 #288 各 6/6，无跳过 |
+| `node --test tests/skills/test-update-preview.mjs tests/skills/test-external-sources.mjs tests/skills/test-presets-and-profile.mjs tests/skills/test-pskills-cli.mjs` | 42/42 |
 | `node tests/skills/replay-skill-review.mjs` | 3 个历史用例各命中 1 项，2 组对照移除修复后失败、还原后通过 |
 | `npm run test:skill-install-copy` | 58/58，沙箱检查通过 |
 | `node .agents/skills/verify-skill-installer/run-tests.mjs` | 通过 |
+| `node .agents/skills/verify-skill-installer/run-tui.mjs` | 通过 |
+| `node tests/skills/test-installed-entries.mjs` | 通过 |
 | `node tests/skills/test-install-skills.mjs` | 通过 |
 | `npm run test:skill-manager` | 24/24 |
 | `npm --prefix apps/skill-manager run check` | 类型和静态检查通过，保留 17 条信息提示 |
