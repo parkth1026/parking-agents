@@ -2067,3 +2067,49 @@ test("Claude P1-2 regression: external:* & local:adopted drifted copy diff/repla
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("#289 CLI and API agree on filling missing copies versus refreshing a changed source", async t => {
+  const home = mkdtempSync(join(tmpdir(), "preset-modes-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const { applyPresetApi } = await import("../server/api.mjs");
+  const { saveCustomPreset } = await import("../../../scripts/skill-presets.mjs");
+  const { installSkill, resolveSkillDir } = await import("../../../scripts/skill-install-copy.mjs");
+  const id = "preset-modes";
+  const name = "mindmap";
+  const dir = join(home, "skills/pub", name);
+  const targetRoot = join(home, ".agents/skills");
+  const installed = join(targetRoot, name, "SKILL.md");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "SKILL.md"), "older version");
+  const skill = resolveSkillDir(dir, { root: home, manifest: ["SKILL.md"] });
+  assert.equal(installSkill({ targetRoot, skill }).action, "installed");
+  saveCustomPreset({ id, title: "Modes", skills: [name, "gh"], home });
+  await withEnv({ PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home }, async () => {
+    const body = { id, agentIds: ["codex"] };
+    const cli = (...args) => {
+      const result = spawnSync(process.execPath, [join(root, "scripts/pskills.mjs"), "preset", "apply", id,
+        "--agents", "codex", "--json", ...args], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const update = applyPresetApi({ ...body, dryRun: true });
+    assert.deepEqual(update.targets[0].repaired, [name]);
+    assert.equal(cli("--dry-run").preview, update.preview);
+    const fill = applyPresetApi({ ...body, fillMissing: true, dryRun: true });
+    const plan = cli("--fill-missing", "--dry-run");
+    assert.equal(plan.preview, fill.preview);
+    assert.notEqual(fill.preview, update.preview);
+    assert.deepEqual(plan.targets[0].created, ["gh"]);
+    assert.deepEqual(plan.targets[0].repaired, []);
+    assert.throws(() => applyPresetApi({ ...body, preview: fill.preview }), { status: 409 });
+    assert.throws(() => applyPresetApi({ ...body, fillMissing: true, sync: true, dryRun: true }), { status: 400 });
+    assert.equal(existsSync(join(targetRoot, "gh")), false);
+    applyPresetApi({ ...body, fillMissing: true, preview: plan.preview });
+    assert.equal(readFileSync(installed, "utf8"), "older version");
+    assert.ok(existsSync(join(targetRoot, "gh/.skill-receipt.json")));
+    const refresh = applyPresetApi({ ...body, dryRun: true });
+    cli("--expected-preview", refresh.preview);
+    assert.deepEqual(readFileSync(installed), readFileSync(join(root, "skills/pub/mindmap/SKILL.md")));
+  });
+});

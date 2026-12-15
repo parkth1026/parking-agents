@@ -321,6 +321,7 @@ export interface SkillDocResponse {
 }
 
 export interface PlanRequestState {
+  batch?: { selected: string[]; hidden: string[] };
   verb: PlanVerb;
   names: string[];
   set?: string;

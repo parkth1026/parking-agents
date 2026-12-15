@@ -127,6 +127,7 @@ export function FirstRunOnboarding({
         }
         const res = await api.applyPreset({
           id: selectedPreset.id,
+          fillMissing: true,
           agentIds: selectedAgents,
           dryRun: true,
         });
@@ -162,6 +163,7 @@ export function FirstRunOnboarding({
         if (!selectedPreset || !presetPreview?.preview) return;
         const res = await api.applyPreset({
           id: selectedPreset.id,
+          fillMissing: true,
           agentIds: selectedAgents,
           dryRun: false,
           preview: presetPreview.preview,

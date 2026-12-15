@@ -238,7 +238,7 @@ async function testBridgeResolutionAndFourWorkflows() {
 
     const applyInstall = runNode(
       installedBridge,
-      ["install", "--agents", "codex,zcode,claude", "--skills", "story-workflow,simplify", "--json"],
+      ["install", "--agents", "codex,zcode,claude", "--skills", "story-workflow,simplify", "--confirm", dryInstallJson.confirmation, "--json"],
       { env: isoEnv, cwd: isolatedHome },
     );
     assert.equal(applyInstall.status, 0, applyInstall.stderr || applyInstall.stdout);
@@ -289,7 +289,7 @@ async function testBridgeResolutionAndFourWorkflows() {
 
     const applyAdopt = runNode(
       installedBridge,
-      ["adopt", "--skills", "ext-linked-skill,handcrafted-local", "--json"],
+      ["adopt", "--skills", "ext-linked-skill,handcrafted-local", "--confirm", dryAdoptJson.confirmation, "--json"],
       { env: isoEnv, cwd: isolatedHome },
     );
     assert.equal(applyAdopt.status, 0, applyAdopt.stderr || applyAdopt.stdout);
@@ -319,7 +319,7 @@ async function testBridgeResolutionAndFourWorkflows() {
 
     const applyRemove = runNode(
       installedBridge,
-      ["remove", "--skills", "story-workflow,simplify", "--json"],
+      ["remove", "--skills", "story-workflow,simplify", "--confirm", JSON.parse(dryRemove.stdout).confirmation, "--json"],
       { env: isoEnv, cwd: isolatedHome },
     );
     assert.equal(applyRemove.status, 0, applyRemove.stderr || applyRemove.stdout);
@@ -512,7 +512,133 @@ function testSkillAssetsQualityGatesAndCatalog() {
   );
 }
 
+function testProtocolGuard() {
+  const home = mkdtempSync(join(tmpdir(), "bridge-contract-"));
+  try {
+    const bin = join(home, "bin");
+    const standalone = join(home, ".agents", "skills", "manage-skills", "scripts", "pskills-bridge.mjs");
+    const locator = join(home, ".parking-agents", "cli-locator.json");
+    for (const dir of [bin, dirname(standalone), dirname(locator)]) mkdirSync(dir, { recursive: true });
+    copyFileSync(repoBridgePath, standalone);
+    const fake = join(bin, "stub.mjs"), log = join(home, "calls.jsonl");
+    const stub = [
+      'import { appendFileSync } from "node:fs";',
+      'const args = process.argv.slice(2);',
+      'appendFileSync(process.env.LOG_FILE, JSON.stringify(args) + "\\n");',
+      'if (args[0] === "protocol") console.log(process.env.CONTRACT);',
+      'else if (args[0] === "doctor") { console.log(JSON.stringify({ healthy: false, issues: ["test"] })); process.exitCode = 1; }',
+      'else console.log(JSON.stringify({ok:true, dryRun:args.includes("--dry-run"), targets:[], preview:"plan"}));',
+    ].join("\n");
+    writeFileSync(fake, stub);
+    if (process.platform === "win32") {
+      writeFileSync(join(bin, "pskills.cmd"), '@echo off\r\n"' + process.execPath + '" "%BRIDGE_FIXTURE%" %*\r\n');
+    } else {
+      const exe = join(bin, "pskills");
+      writeFileSync(exe, '#!/bin/sh\nexec "' + process.execPath + '" "' + fake + '" "$@"\n');
+      chmodSync(exe, 0o755);
+    }
+    const descriptor = { tool: "pskills", version: "1.0.0", protocolVersion: 1, capabilities: ["install", "preview", "status"] };
+    const env = makeIsolatedEnv(home, { PATH: bin, Path: bin, BRIDGE_FIXTURE: fake, LOG_FILE: log, CONTRACT: JSON.stringify(descriptor) });
+    const args = ["install", "--skills", "mindmap", "--agents", "codex"];
+    const calls = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(s => JSON.parse(s)) : [];
+    const invoke = (a, patch = {}) => {
+      const r = runNode(standalone, [...a, "--json"], { cwd: home, env: { ...env, ...patch } });
+      assert.doesNotMatch(r.stdout + r.stderr, /SECRET_CANARY/);
+      return { status: r.status, data: JSON.parse(r.stdout) };
+    };
+    const reject = (code, a = args, patch) => {
+      const r = invoke(a, patch);
+      assert.notEqual(r.status, 0);
+      assert.equal(r.data.code, code);
+      assert.ok(r.data.error && r.data.hint);
+      if (code === "protocol_incompatible") console.log(JSON.stringify(r.data));
+    };
+    reject("cli_path_invalid", args, { PSKILLS_CLI_PATH: join(home, "absent") });
+    writeFileSync(locator, "bad SECRET_CANARY");
+    reject("locator_invalid");
+    writeFileSync(locator, JSON.stringify({ cliPath: join(home, "absent"), repoRoot }));
+    reject("locator_missing");
+    assert.deepEqual(calls(), []);
+    rmSync(locator);
+    for (const [patch, code] of [
+      [{ protocolVersion: 0 }, "protocol_incompatible"],
+      [{ capabilities: ["preview"] }, "capability_missing"],
+      [{ tool: "SECRET_CANARY" }, "tool_mismatch"],
+      [null, "protocol_invalid"],
+    ]) {
+      reject(code, args, { CONTRACT: patch ? JSON.stringify({ ...descriptor, ...patch }) : "SECRET_CANARY" });
+    }
+    assert.deepEqual(calls(), Array(4).fill(["protocol", "--json"]));
+    console.log("incompatible", JSON.stringify({ probes: calls().length, writes: 0 }));
+    const plan = invoke([...args, "--dry-run"]);
+    assert.equal(plan.status, 0);
+    assert.ok(plan.data.confirmation);
+    const confirmed = [...args, "--confirm", plan.data.confirmation];
+    reject("confirmation_required");
+    reject("invalid_arguments", [...confirmed, "--force"]);
+    reject("preview_changed", confirmed.map(v => v === "mindmap" ? "mindmap,simplify" : v));
+    reject("preview_changed", confirmed.map(v => v === "codex" ? "codex,claude" : v));
+    reject("preview_changed", confirmed, { CONTRACT: JSON.stringify({ ...descriptor, version: "1.1.0" }) });
+    reject("preview_changed", confirmed, { CONTRACT: JSON.stringify({ ...descriptor, capabilities: ["install", "preview"] }) });
+    reject("preview_changed", confirmed, { CONTRACT: JSON.stringify({ ...descriptor, implementationDigest: "different" }) });
+    const alternate = join(bin, "other.mjs");
+    copyFileSync(fake, alternate);
+    reject("preview_changed", confirmed, { PSKILLS_CLI_PATH: alternate });
+    writeFileSync(fake, stub + "\n");
+    reject("preview_changed", confirmed, { PSKILLS_CLI_PATH: fake });
+    const writes = () => calls().filter(a => a[0] === "install" && !a.includes("--dry-run"));
+    assert.equal(writes().length, 0);
+    const again = invoke([...args, "--dry-run"], { PSKILLS_CLI_PATH: fake });
+    writeFileSync(fake, stub);
+    reject("preview_changed", [...args, "--confirm", again.data.confirmation], { PSKILLS_CLI_PATH: fake });
+    assert.equal(writes().length, 0);
+    const apply = invoke(confirmed);
+    assert.equal(apply.status, 0, JSON.stringify(apply.data));
+    assert.equal(writes().length, 1);
+    assert.deepEqual(writes()[0], [...args, "--json", "--expected-preview", "plan"]);
+    const diag = invoke(["doctor"]);
+    assert.equal(diag.status, 1);
+    assert.equal(diag.data.healthy, false);
+    console.log("bridge checks", JSON.stringify({ platform: process.platform, probes: calls().filter(a => a[0] === "protocol").length,
+      previews: calls().filter(a => a.includes("--dry-run")).length, writes: writes().length, diagnosis: diag.status }));
+
+    const planned = ["first", "second"].map(name => ({ name, action: "created", path: join(home, "skills", name) }));
+    const crash = join(bin, "crash.mjs");
+    writeFileSync(crash, [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'const planned = ' + JSON.stringify(planned) + ';',
+      'if (process.argv[2] === "protocol") console.log(process.env.CONTRACT);',
+      'else if (process.argv.includes("--dry-run")) console.log(JSON.stringify({ok:true,dryRun:true,details:{planned}}));',
+      'else {',
+      '  mkdirSync(planned[0].path, { recursive: true });',
+      '  writeFileSync(join(planned[0].path, "SKILL.md"), "first");',
+      '  writeFileSync(join(planned[0].path, ".skill-receipt.json"), JSON.stringify({name:"first"}));',
+      '  console.error("ENOSPC SECRET_CANARY");',
+      '  process.exitCode = 7;',
+      '}',
+    ].join("\n"));
+    const override = { PSKILLS_CLI_PATH: crash };
+    const pair = ["install", "--skills", "first,second"];
+    const approved = invoke([...pair, "--dry-run"], override);
+    const broken = invoke([...pair, "--confirm", approved.data.confirmation], override);
+    assert.notEqual(broken.status, 0);
+    assert.equal(broken.data.code, "write_interrupted");
+    assert.equal(broken.data.details.exitCode, 7);
+    assert.equal(broken.data.details.reason, "ENOSPC");
+    assert.deepEqual(broken.data.details.observed, [{ ...planned[0], state: "receipt_changed" }]);
+    assert.deepEqual(broken.data.details.unverified, [planned[1]]);
+    assert.equal(existsSync(planned[1].path), false);
+    assert.match(broken.data.hint, /status/);
+    console.log("interrupted", JSON.stringify({ code: broken.data.code, reason: broken.data.details.reason,
+      observed: broken.data.details.observed.length, unverified: broken.data.details.unverified.length }));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 async function main() {
+  testProtocolGuard();
   await testBridgeResolutionAndFourWorkflows();
   testSkillAssetsQualityGatesAndCatalog();
   console.log(

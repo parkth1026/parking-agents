@@ -441,7 +441,7 @@ export function PlanSheet({
   }));
 
   const isUninstall = planReq.verb === "uninstall";
-  const outsideTargets = shownTargets.filter((t) => t.outsideSelected);
+  const uncheckedTargets = shownTargets.filter(t => isUninstall && checkedTargetKeys && !checkedTargetKeys.has(t.key));
   const activeTargetsForCount = isUninstall && checkedTargetKeys
     ? shownTargets.filter((t) => checkedTargetKeys.has(t.key))
     : shownTargets;
@@ -449,6 +449,20 @@ export function PlanSheet({
     (acc, t) => acc + t.created.length + t.repaired.length + t.removed.length,
     0,
   );
+  const plannedNames = new Set(activeTargetsForCount.flatMap(t => [...t.created, ...t.repaired, ...t.removed]));
+  const batch = planReq.batch;
+  const hiddenChanges = batch?.hidden.filter(name => plannedNames.has(name)) ?? [];
+  const skipped = batch?.selected.filter(name => !plannedNames.has(name)) ?? [];
+  const skipReason = (name: string) => {
+    const reason = activeTargetsForCount.flatMap(t => t.skipped).find(row => row.name === name)?.reason;
+    if (reason) return formatSkipReason(reason);
+    if (!planReq.names.includes(name)) {
+      const protectedCopy = model.statusByName[name]?.copies.find(c => !c.allowedActions.includes("uninstall"));
+      if (isUninstall && protectedCopy) return copyLabels[protectedCopy.state] ?? protectedCopy.state;
+      return isUninstall ? "无可卸载副本" : "已安装，无需更新";
+    }
+    return isUninstall ? "所选目录中无可卸载副本" : "所选目录无需变更";
+  };
   const hasExecuted = execByKey !== null;
   const failedKeys = execByKey
     ? Object.entries(execByKey)
@@ -523,7 +537,7 @@ export function PlanSheet({
 
   const titleText = isSyncSet
     ? `按套档整档同步 · ${frozenApplyParams?.set ?? syncSet} 档`
-    : `${isInstall ? "安装" : "卸载"} ${skillNames.length} 个技能${planReq.label ? ` · ${planReq.label}` : ""}`;
+    : batch ? `${planReq.label} · 已选 ${batch.selected.length} 项` : `${isInstall ? "安装" : "卸载"} ${skillNames.length} 个技能${planReq.label ? ` · ${planReq.label}` : ""}`;
 
   return (
     <Sheet
@@ -590,7 +604,19 @@ export function PlanSheet({
             </div>
           )}
 
-          {skillNames.length > 0 && (
+          {batch && preview && !hasExecuted && (
+            <section aria-label="批量变更清单" className="rounded-xl bg-[#f7f6f2] p-3 text-xs leading-5 break-all max-h-44 overflow-auto">
+              <p className="font-semibold">将{isInstall ? "安装" : "卸载"} {plannedNames.size} 项 · 其中隐藏 {hiddenChanges.length} 项</p>
+              <p>{[...plannedNames].map(name => batch.hidden.includes(name) ? `${name}（隐藏）` : name).join("、")}</p>
+              {skipped.length > 0 && (
+                <div className="mt-1 text-amber-800">
+                  <strong>跳过 {skipped.length} 项</strong>
+                  {skipped.map(name => <p key={name}>{name}{batch.hidden.includes(name) && "（隐藏）"} · {skipReason(name)}</p>)}
+                </div>
+              )}
+            </section>
+          )}
+          {!batch && skillNames.length > 0 && (
             <div>
               <button
                 type="button"
@@ -657,12 +683,12 @@ export function PlanSheet({
             </Alert>
           )}
 
-          {outsideTargets.length > 0 && planReq.verb === "uninstall" && (
+          {uncheckedTargets.length > 0 && (
             <Alert variant="info">
               <InfoIcon className="size-4" />
-              <AlertTitle>同步清理未勾选目标上的历史本仓副本</AlertTitle>
+              <AlertTitle>保留未勾选目录中的副本</AlertTitle>
               <AlertDescription>
-                在当前未选的 {outsideTargets.map((t) => t.display).join("、")} 中也检测到指向本仓的同名副本，将一并移除以防残留。
+                本次卸载不会改动 {uncheckedTargets.map(t => t.display).join("、")}。
               </AlertDescription>
             </Alert>
           )}
@@ -692,6 +718,7 @@ export function PlanSheet({
               });
 
             const isCheckedForUninstall = !isUninstall || !checkedTargetKeys || checkedTargetKeys.has(t.key);
+            const changes = [...t.created, ...t.repaired, ...t.removed];
             const sharedReaderNames = t.readers
               .filter((r) => !r.conditional)
               .map((r) => model.agentById.get(r.agentId)?.name ?? r.agentId);
@@ -738,7 +765,12 @@ export function PlanSheet({
                   {outcome && !outcome.ok && <ToneBadge tone="bad">失败</ToneBadge>}
                 </div>
 
-                {isUninstall && t.shared && sharedReaderNames.length > 0 && isCheckedForUninstall && (
+                {!hasExecuted && !isSyncSet && isCheckedForUninstall && changes.length > 0 && (
+                  <p className="font-medium break-all">
+                    {t.shared ? "共享目录" : "当前目录"} · 实际{isUninstall ? "移除" : "写入"} {changes.length} 次 · {changes.join("、")}
+                  </p>
+                )}
+                {!hasExecuted && isUninstall && t.shared && t.removed.length > 0 && sharedReaderNames.length > 0 && isCheckedForUninstall && (
                   <div className="text-[11px] text-[#b45309]">
                     移除此共享目录副本将同时从共用它的宿主消失：{sharedReaderNames.join("、")}
                   </div>
@@ -759,7 +791,7 @@ export function PlanSheet({
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                {isCheckedForUninstall && <div className="flex items-center gap-2 flex-wrap pt-0.5">
                   <FileChanges changes={t.changes} />
                   {t.skipped.map(item => <p key={item.name} className="break-all text-amber-800 text-xs">{item.name} · {formatSkipReason(item.reason)}</p>)}
                   {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
@@ -789,7 +821,7 @@ export function PlanSheet({
                     t.kept.length === 0 &&
                     t.skippedConflict.length === 0 &&
                     (t.skippedSource?.length ?? 0) === 0 && <ToneBadge tone="muted">无变更</ToneBadge>}
-                </div>
+                </div>}
 
                 {outcome && !outcome.ok && (
                   <div className="mt-1 flex items-center justify-between gap-2 text-[#c83e37]">
@@ -808,7 +840,7 @@ export function PlanSheet({
             );
           })}
 
-          {preview?.cliEquivalent && (
+          {preview?.cliEquivalent && !uncheckedTargets.length && !hasExecuted && (
             <div className="cli-hint">
               <TerminalIcon className="size-4 shrink-0 mt-0.5 text-[#5c5a55]" />
               <div className="min-w-0 flex-1">
@@ -2215,7 +2247,7 @@ export function PresetApplySheet({
   onClose: () => void;
   onApplied: () => Promise<void>;
 }) {
-  const [syncMode, setSyncMode] = useState(false);
+  const [mode, setMode] = useState<"fill" | "refresh" | "sync">("fill");
   const [preview, setPreview] = useState<PresetApplyResponse | null>(null);
   const [appliedRes, setAppliedRes] = useState<PresetApplyResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2232,7 +2264,8 @@ export function PresetApplySheet({
       .applyPreset({
         id: preset.id,
         agentIds: selectedAgents,
-        sync: syncMode,
+        sync: mode === "sync",
+        fillMissing: mode === "fill",
         dryRun: true,
       })
       .then((res) => {
@@ -2250,7 +2283,7 @@ export function PresetApplySheet({
     return () => {
       active = false;
     };
-  }, [preset.id, selectedAgents, syncMode, appliedRes]);
+  }, [preset.id, selectedAgents, mode, appliedRes]);
 
   const handleConfirm = async () => {
     if (!preview?.preview) return;
@@ -2260,7 +2293,8 @@ export function PresetApplySheet({
       const res = await api.applyPreset({
         id: preset.id,
         agentIds: selectedAgents,
-        sync: syncMode,
+        sync: mode === "sync",
+        fillMissing: mode === "fill",
         dryRun: false,
         preview: preview.preview,
       });
@@ -2306,20 +2340,22 @@ export function PresetApplySheet({
 
         <div className="flex-1 overflow-auto p-4 flex flex-col gap-3 text-xs">
           {!appliedRes && (
-            <label className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-3 flex items-start gap-2.5 cursor-pointer">
-              <Checkbox
-                checked={syncMode}
-                disabled={loading || installing}
-                onCheckedChange={(v) => setSyncMode(Boolean(v))}
-                className="mt-0.5"
-              />
-              <div>
-                <div className="font-medium text-[#1a1918]">整组对齐模式（--sync）</div>
-                <div className="text-[11px] text-muted-foreground mt-0.5">
-                  默认不勾选（仅增量补齐预设中的技能，不影响已安装的其他技能）；勾选后将同时移除不在本预设内的未修改受管副本。
-                </div>
-              </div>
-            </label>
+            <fieldset className="rounded-xl border border-[#e5e3dc] bg-[#faf9f6] p-3 grid gap-2" disabled={loading || installing}>
+              <legend className="px-1 font-medium">应用方式</legend>
+              {([
+                ["fill", "仅补齐缺少的副本", "保留已安装的副本及本地改动。"],
+                ["refresh", "补齐并更新已有副本", "更新来源已变化的副本，跳过本地改动。"],
+                ["sync", "整组对齐", "同时移除预设以外、没有本地改动的受管副本。"],
+              ] as const).map(([value, label, description]) => (
+                <label key={value} className="flex items-start gap-2 cursor-pointer">
+                  <input type="radio" name="preset-mode" checked={mode === value} onChange={() => setMode(value)} />
+                  <span>
+                    <span className="font-medium">{label}</span>
+                    <span className="block text-muted-foreground mt-0.5">{description}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
           )}
 
           <div className="rounded-xl border border-[#eae8e2] bg-white p-3 flex flex-col gap-1.5">
@@ -2357,12 +2393,15 @@ export function PresetApplySheet({
             </Alert>
           )}
 
+          {shown?.targets.length === 0 && <p>所选目录已装齐，无需补齐。</p>}
           {shown?.targets.map((t) => (
             <div
               key={t.key}
               className="rounded-xl border border-[#e5e3dc] bg-white p-3 flex items-center justify-between gap-2 flex-wrap"
             >
               <code className="path font-semibold text-[#1a1918]">{t.display}</code>
+              {t.created.length > 0 && <span className="break-all">补齐 {t.created.join("、")}</span>}
+              {t.skipped.map(row => <p key={row.name} className="text-amber-800">{row.name} · {formatSkipReason(row.reason)}</p>)}
               <FileChanges changes={t.changes} />
               <div className="flex items-center gap-1.5 flex-wrap">
                 {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
@@ -2390,7 +2429,7 @@ export function PresetApplySheet({
                 onClick={() => void handleConfirm()}
               >
                 {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
-                {totalChanges === 0 ? "全部已安装" : `确认安装预设 · ${totalChanges} 项变更`}
+                {totalChanges === 0 ? "无可执行变更" : `确认安装预设 · ${totalChanges} 项变更`}
               </Button>
             </>
           )}

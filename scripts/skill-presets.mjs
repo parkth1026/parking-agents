@@ -400,6 +400,7 @@ export function applyPreset({
   target = null,
   projectDir = null,
   sync = false,
+  fillMissing = false,
   dryRun = false,
   expectedPreview = null,
   home = userHome(),
@@ -410,6 +411,9 @@ export function applyPreset({
   const cleanId = typeof id === "string" ? id.trim() : "";
   if (!cleanId) {
     throw presetError(400, "缺少预设 ID", "bad_request");
+  }
+  if (typeof fillMissing !== "boolean" || (sync && fillMissing)) {
+    throw presetError(400, "补齐与整组同步不能同时使用", "bad_request");
   }
   if (typeof sync !== "boolean") {
     throw presetError(400, "sync 必须是布尔值", "bad_request");
@@ -513,6 +517,7 @@ export function applyPreset({
       "preset-apply",
       preset.id,
       sync,
+      fillMissing,
       repoDigests,
       extDigests,
       targetDigests,
@@ -526,11 +531,17 @@ export function applyPreset({
     let anyFailure = false;
 
     for (const loc of targetScope.targets) {
+      const selected = fillMissing ? preset.skills.filter(name => {
+        const path = join(loc.path, name);
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        return !stat?.isDirectory() || !readReceipt(path, loc.path, name);
+      }) : preset.skills;
+      if (!selected.length) continue;
       const rows = copyBatch({
         confirmed: expectedPreview != null,
         target: loc.path,
         all: batchAll,
-        selected: preset.skills,
+        selected,
         verb: sync ? "sync-set" : "install",
         dryRun,
         cache,
@@ -606,6 +617,7 @@ export function applyPreset({
       command: "preset-apply",
       dryRun,
       sync,
+      fillMissing,
       preview,
       preset: {
         id: preset.id,

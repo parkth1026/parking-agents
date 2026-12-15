@@ -1365,6 +1365,7 @@ export function applyPresetApi(payload = {}) {
   let res;
   try {
     res = applyPreset({
+      fillMissing: payload?.fillMissing,
       id: payload?.id,
       agents,
       projectDir,

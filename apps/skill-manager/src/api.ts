@@ -178,6 +178,7 @@ export const api = {
     agentIds?: string[];
     projectDir?: string;
     sync?: boolean;
+    fillMissing?: boolean;
     dryRun?: boolean;
     preview?: string;
   }) => call<PresetApplyResponse>("POST", "/api/presets/apply", body),

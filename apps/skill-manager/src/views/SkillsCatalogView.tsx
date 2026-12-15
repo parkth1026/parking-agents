@@ -44,6 +44,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { cn } from "~/lib/utils";
 import {
+  selectionVisibility,
+  presetProgress,
   getSkillIssueTag,
   isFormalSkill,
   copyLabels,
@@ -59,11 +61,14 @@ import type {
   CatalogSuite,
   ExternalSourceRecord,
   ExternalSourceUpdateResponse,
+  PlanRequestState,
   PlanVerb,
   RepoSkill,
   SkillPreset,
   Snapshot,
 } from "~/types";
+
+type OpenPlan = (verb: PlanVerb, names: string[], label?: string, options?: Pick<PlanRequestState, "batch" | "set">) => void;
 
 function toggleSetNames(prev: Set<string>, names: string[], remove: boolean): Set<string> {
   const next = new Set(prev);
@@ -248,7 +253,7 @@ function SkillRowGrid({
   inSuiteDetail?: boolean;
   fixedScopeLabel?: string;
   openSkill: (name: string) => void;
-  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  openPlan: OpenPlan;
 }) {
   const handleToggle = useCallback(
     (name: string) => {
@@ -316,7 +321,7 @@ function SuiteCard({
   selected: Set<string>;
   setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
   onOpenSuite: () => void;
-  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  openPlan: OpenPlan;
 }) {
   const { total, installedCount, partialCount, issueCount, uninstalled, pct } = useMemo(
     () => summarizeSuiteStatus(suite, model.statusByName),
@@ -454,7 +459,7 @@ export function BatchFloatingBar({
   scopeNames: string[];
   recSkills: string[];
   model: WorkspaceModel;
-  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  openPlan: OpenPlan;
   onSavePreset?: (skills: string[]) => void;
   overlayOpen: boolean;
 }) {
@@ -474,7 +479,8 @@ export function BatchFloatingBar({
           return;
         }
         setBatchMode(true);
-        setSelected(new Set(scopeRef.current));
+        const visible = scopeRef.current;
+        setSelected(prev => toggleSetNames(prev, visible, false));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -484,6 +490,8 @@ export function BatchFloatingBar({
   if (!batchMode && selected.size === 0) return null;
 
   const list = [...selected];
+  const { hidden, visible } = selectionVisibility(selected, scopeNames);
+  const batch = { selected: list, hidden };
   const installable = list.filter((n) => isSkillInstallable(model.statusByName[n]));
   const removable = list.filter((n) => isSkillRemovable(model.statusByName[n]));
   const allInScope = scopeNames.length > 0 && scopeNames.every((n) => selected.has(n));
@@ -492,8 +500,22 @@ export function BatchFloatingBar({
     <section className="selbar" aria-label="批量操作">
       <div className="flex items-center gap-2 text-[13px] mr-auto">
         <span className="font-semibold text-white">
-          已选 {list.length} / 当前范围 {scopeNames.length}
+          已选 {list.length} · 隐藏 {hidden.length}
         </span>
+        {hidden.length > 0 && (
+          <Popover>
+            <PopoverTrigger className="text-amber-300 text-xs underline underline-offset-4">
+              查看隐藏项
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-72 p-3">
+              <strong className="text-sm">当前列表未显示的选择 ({hidden.length})</strong>
+              <ul className="my-2 max-h-48 overflow-auto text-xs break-all">
+                {hidden.map(name => <li key={name} className="py-1">{name}</li>)}
+              </ul>
+              <Button size="sm" onClick={() => setSelected(new Set(visible))}>只保留可见选择 ({visible.length})</Button>
+            </PopoverContent>
+          </Popover>
+        )}
       </div>
 
       <div className="flex items-center gap-1 text-xs">
@@ -507,9 +529,9 @@ export function BatchFloatingBar({
         <button
           type="button"
           className="px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-[#f5f4f0]"
-          onClick={() => setSelected(allInScope ? new Set() : new Set(scopeNames))}
+          onClick={() => setSelected(prev => toggleSetNames(prev, scopeNames, allInScope))}
         >
-          {allInScope ? "取消全选" : `全选当前 (${scopeNames.length})`}
+          {allInScope ? "取消选择可见项" : `全选可见项 (${scopeNames.length})`}
         </button>
         {list.length > 0 && onSavePreset && (
           <button
@@ -548,7 +570,7 @@ export function BatchFloatingBar({
           <button
             type="button"
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-xs font-medium text-white"
-            onClick={() => openPlan("uninstall", removable, "批量卸载")}
+            onClick={() => openPlan("uninstall", removable, "批量卸载", { batch })}
           >
             <Trash2Icon className="size-3.5" />
             卸载 {removable.length}
@@ -557,7 +579,7 @@ export function BatchFloatingBar({
         <button
           type="button"
           disabled={installable.length === 0}
-          onClick={() => openPlan("install", installable, "批量安装")}
+          onClick={() => openPlan("install", installable, "批量安装", { batch })}
           className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#f59e0b] hover:bg-[#fbbf24] text-[#1a1918] text-xs font-semibold disabled:opacity-40"
         >
           <DownloadIcon className="size-3.5" />
@@ -594,7 +616,7 @@ export function SuiteDetailView({
   setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
   onBack: () => void;
   openSkill: (name: string) => void;
-  openPlan: (verb: PlanVerb, names: string[], label?: string) => void;
+  openPlan: OpenPlan;
   overlayOpen: boolean;
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -833,7 +855,7 @@ export function SkillsCatalogView({
   setBatchMode: React.Dispatch<React.SetStateAction<boolean>>;
   openSkill: (name: string) => void;
   openSuite: (suiteId: string, query: string) => void;
-  openPlan: (verb: PlanVerb, names: string[], label?: string, set?: string) => void;
+  openPlan: OpenPlan;
   openExternalSource: () => void;
   openProfile: () => void;
   openSavePreset: (skills: string[]) => void;
@@ -988,8 +1010,12 @@ export function SkillsCatalogView({
               ...cat,
               visible: sortByQueryRelevance(cat.skills.filter((n) => matchedSkillSet.has(n))),
             }))
-            .filter((cat) => cat.visible.length > 0),
-    [viewTab, snapshot.catalog.categories, matchedSkillSet, sortByQueryRelevance],
+            .filter((cat) => cat.visible.length > 0)
+            .map(cat => {
+              const expanded = expandedCatIds.has(cat.id) || Boolean(normalizedQuery) || viewTab !== "all" || onlyIssue;
+              return { ...cat, expanded, shown: expanded ? cat.visible : cat.visible.slice(0, 6) };
+            }),
+    [viewTab, snapshot.catalog.categories, matchedSkillSet, sortByQueryRelevance, expandedCatIds, normalizedQuery, onlyIssue],
   );
 
   const suiteSearchHits = useMemo(
@@ -1001,6 +1027,7 @@ export function SkillsCatalogView({
               names: sortByQueryRelevance(suite.skills.filter((n) => matchedSkillSet.has(n))),
             }))
             .filter((x) => x.names.length > 0)
+            .map(hit => ({ ...hit, shown: hit.names.slice(0, 12) }))
         : [],
     [normalizedQuery, drift, snapshot.catalog.suites, matchedSkillSet, sortByQueryRelevance],
   );
@@ -1044,14 +1071,12 @@ export function SkillsCatalogView({
 
   const fullScopeNames = useMemo(() => {
     const names = new Set<string>();
-    for (const hit of suiteSearchHits) for (const name of hit.names) names.add(name);
+    for (const hit of suiteSearchHits) for (const name of hit.shown) names.add(name);
     for (const suite of visibleSuites) {
-      for (const n of suite.skills) {
-        if (matchedSkillSet.has(n)) names.add(n);
-      }
+      for (const name of suite.skills.slice(0, 6)) if (matchedSkillSet.has(name)) names.add(name);
     }
     for (const cat of visibleCategories) {
-      for (const n of cat.visible) names.add(n);
+      for (const n of cat.shown) names.add(n);
     }
     if (showNonFormal) {
       for (const mg of maturityGroups) {
@@ -1447,7 +1472,7 @@ export function SkillsCatalogView({
                 size="xs"
                 variant="outline"
                 className="rounded-lg bg-white h-8"
-                onClick={() => openPlan("sync-set", [], "常用正式全集", "default")}
+                onClick={() => openPlan("sync-set", [], "常用正式全集", { set: "default" })}
               >
                 常用正式全集 ({formalSkills.length})
               </Button>
@@ -1527,9 +1552,10 @@ export function SkillsCatalogView({
 
             <div className="suite-grid">
               {visiblePresets.map((preset) => {
-                const installedInPreset = preset.skills.filter(
-                  (name) => model.statusByName[name]?.state === "installed",
-                ).length;
+                const progress = presetProgress(preset.skills, model);
+                const changed = preset.skills.filter(name => model.statusByName[name]?.copies.some(
+                  c => c.state === "local-changed" || c.state === "both-changed",
+                ));
                 const allPresetSelected =
                   preset.skills.length > 0 && preset.skills.every((n) => selected.has(n));
                 const isDeleting = deletingPresetId === preset.id;
@@ -1553,10 +1579,11 @@ export function SkillsCatalogView({
                           <ToneBadge tone={preset.builtin ? "rec" : "info"}>
                             {preset.builtin ? "内置" : "自定义"}
                           </ToneBadge>
-                          <span className="text-[11.5px] text-[#8a867e]">
-                            {preset.skillCount} 项 · 已装 {installedInPreset}/{preset.skillCount}
-                          </span>
                         </div>
+                        <p className="mt-1 text-xs text-[#57544f]">{progress}</p>
+                        {changed.length > 0 && (
+                          <p className="mt-1 text-xs text-amber-800 break-all">本地有改动 · {changed.join("、")}</p>
+                        )}
                         {preset.blurb && (
                           <p className="text-[12.5px] text-[#57544f] leading-relaxed mt-1 line-clamp-2">
                             {preset.blurb}
@@ -1598,6 +1625,7 @@ export function SkillsCatalogView({
                         size="xs"
                         variant="outline"
                         className="rounded-lg h-7 px-2.5 text-xs bg-white"
+                        disabled={!preset.skills.length}
                         onClick={() => {
                           setBatchMode(true);
                           setSelected(new Set(preset.skills));
@@ -1608,6 +1636,7 @@ export function SkillsCatalogView({
                       <Button
                         size="xs"
                         className="rounded-lg h-7 px-2.5 text-xs"
+                        disabled={!preset.skills.length || !model.targets.length}
                         onClick={() => openPresetApply(preset)}
                       >
                         按预设预览安装
@@ -1658,9 +1687,7 @@ export function SkillsCatalogView({
         )}
 
         {visibleCategories.map((cat) => {
-          const isExpanded =
-            expandedCatIds.has(cat.id) || Boolean(normalizedQuery) || viewTab !== "all" || onlyIssue;
-          const shownNames = isExpanded || cat.visible.length <= 6 ? cat.visible : cat.visible.slice(0, 6);
+          const { expanded: isExpanded, shown: shownNames } = cat;
           const uninstalledInCat = cat.visible.filter((n) => isSkillInstallable(model.statusByName[n]));
 
           return (
@@ -1714,7 +1741,7 @@ export function SkillsCatalogView({
           );
         })}
 
-        {suiteSearchHits.map(({ suite, names }) => (
+        {suiteSearchHits.map(({ suite, names, shown }) => (
           <section key={`hit-${suite.id}`} className="sec">
             <div className="sec-head">
               <div className="sec-title-wrap">
@@ -1728,7 +1755,7 @@ export function SkillsCatalogView({
               )}
             </div>
             <SkillRowGrid
-              names={names.slice(0, 12)}
+              names={shown}
               groupId={suite.id}
               snapshot={snapshot}
               model={model}

@@ -817,3 +817,207 @@ test("Issue #287: 工作台显示完整、部分失败、恢复与归档无可�
     sb.cleanup();
   }
 });
+
+function skillFiles(home, host, name) {
+  const dir = join(home, host, "skills", name);
+  if (!existsSync(dir)) return null;
+  const files = {};
+  for (const file of readdirSync(dir, { recursive: true })) {
+    if (lstatSync(join(dir, file)).isFile()) files[file] = readFileSync(join(dir, file), "base64");
+  }
+  expect(files["SKILL.md"]).toBeTruthy();
+  const receipt = JSON.parse(Buffer.from(files[".skill-receipt.json"], "base64"));
+  expect(receipt.name).toBe(name);
+  expect(receipt.target.root).toBe(dirname(dir));
+  return files;
+}
+
+function installForTest(agents, skills) {
+  const cli = spawnSync(process.execPath, [
+    resolve(appDir, "../../scripts/pskills.mjs"), "install", "--agents", agents, "--skills", skills, "--json",
+  ], { encoding: "utf8" });
+  expect(cli.status, cli.stderr || cli.stdout).toBe(0);
+  expect(JSON.parse(cli.stdout).ok).toBe(true);
+}
+
+test("#289 跨筛选的选择和共享目录只执行一次，取消卸载保留所有回执", async ({ page }, testInfo) => {
+  test.setTimeout(90000);
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  let srv;
+  try {
+    mkdirSync(join(home, ".zcode"));
+    installForTest("codex", "mindmap");
+    installForTest("claude", "gh");
+    const own = skillFiles(home, ".claude", "gh");
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.goto(srv.url);
+    const targets = page.getByRole("button", { name: /装给 .* 个 Agent/ });
+    await targets.click();
+    await page.getByRole("checkbox", { name: /Claude Code/ }).first().click();
+    await page.keyboard.press("Escape");
+    await expect(targets).toContainText("2 个 Agent · 1 处");
+    const search = page.getByPlaceholder("搜索套装、单技能或用途...");
+    const bar = page.getByRole("region", { name: "批量操作" });
+    const sheet = page.getByRole("dialog");
+    const choose = async name => {
+      await search.fill(name);
+      await page.locator(`article[data-skill='${name}']`).first().getByRole("checkbox").click();
+    };
+    await page.getByRole("button", { name: "批量选择" }).click();
+    const group = page.locator("section.sec").filter({ has: page.getByRole("button", { name: /^显示全部/ }) }).first();
+    const heading = await group.getByRole("heading").first().textContent();
+    expect(heading).toBeTruthy();
+    await group.getByRole("button", { name: /^显示全部/ }).click();
+    const expanded = page.locator("section.sec").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+    await expanded.locator("article[data-skill]").nth(6).getByRole("checkbox").click();
+    await expect(bar).toContainText("已选 1 · 隐藏 0");
+    await expanded.getByRole("button", { name: "收起" }).click();
+    await expect(bar).toContainText("已选 1 · 隐藏 1");
+    await bar.getByRole("button", { name: /全选可见项/ }).click();
+    await expect(bar).toContainText("隐藏 1");
+    await bar.getByRole("button", { name: "取消选择可见项" }).click();
+    await expect(bar).toContainText("已选 1 · 隐藏 1");
+    await bar.getByText("清空").click();
+    await choose("gh");
+    await choose("mindmap");
+    await expect(bar).toContainText("已选 2 · 隐藏 1");
+    await page.mouse.wheel(0, 900);
+    await expect(bar).toContainText("已选 2 · 隐藏 1");
+    await search.fill("simplify");
+    await expect(bar).toContainText("已选 2 · 隐藏 2");
+    await bar.getByText("查看隐藏项").click();
+    await expect(page.locator("li").filter({ hasText: /^gh$/ })).toBeVisible();
+    await expect(page.locator("li").filter({ hasText: /^mindmap$/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await bar.getByRole("button", { name: "安装 1" }).click();
+    await expect(sheet).toContainText("将安装 1 项 · 其中隐藏 1 项");
+    await expect(sheet).toContainText("mindmap（隐藏） · 已安装，无需更新");
+    await expect(sheet).toContainText("共享目录 · 实际写入 1 次 · gh");
+    await expect(sheet.getByText(/请求宿主.*Codex.*ZCode/)).toBeVisible();
+    await sheet.screenshot({ path: testInfo.outputPath("shared-install.png") });
+    await sheet.getByRole("button", { name: "确认安装 · 1 项变更" }).click();
+    await sheet.getByRole("button", { name: "完成", exact: true }).click();
+    const snapshot = () => ["gh", "mindmap", "simplify"].map(name => skillFiles(home, ".agents", name));
+    const before = snapshot();
+    expect(before.map(Boolean)).toEqual([true, true, false]);
+    expect(skillFiles(home, ".claude", "gh")).toEqual(own);
+    await page.reload();
+    await targets.click();
+    await page.getByRole("checkbox", { name: /Claude Code/ }).first().click();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "批量选择" }).click();
+    await choose("gh");
+    await choose("mindmap");
+    await choose("simplify");
+    await bar.getByRole("button", { name: "卸载 2" }).click();
+    await expect(sheet).toContainText("将卸载 2 项 · 其中隐藏 2 项");
+    await expect(sheet).toContainText("跳过 1 项");
+    await expect(sheet).toContainText("simplify · 无可卸载副本");
+    await expect(sheet).toContainText("共享目录 · 实际移除 2 次");
+    await expect(sheet.getByText(/移除此共享目录副本.*Codex.*ZCode/)).toBeVisible();
+    await expect(sheet).toContainText("保留未勾选目录中的副本");
+    await expect(sheet).not.toContainText("等价 CLI 命令");
+    await expect(sheet).not.toContainText("将一并移除");
+    await sheet.screenshot({ path: testInfo.outputPath("cancel-removal.png") });
+    await sheet.getByRole("button", { name: "取消" }).click();
+    expect(snapshot()).toEqual(before);
+    await search.fill("gh");
+    await bar.getByText("查看隐藏项").click();
+    await page.getByRole("button", { name: "只保留可见选择 (1)" }).click();
+    await search.clear();
+    await expect(bar).toContainText("已选 1");
+    await search.fill("gh");
+    await expect(bar).toContainText("已选 1 · 隐藏 0");
+    await bar.getByRole("button", { name: "卸载 1" }).click();
+    await expect(sheet).toContainText("共享目录 · 实际移除 1 次 · gh");
+    await sheet.getByRole("button", { name: "确认卸载 · 1 项变更" }).click();
+    await sheet.getByRole("button", { name: "完成", exact: true }).click();
+    await page.reload();
+    await expect(targets).toBeVisible();
+    expect(snapshot()).toEqual([null, before[1], null]);
+    expect(skillFiles(home, ".claude", "gh")).toEqual(own);
+    expect(existsSync(join(home, ".zcode", "skills", "gh"))).toBe(false);
+    expect(existsSync(join(home, ".codex", "skills", "gh"))).toBe(false);
+    writeFileSync(join(home, ".agents/skills/mindmap/SKILL.md"), "keep local changes");
+    const local = snapshot();
+    await page.reload();
+    await page.getByRole("button", { name: "批量选择" }).click();
+    await choose("mindmap");
+    await choose("gh");
+    await bar.getByRole("button", { name: "卸载 1" }).click();
+    await expect(sheet).toContainText("mindmap（隐藏） · 本地有改动");
+    await expect(sheet).toContainText("将卸载 1 项 · 其中隐藏 0 项");
+    await sheet.getByRole("button", { name: "取消" }).click();
+    expect(snapshot()).toEqual(local);
+    expect(skillFiles(home, ".claude", "gh")).toEqual(own);
+  } finally {
+    if (srv) await new Promise(done => srv.server.close(done));
+    sb.cleanup();
+  }
+});
+
+test("#289 按两个目录核对预设，仅补齐缺失的一个副本，保留本地差异", async ({ page }, testInfo) => {
+  test.setTimeout(90000);
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  let srv;
+  try {
+    const { saveCustomPreset, saveCustomPresetsStore } = await import("../../../scripts/skill-presets.mjs");
+    saveCustomPresetsStore({ presets: [{ id: "empty", title: "空白组", skills: [] }] }, { home });
+    saveCustomPreset({ id: "pair", title: "双目录验收", skills: ["gh", "mindmap"], home });
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.goto(srv.url);
+    const card = page.locator("article[data-preset='pair']");
+    const empty = page.locator("article[data-preset='empty']");
+    await expect(empty).toContainText("空预设");
+    await expect(empty.getByRole("button", { name: "按预设预览安装" })).toBeDisabled();
+    const claude = page.getByRole("checkbox", { name: "向导选择 Claude Code" });
+    const codex = page.getByRole("checkbox", { name: "向导选择 Codex" });
+    await claude.uncheck();
+    await codex.uncheck();
+    await expect(card).toContainText("未选择目标");
+    await expect(card.getByRole("button", { name: "按预设预览安装" })).toBeDisabled();
+    await claude.check();
+    await codex.check();
+    await expect(card).toContainText("未部署 · 技能装齐 0/2 · 部署目标完成 0/4");
+    await card.getByRole("button", { name: "套用勾选" }).click();
+    await expect(card).toContainText("未部署");
+    installForTest("codex", "gh,mindmap");
+    await page.reload();
+    await expect(card).toContainText("部分部署 · 技能装齐 0/2 · 部署目标完成 2/4");
+    installForTest("claude", "gh");
+    writeFileSync(join(home, ".agents", "skills", "mindmap", "SKILL.md"), "local edit");
+    await page.reload();
+    await expect(card).toContainText("技能装齐 1/2 · 部署目标完成 3/4");
+    await expect(card).toContainText("本地有改动 · mindmap");
+    const slots = () => [".agents", ".claude"].flatMap(host => ["gh", "mindmap"].map(name => skillFiles(home, host, name)));
+    const before = slots();
+    expect(before.map(Boolean)).toEqual([true, true, true, false]);
+    await card.getByRole("button", { name: "按预设预览安装" }).click();
+    const sheet = page.getByRole("dialog");
+    const fill = sheet.getByRole("radio", { name: /仅补齐缺少的副本/ });
+    await expect(fill).toBeChecked();
+    await sheet.getByRole("radio", { name: /补齐并更新已有副本/ }).check();
+    await expect(sheet).toContainText("~/.agents/skills");
+    await expect(sheet).toContainText("mindmap · 本地有改动");
+    await fill.check();
+    await expect(sheet).toContainText("补齐 mindmap");
+    await expect(sheet).toContainText("~/.claude/skills");
+    await expect(sheet).not.toContainText("~/.agents/skills");
+    await sheet.screenshot({ path: testInfo.outputPath("fill-preset.png") });
+    await sheet.getByRole("button", { name: "确认安装预设 · 1 项变更" }).click();
+    await sheet.getByRole("button", { name: "完成", exact: true }).click();
+    await page.reload();
+    await expect(card).toContainText("技能装齐 2/2 · 部署目标完成 4/4");
+    await expect(card).toContainText("本地有改动 · mindmap");
+    const after = slots();
+    expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+    expect(after[3]).toBeTruthy();
+  } finally {
+    if (srv) await new Promise(done => srv.server.close(done));
+    sb.cleanup();
+  }
+});

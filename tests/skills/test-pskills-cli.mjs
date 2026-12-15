@@ -1140,3 +1140,117 @@ test("Issue #273: pskills preset list/save/apply/delete, install --preset, expor
     rmSync(sandboxRoot, { recursive: true, force: true });
   }
 });
+
+test("#288 protocol is read-only and deployments come only from receipts in the requested scope", t => {
+  const home = mkdtempSync(join(tmpdir(), "pskills-contract-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = makeIsolatedEnv(home);
+  const run = (...args) => {
+    const r = runPskills([...args, "--json"], { env });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return JSON.parse(r.stdout);
+  };
+  const project = join(home, "project");
+  mkdirSync(project);
+  const protocol = run("protocol");
+  assert.equal(protocol.tool, "pskills");
+  assert.equal(protocol.protocolVersion, 1);
+  assert.match(protocol.implementationDigest, /^sha256:[a-f0-9]{64}$/);
+  assert.ok(protocol.capabilities.includes("install"));
+  assert.equal(protocol.version, JSON.parse(readFileSync(join(repoRoot, "package.json"))).version);
+  assert.ok(!existsSync(join(home, ".parking-agents")));
+  const skills = ["--skills", "mindmap"];
+  assert.ok(run("list").skills.some(s => s.name === "mindmap"));
+  assert.deepEqual(run("preset", "save", "contract-set", "--title", "Testing", ...skills).preset.skills, ["mindmap"]);
+  assert.deepEqual(run("status", ...skills).deployments, []);
+  const scope = ["--project", project];
+  const plan = run("install", ...skills, ...scope, "--dry-run");
+  run("install", ...skills, ...scope, "--expected-preview", plan.preview);
+  assert.deepEqual(run("status", ...skills).deployments, []);
+  const deployed = run("status", ...skills, ...scope).deployments;
+  assert.equal(deployed.length, 1);
+  const path = join(project, ".agents", "skills", "mindmap");
+  assert.equal(deployed[0].path, path);
+  assert.equal(deployed[0].receiptPath, join(path, ".skill-receipt.json"));
+  assert.equal(JSON.parse(readFileSync(deployed[0].receiptPath)).name, "mindmap");
+  const shared = run("install", ...skills, "--agents", "codex,zcode");
+  assert.equal(shared.targets.length, 1);
+  assert.deepEqual(shared.targets[0].created, ["mindmap"]);
+  assert.deepEqual([...shared.targets[0].demandedBy].sort(), ["codex", "zcode"]);
+  const state = join(home, ".parking-agents");
+  const files = [join(state, "cli-locator.json"), join(state, "sources.json"),
+    deployed[0].receiptPath, join(path, "SKILL.md"), join(shared.targets[0].path, "mindmap", ".skill-receipt.json")];
+  writeFileSync(files[1], '{"schemaVersion":1,"sources":[]}');
+  const digest = () => files.reduce((h, f) => h.update(readFileSync(f)), createHash("sha256")).digest("hex");
+  const before = digest();
+  assert.deepEqual(run("protocol"), protocol);
+  assert.equal(digest(), before);
+  console.log("protocol", JSON.stringify(protocol), "sha256", before, digest());
+});
+
+test("#288 mixed deployments retain protected paths and explain stale previews", t => {
+  const home = mkdtempSync(join(tmpdir(), "pskills-mixed-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = makeIsolatedEnv(home);
+  const args = ["install", "--agents", "codex,claude", "--skills", "mindmap", "--json"];
+  const preview = JSON.parse(runPskills([...args, "--dry-run"], { env }).stdout);
+  assert.equal(preview.details.planned.length, 2);
+  assert.deepEqual(preview.details.completed, []);
+  const blocked = join(home, ".claude", "skills", "mindmap");
+  mkdirSync(blocked, { recursive: true });
+  writeFileSync(join(blocked, "SKILL.md"), "untouched");
+  const stale = runPskills([...args, "--expected-preview", preview.preview], { env });
+  assert.notEqual(stale.status, 0);
+  assert.equal(JSON.parse(stale.stdout).code, "preview_changed");
+  assert.ok(JSON.parse(stale.stdout).hint);
+  const applied = runPskills(args, { env });
+  const result = JSON.parse(applied.stdout);
+  assert.equal(applied.status, 0);
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, "partial");
+  assert.equal(result.code, "target_conflict");
+  const onlyBlocked = runPskills(args.map(a => a === "codex,claude" ? "claude" : a), { env });
+  const rejected = JSON.parse(onlyBlocked.stdout);
+  assert.equal(onlyBlocked.status, 1);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.outcome, "protected");
+  assert.equal(rejected.code, "target_conflict");
+  assert.deepEqual(rejected.details.completed, []);
+  assert.equal(rejected.details.protected[0].path, blocked);
+  assert.equal(result.details.protected[0].path, blocked);
+  assert.ok(result.details.protected[0].reason);
+  assert.equal(result.details.completed.length, 1);
+  assert.deepEqual(result.details.failed, []);
+  assert.equal(readFileSync(join(blocked, "SKILL.md"), "utf8"), "untouched");
+});
+
+test("#288 a missing publication file is a failure alongside a completed and a protected copy", t => {
+  const home = mkdtempSync(join(tmpdir(), "pskills-results-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, "repo");
+  const manifest = {};
+  for (const name of ["ready", "unpublished"]) {
+    const relativePath = "skills/pub/" + name;
+    const dir = join(root, relativePath);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: " + name + "\ndescription: fixture\n---\n");
+    manifest[relativePath] = name === "ready" ? ["SKILL.md"] : ["SKILL.md", "missing.txt"];
+  }
+  mkdirSync(join(root, "config"));
+  writeFileSync(join(root, "config/catalog.json"), "{}");
+  writeFileSync(join(root, "config/skill-manifest.json"), JSON.stringify(manifest));
+  const foreign = join(home, ".claude", "skills", "ready");
+  mkdirSync(foreign, { recursive: true });
+  writeFileSync(join(foreign, "SKILL.md"), "keep");
+  const env = makeIsolatedEnv(home, { PARKING_AGENTS_REPO_ROOT: root });
+  const r = runPskills(["install", "--agents", "codex,claude", "--skills", "ready,unpublished", "--json"], { env });
+  assert.notEqual(r.status, 0);
+  const { details, ok } = JSON.parse(r.stdout);
+  assert.equal(ok, false);
+  assert.deepEqual(details.completed.map(row => row.name), ["ready"]);
+  assert.deepEqual(details.protected.map(row => row.path), [foreign]);
+  assert.deepEqual(details.failed.map(row => row.name), ["unpublished", "unpublished"]);
+  assert.ok(details.failed.every(row => row.reason && isAbsolute(row.path)));
+  assert.equal(readFileSync(join(foreign, "SKILL.md"), "utf8"), "keep");
+  assert.ok(existsSync(join(home, ".agents/skills/ready/.skill-receipt.json")));
+});

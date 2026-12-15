@@ -29,3 +29,21 @@
 | 日期 | 改了什么 | 轮次结果 | 拆分建议 |
 | --- | --- | --- | --- |
 | 2026-12-15 | 首版实现 `pskills-bridge.mjs` + `cli-locator.json` 四级零配置寻址、两段式安全编排协议、20 条触发评测集（含 `parking-skill-creator` / `upstream-skills` / `fix-codex` 近邻负例）与隔离沙箱四链路回归测试 | 首轮基线（`run-tests.mjs` 与评测五件套全绿） | 四信号未命中，无需拆分 |
+
+## 协议与确认
+
+1. 桥接脚本在写入前调用 `protocol --json`。要求 `tool` 为 `pskills`，`version` 为非空版本字符串，`protocolVersion` 为数字 1。`capabilities` 必须包含本次操作（如 `install`、`preset.apply`），预览操作还需 `preview`，项目操作还需 `project`。仅补齐模式需要 `preset.fillMissing`。本仓入口返回 `implementationDigest`，覆盖命令主文件、宿主登记、技能模块及打包脚本。桥接脚本把该摘要绑定到确认值。
+2. 预览只把拟执行项写入 `details.planned`。桥接脚本将入口路径、文件摘要、版本、能力、参数及计划绑定到 `confirmation`。用户确认后传 `--confirm <confirmation>`。桥接脚本重新检查协议和计划。支持计划校验的命令由桥接脚本转交 `preview`。不要手工传 `--expected-preview` 或 `--force`。
+3. 核对原有 `targets` 和 `ok`。按 `details.completed`、`details.protected`、`details.failed` 分别报告完成、保护跳过和失败。按目标的 `readers` 查看共享影响。诊断命令 `doctor --json` 退出码为 1 时仍须解析报告。
+4. 失败时读取 `code`、`error`、`hint` 和 `details`。不要复制凭据、原始错误流或损坏的登记文件。
+
+| 错误码 | 处理 |
+| --- | --- |
+| `cli_path_invalid`、`locator_invalid`、`locator_missing`、`PSKILLS_CLI_NOT_FOUND` | 修正显式路径或重新运行安装器登记入口 |
+| `protocol_invalid`、`tool_mismatch`、`protocol_incompatible`、`capability_missing` | 核对工具、协议版本和缺少的能力，选择兼容入口 |
+| `confirmation_required`、`preview_changed` | 重新预览并确认范围 |
+| `target_conflict`、`target_failed` | 根据受影响项的 `path` 和 `reason` 排查并重新预览 |
+| `write_interrupted` | 写入后缺少有效 JSON。按 `details.exitCode`、`signal` 和 `reason` 排查。检查 `observed` 中回执改变或目录消失的路径，用 `status --json` 逐个核对 `unverified`。回执改变不能证明写入完整。 |
+| `invalid_arguments`、`UNSAFE_SHELL_ARGS`、`invalid_response` | 检查参数、包装器和 JSON 输出 |
+
+目标变更返回 `outcome`。预览成功时为 `preview`。实际执行中，`complete` 表示无跳过或失败。`partial` 表示有跳过项，须核对分项列表。两者退出码为 0。若只有保护跳过而没有完成项，返回 `protected`、`ok: false` 和退出码 1。执行失败返回 `failed` 和退出码 1。

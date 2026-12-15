@@ -105,10 +105,10 @@ export function App() {
     [snapshot, selectedAgents],
   );
 
-  const openPlan = useCallback((verb: PlanVerb, names: string[], label?: string, set?: string) => {
+  const openPlan = useCallback((verb: PlanVerb, names: string[], label?: string, options?: Pick<PlanRequestState, "batch" | "set">) => {
     if (verb !== "sync-set" && names.length === 0) return;
     setPlanEpoch((n) => n + 1);
-    setPlanReq({ verb, names, label, set });
+    setPlanReq({ verb, names, label, ...options });
   }, []);
 
   const handleFixIssue = useCallback(
@@ -282,7 +282,7 @@ export function App() {
                       首次开箱向导…
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      onClick={() => openPlan("sync-set", [], "按套档整档同步", "default")}
+                      onClick={() => openPlan("sync-set", [], "按套档整档同步", { set: "default" })}
                     >
                       <LayersIcon className="size-3.5" />
                       按套档整档同步…

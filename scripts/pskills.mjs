@@ -14,6 +14,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,6 +39,7 @@ import { SETS, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
 import {
   addExternalSource,
+  resolveExternalWriteTargets,
   listExternalSources,
   removeExternalSource,
   updateExternalSourcesAsync,
@@ -90,14 +92,15 @@ function usageText() {
   return `用法: pskills <子命令> [选项]
 
 子命令:
+  protocol    只读查询工具版本、协议和能力（JSON）
   install     安装或按档同步本仓受管技能副本（按目标 Agent 自动物理路径去重）
               选项: --agents <a,b>  --skills <s1,s2>  --preset <id>  --set <default|progress|all>
-                    --only <分类>   --target <目标>   --dry-run  --json
+                    --only <分类>   --target <目标>   --project <项目目录>   --dry-run  --json
   preset      管理与应用命名预设组（内置场景精选 + ~/.parking-agents/presets.json 自定义预设）
               用法: pskills preset list [--json]
                     pskills preset save <id> --title <标题> --skills <s1,s2> [--blurb <简介>] [--json]
                     pskills preset delete <id> [--json]
-                    pskills preset apply <id> [--agents <a,b> | --target <目标> | --project <项目目录>] [--sync] [--dry-run] [--json]
+                    pskills preset apply <id> [--agents <a,b> | --target <目标> | --project <项目目录>] [--fill-missing | --sync] [--dry-run] [--json]
   export      导出跨设备可分享的技能配置清单（skills-profile.json，自动剥离本机路径与仅本机项；别名: profile export）
               用法: pskills export [--out <文件>] [--skills <s1,s2>] [--preset <id>] [--json]
   import      预检并导入 skills-profile.json 或社区 skills-lock.json（哈希或路径异常时零写入中止；别名: profile import）
@@ -116,7 +119,7 @@ function usageText() {
   adopt       只读预览或无损接管外来技能目录/软链为独立受管副本（绝不改动软链外部源目录）
               选项: --skills <s1,s2>  --target <目标>  --dry-run  --json
   status      查看本机已识别 Agent 与技能目录安装状态
-              选项: --agents <a,b>  --skills <s1,s2>  --json
+              选项: --agents <a,b>  --skills <s1,s2>  --project <项目目录>  --json
   doctor      跨宿主全量健康诊断（重复读取、外来条目/软链、本地漂移、已退役副本）
               选项: --json
   list        列出本仓可用技能、外部委托与用户已接入外部技能源
@@ -267,6 +270,8 @@ function projectTargetRow(t) {
     changes: t.changes ?? [],
     heldBack: t.heldBack ?? [],
     previews: t.previews,
+    demandedBy: t.demandedBy ?? [],
+    readers: t.readers ?? [],
     created: t.created ?? [],
     repaired: t.repaired ?? [],
     kept: t.kept ?? [],
@@ -431,7 +436,7 @@ export function runInstallCommand(options, context) {
 }
 
 function installSelected(
-  { agents = null, skills = null, preset = null, set = null, only = null, target = null, dryRun = false, expected, expectedPreview },
+  { agents = null, skills = null, preset = null, set = null, only = null, target = null, projectDir = null, dryRun = false, expected, expectedPreview },
   { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
@@ -455,6 +460,7 @@ function installSelected(
   if (preset !== null) {
     const applied = applyPreset({
       id: preset,
+      projectDir,
       expectedPreview,
       agents,
       target,
@@ -484,8 +490,10 @@ function installSelected(
   const sel = resolveInstallSelection({ skills, only, set, home, repoRoot: wsRoot });
   const explicitSkills = Boolean(skills?.length);
 
-  if (target !== null) {
-    const locations = resolveTargetLocations(target, { mode: "install", home });
+  if (target !== null || projectDir !== null) {
+    const locations = projectDir !== null
+      ? resolveExternalWriteTargets({ home, projectDir, agents, target }).targets
+      : resolveTargetLocations(target, { mode: "install", home });
     const cache = new Map();
     const targets = [];
     let failed = false;
@@ -875,6 +883,9 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
     const st = inspect(loc.path, entry.name, repoSkill, cache, { root: wsRoot });
     copies.push({
       name: entry.name,
+      path: fullPath,
+      receiptPath: join(fullPath, RECEIPT_FILE),
+      source: receipt.source,
       state: st.state,
       retired: Boolean(st.retired),
       localChanged: Boolean(st.localChanged),
@@ -929,7 +940,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
   };
 }
 
-export function runStatus({ agents = null, skills = null } = {}, { home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
+export function runStatus({ agents = null, skills = null, projectDir = null } = {}, { home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   const agentFilter = agents ? new Set(agents.map((id) => findAgent(id).id)) : null;
   const skillFilter = skills ? new Set(skills) : null;
@@ -963,15 +974,17 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
   const repoSkillByName = new Map(repoSkills.map((s) => [s.name, toResolvedRepoSkill(s, { repoRoot: wsRoot })]));
   const cache = new Map();
 
-  const locations = resolveAllUniqueLocations(home)
+  const scope = projectDir !== null ? resolveExternalWriteTargets({ home, agents, projectDir }) : null;
+  const locations = (scope?.targets ?? resolveAllUniqueLocations(home))
     .filter((loc) => !relevantLocIds || loc.locationIds.some((id) => relevantLocIds.has(id)))
     .map((loc) => scanLocationState(loc, repoSkillByName, cache, skillFilter, wsRoot));
+  const deployments = locations.flatMap(loc => loc.copies.filter(c => c.receiptPath));
 
   const summary = {
     detectedAgents: selectedAgents.filter((a) => a.detected).length,
     totalAgents: selectedAgents.length,
     activeLocations: locations.filter((l) => l.exists).length,
-    managedCopies: locations.reduce((acc, l) => acc + l.counts.managed, 0),
+    managedCopies: deployments.length,
     syncedCopies: locations.reduce((acc, l) => acc + l.counts.synced, 0),
     driftedCopies: locations.reduce((acc, l) => acc + l.counts.drifted, 0),
     retiredCopies: locations.reduce((acc, l) => acc + l.counts.retired, 0),
@@ -981,15 +994,22 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
   const delegated = resolveDelegatedSkills(home, loadCatalog({ repoRoot: wsRoot }).delegated).filter(
     (d) => !skillFilter || skillFilter.has(d.name),
   );
-  const externalSources = listExternalSources({ home, repoRoot: wsRoot }).filter(
-    (src) => !skillFilter || (src.skills ?? []).some((sk) => skillFilter.has(sk.name)),
-  );
+  const locationKeys = new Set(locations.map(loc => loc.key));
+  const externalSources = listExternalSources({ home, repoRoot: wsRoot })
+    .filter(src => !skillFilter || src.skills.some(sk => skillFilter.has(sk.name)))
+    .map(src => ({
+      ...src,
+      installations: src.installations.filter(row => locationKeys.has(row.targetKey) && (!skillFilter || skillFilter.has(row.skillName))),
+    }));
 
   recordCliLocator({ repoRoot: wsRoot, home });
   return {
     schemaVersion: 1,
     platform: process.platform,
     home,
+    scope: scope?.scope ?? "global",
+    projectDir: scope?.projectDir ?? null,
+    deployments,
     summary,
     agents: selectedAgents,
     locations,
@@ -1185,6 +1205,7 @@ function parseSubcommandFlags(sub, rest) {
     blurb: null,
     outPath: null,
     sync: false,
+    fillMissing: false,
     set: null,
     only: null,
     target: null,
@@ -1204,7 +1225,7 @@ function parseSubcommandFlags(sub, rest) {
     };
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--json") opts.json = true;
-    else if (arg === "--expected-preview" && ["install", "update", "preset", "import"].includes(sub)) opts.expectedPreview = nextVal();
+    else if (arg === "--expected-preview" && ["install", "add", "update", "preset", "import"].includes(sub)) opts.expectedPreview = nextVal();
     else if (
       arg === "--dry-run" &&
       ["install", "remove", "adopt", "add", "update", "source", "preset", "import"].includes(sub)
@@ -1213,6 +1234,7 @@ function parseSubcommandFlags(sub, rest) {
     } else if (arg === "--strict" && sub === "import") opts.strict = true;
     else if (arg === "--include-private" && sub === "export") opts.includePrivate = true;
     else if (arg === "--sync" && sub === "preset") opts.sync = true;
+    else if (arg === "--fill-missing" && sub === "preset") opts.fillMissing = true;
     else if (arg === "--title" && sub === "preset") opts.title = nextVal();
     else if (arg === "--blurb" && sub === "preset") opts.blurb = nextVal();
     else if (arg === "--out" && (sub === "export" || sub === "pack")) opts.outPath = nextVal();
@@ -1226,7 +1248,7 @@ function parseSubcommandFlags(sub, rest) {
     else if (arg === "--uninstall" && sub === "source") opts.uninstall = true;
     else if (arg === "--ref" && sub === "add") opts.ref = nextVal();
     else if (arg === "--source" && sub === "update") opts.sourceId = nextVal();
-    else if (arg === "--project" && ["add", "update", "source", "preset", "import"].includes(sub)) {
+    else if (arg === "--project" && ["add", "update", "source", "preset", "import", "install", "status"].includes(sub)) {
       opts.projectDir = nextVal();
     } else if (
       arg === "--agents" &&
@@ -1257,6 +1279,56 @@ function parseSubcommandFlags(sub, rest) {
   return opts;
 }
 
+function printResult(report) {
+  console.log(JSON.stringify(report, null, 2));
+}
+
+function finishMutation(report, json, printHuman) {
+  const targets = report.targets ?? (report.command === "update" ? report.sources.flatMap(s => s.targets) : []);
+  const details = { planned: [], completed: [], protected: [], failed: [] };
+  const changes = report.dryRun ? details.planned : details.completed;
+  for (const t of targets) {
+    const item = name => ({ name, path: join(t.path, name) });
+    for (const action of ["created", "repaired", "adopted", "removed"]) {
+      for (const name of t[action] ?? []) changes.push({ ...item(name), action });
+    }
+    for (const { name, kind, reason } of t.skipped ?? []) {
+      if (kind === "conflict" || kind === "held") details.protected.push({ ...item(name), reason });
+      if (kind === "source") details.failed.push({ ...item(name), reason });
+    }
+    for (const row of t.blocked ?? []) details.protected.push({ ...item(row.name), reason: row.reasons.join(", ") });
+    if (t.ok === false && t.error && !t.blocked?.length) details.failed.push({ path: t.path, reason: t.error });
+  }
+  const failed = !report.ok || report.blocked === true;
+  const protectedOnly = !report.dryRun && !details.completed.length && details.protected.length > 0;
+  const ok = !failed && !protectedOnly;
+  const outcome = failed ? "failed" : report.dryRun ? "preview" : protectedOnly ? "protected"
+    : details.protected.length || details.failed.length ? "partial" : "complete";
+  const extra = {};
+  if (details.failed.length) {
+    extra.code = "target_failed";
+    extra.error = "部分目标操作失败";
+    extra.hint = "检查来源和目标目录后重新预览";
+  } else if (details.protected.length) {
+    extra.code = "target_conflict";
+    extra.error = "目标受保护，已跳过";
+    extra.hint = "核对受保护路径和本地修改后重新预览";
+  }
+  const result = { ...extra, ...report, ok, outcome, details };
+  if (json) printResult(result);
+  else printHuman(result);
+  return ok ? 0 : 1;
+}
+
+function printCommandError(err, json, command) {
+  const stale = err.code === "preview_changed" || (err.status === 409 && /预览/.test(err.message));
+  const code = stale ? "preview_changed" : err.code ?? (err instanceof CliUsageError ? "invalid_arguments" : "command_failed");
+  const error = String(err.message).replace(/(?:https?|ssh):\/\/\S+|(?:token|password|secret)=\S+|(?:sk-|ghp_)\S+/gi, "[已隐藏]");
+  const hint = stale ? "目标或来源已变化，请重新预览并确认" : "检查参数、来源和目标后重试";
+  if (json) console.log(JSON.stringify({ schemaVersion: 1, ok: false, code, error, hint, details: { command } }));
+  else console.error("ERROR: " + error);
+}
+
 export async function main(argv = process.argv.slice(2)) {
   if (argv.length === 0) {
     console.error(
@@ -1269,6 +1341,24 @@ export async function main(argv = process.argv.slice(2)) {
   let [first, ...rest] = argv;
   if (first === "--help" || first === "-h" || first === "help") {
     console.log(usageText());
+    return 0;
+  }
+  if (first === "protocol") {
+    const { version } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    const scripts = join(repoRoot, "scripts");
+    const implementation = createHash("sha256");
+    for (const file of readdirSync(scripts).filter(name => /^(?:pskills|skill-.*|agent-registry|build-share-bundle)\.mjs$/.test(name)).sort()) {
+      implementation.update(file).update("\0").update(readFileSync(join(scripts, file))).update("\0");
+    }
+    console.log(JSON.stringify({
+      schemaVersion: 1, tool: "pskills", version, protocolVersion: 1,
+      implementationDigest: "sha256:" + implementation.digest("hex"),
+      capabilities: [
+        "preview", "install", "adopt", "remove", "add", "update", "source.remove",
+        "preset.save", "preset.delete", "preset.apply", "preset.fillMissing", "import", "export", "pack", "ui",
+        "status", "project", "doctor", "list", "source.list", "preset.list",
+      ],
+    }));
     return 0;
   }
   if (first === "--version" || first === "-v" || first === "version") {
@@ -1333,7 +1423,7 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     opts = parseSubcommandFlags(normalizedSub, rest);
   } catch (err) {
-    console.error(`ERROR: ${err.message}`);
+    printCommandError(err, rest.includes("--json"), normalizedSub);
     return err.exitCode ?? 2;
   }
 
@@ -1357,11 +1447,13 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     if (normalizedSub === "preset") {
+      if (opts.dryRun && opts.positionals[0] !== "apply") throw new CliUsageError("只有 preset apply 支持 --dry-run");
       const action = opts.positionals[0];
+      if (opts.fillMissing && action !== "apply") throw new CliUsageError("只有 preset apply 支持 --fill-missing");
       if (action === "list" && opts.positionals.length === 1) {
         const presets = listPresets();
         const report = { schemaVersion: 1, ok: true, command: "preset-list", presets };
-        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        if (opts.json) printResult(report);
         else printPresetListHuman(presets);
         return 0;
       }
@@ -1377,14 +1469,14 @@ export async function main(argv = process.argv.slice(2)) {
           skills: opts.skills,
         });
         const report = { schemaVersion: 1, ok: true, command: "preset-save", preset };
-        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        if (opts.json) printResult(report);
         else console.log(`已保存自定义预设 '${preset.title}' (${preset.id}) · 共 ${preset.skillCount} 个技能`);
         return 0;
       }
       if ((action === "delete" || action === "rm") && opts.positionals.length === 2) {
         const del = deleteCustomPreset({ id: opts.positionals[1] });
         const report = { schemaVersion: 1, ok: true, command: "preset-delete", ...del };
-        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        if (opts.json) printResult(report);
         else console.log(`已删除自定义预设: ${del.deletedId}`);
         return 0;
       }
@@ -1396,11 +1488,10 @@ export async function main(argv = process.argv.slice(2)) {
           target: opts.target,
           projectDir: opts.projectDir,
           sync: opts.sync,
+          fillMissing: opts.fillMissing,
           dryRun: opts.dryRun,
         });
-        if (opts.json) console.log(JSON.stringify(report, null, 2));
-        else printPresetApplyHuman(report);
-        return report.ok ? 0 : 1;
+        return finishMutation(report, opts.json, printPresetApplyHuman);
       }
       throw new CliUsageError(
         "用法: pskills preset list | save <id> --title <标题> --skills <s1,s2> | delete <id> | apply <id> [选项]",
@@ -1447,9 +1538,7 @@ export async function main(argv = process.argv.slice(2)) {
         dryRun: opts.dryRun,
         strict: opts.strict,
       });
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
-      else printProfileImportHuman(report);
-      return report.ok && !report.blocked ? 0 : 1;
+      return finishMutation(report, opts.json, printProfileImportHuman);
     }
 
     if (normalizedSub === "add") {
@@ -1457,6 +1546,7 @@ export async function main(argv = process.argv.slice(2)) {
         throw new CliUsageError("用法: pskills add <owner/repo | Git-URL | 目录 | .zip/.skill> [选项]");
       }
       const report = addExternalSource({
+        expectedPreview: opts.expectedPreview,
         source: opts.positionals[0],
         ref: opts.ref,
         skills: opts.skills,
@@ -1466,9 +1556,7 @@ export async function main(argv = process.argv.slice(2)) {
         dryRun: opts.dryRun,
       });
       if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot });
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
-      else printExternalAddHuman(report);
-      return report.ok && !report.blocked ? 0 : 1;
+      return finishMutation(report, opts.json, printExternalAddHuman);
     }
 
     if (normalizedSub === "update") {
@@ -1482,9 +1570,7 @@ export async function main(argv = process.argv.slice(2)) {
         dryRun: opts.dryRun,
       });
       if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot });
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
-      else printExternalUpdateHuman(report);
-      return report.ok ? 0 : 1;
+      return finishMutation(report, opts.json, printExternalUpdateHuman);
     }
 
     if (normalizedSub === "source") {
@@ -1492,7 +1578,7 @@ export async function main(argv = process.argv.slice(2)) {
       if (action === "list" && opts.positionals.length === 1) {
         const sources = listExternalSources();
         const report = { schemaVersion: 1, ok: true, command: "source-list", sources };
-        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        if (opts.json) printResult(report);
         else printSourceListHuman(sources);
         return 0;
       }
@@ -1505,7 +1591,7 @@ export async function main(argv = process.argv.slice(2)) {
           projectDir: opts.projectDir,
           dryRun: opts.dryRun,
         });
-        if (opts.json) console.log(JSON.stringify(report, null, 2));
+        if (opts.json) printResult(report);
         else {
           const prefix = report.dryRun ? "[DRY-RUN] " : "";
           console.log(`${prefix}已解绑外部技能源: ${report.removedSource.label} (${report.removedSource.id})`);
@@ -1516,35 +1602,29 @@ export async function main(argv = process.argv.slice(2)) {
     }
     if (normalizedSub === "list") {
       const report = runList({ set: opts.set });
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      if (opts.json) printResult(report);
       else printListHuman(report, opts.set);
       return 0;
     }
 
     if (normalizedSub === "install") {
       const report = runInstallCommand(opts);
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
-      else printInstallHuman(report);
-      return report.ok ? 0 : 1;
+      return finishMutation(report, opts.json, printInstallHuman);
     }
 
     if (normalizedSub === "remove") {
       const report = runRemoveCommand(opts);
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
-      else printRemoveHuman(report);
-      return report.ok ? 0 : 1;
+      return finishMutation(report, opts.json, printRemoveHuman);
     }
 
     if (normalizedSub === "adopt") {
       const report = runAdoptCommand(opts);
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
-      else printAdoptHuman(report);
-      return report.ok ? 0 : 1;
+      return finishMutation(report, opts.json, printAdoptHuman);
     }
 
     if (normalizedSub === "status") {
-      const report = runStatus({ agents: opts.agents, skills: opts.skills });
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      const report = runStatus({ agents: opts.agents, skills: opts.skills, projectDir: opts.projectDir });
+      if (opts.json) printResult(report);
       else printStatusHuman(report);
       return 0;
     }
@@ -1552,16 +1632,12 @@ export async function main(argv = process.argv.slice(2)) {
     if (normalizedSub === "doctor") {
       recordCliLocator({ repoRoot });
       const report = runDoctor();
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      if (opts.json) printResult(report);
       else printDoctorHuman(report);
       return report.healthy ? 0 : 1;
     }
   } catch (err) {
-    if (opts?.json) {
-      console.log(JSON.stringify({ schemaVersion: 1, ok: false, code: err.code, error: err.message }, null, 2));
-    } else {
-      console.error(`ERROR: ${err.message}`);
-    }
+    printCommandError(err, opts.json, normalizedSub);
     return err.exitCode ?? 1;
   }
 

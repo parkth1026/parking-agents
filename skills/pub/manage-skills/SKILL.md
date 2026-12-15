@@ -18,10 +18,16 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
 `pskills-bridge.mjs` 不依赖全局 `npm link`，按以下四级确定性优先级自动定位 `pskills`：
 1. 环境变量 `PSKILLS_CLI_PATH`（显式覆盖时优先）；
 2. 相对路径 `../../../../scripts/pskills.mjs`（在 `parking-agents` 仓库树内直接运行时命中）；
-3. `~/.parking-agents/cli-locator.json` 中的 `cliPath`（每次执行 `install-skills`、`pskills` 或启动图形管理台时自动刷新，供复制到 `~/.agents/skills/manage-skills` 的独立副本寻址）；
+3. `~/.parking-agents/cli-locator.json` 中的 `cliPath`（由安装器、常规命令或工作台登记，供复制到 `~/.agents/skills/manage-skills` 的独立副本寻址）；
 4. 系统 `PATH` 中的全局 `pskills` 可执行文件。
 
+显式入口无效、定位文件损坏或登记入口缺失时立即停止。只有未登记时才查找 PATH。运行 `node "<本技能目录>/scripts/pskills-bridge.mjs" protocol --json` 查询身份和能力。此查询不刷新定位文件。错误码和恢复步骤见 [协议说明](references/design.md#协议与确认)。
+
 若桥接脚本返回 `PSKILLS_CLI_NOT_FOUND`，提示用户在 `parking-agents` 仓库根目录运行一次 `install-skills.cmd`（Windows）或 `./install-skills.command`（macOS）完成 CLI 位置登记。
+
+用 `list --json` 查看可用技能，用 `preset list --json` 查看预设成员。用 `status --skills mindmap --json` 核对全局部署。项目安装要在两步中都加 `--project <项目目录>`，再用 `status --project <项目目录> --skills mindmap --json` 核对 `deployments` 中的路径和回执。只保存预设不会部署技能。
+
+应用预设时，工作台默认只补齐缺少的副本。命令行用 `preset apply <id> --fill-missing` 执行同一操作。省略 `--fill-missing` 会同时更新来源已变化的副本。`--sync` 还会移除预设外未改动的受管副本。三种方式都要先预览。
 
 ## 两条安全铁律
 
@@ -43,7 +49,7 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
     2. **共享与私有目录去重路由**：读取 `~/.agents/skills` 共享目录的宿主（Codex、Cursor、GitHub Copilot CLI、OpenCode、Pi、Gemini CLI、Antigravity、ZCode、Kimi Code、Grok Build）自动合并写入 `~/.agents/skills` 单一副本，不往各自私有目录双写；仅读取专属目录的宿主（如 Claude Code `~/.claude/skills`、WorkBuddy `~/.workbuddy/skills`）单独写入。若 `duplicateRisks` 非空（例如同时勾选 Cursor 与 Claude Code 时，Cursor 会同时扫描 `~/.agents/skills` 与 `~/.claude/skills`），主动向用户点明该宿主行为。
     3. **受保护与跳过项**：逐项说明因本地改动漂移（`local-changed`、`both-changed`）、用户定制保留文件（`preservedUserFiles`，如 `skill-customized.md`）或未接管外来目录/软链（`foreign` / `skippedConflict`）而跳过的技能名称与原因。
 - **第 2 步（用户确认后在批准范围内执行）**：
-  - 用户明确确认后，去掉 `--dry-run` 执行同一目标与技能范围的命令，并校验返回 JSON 的 `ok: true` 及实际变更列表（`created`、`repaired`、`kept`、`adopted`、`removed`）。
+  - 用户明确确认后，将 `--dry-run` 换成 `--confirm <confirmation>`。使用本次预览返回的 `confirmation`，保持其他参数和顺序不变。程序、能力、预览或范围变化时重新预览并取得确认。执行后核对退出码、`ok`、`outcome` 和实际变更列表（`created`、`repaired`、`kept`、`adopted`、`removed`）。`partial` 表示仅部分完成。`protected` 表示因保护规则未执行变更。收到 `write_interrupted` 时，按原范围查询 `status --json` 核对回执，不要直接重试。
   - 未获用户确认前，绝不把按名安装（`--skills`）擅自放大为整档同步（`--set default` 会清理套档外未改动的受管副本），也绝不擅自运行 `remove --all`。
 
 ## 四类标准工作流
@@ -70,10 +76,10 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" list --set default --json
 node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claude --skills story-workflow,simplify --dry-run --json
 
 # 第 2 步：用户确认后执行复制安装并写入 .skill-receipt.json
-node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claude --skills story-workflow,simplify --json
+node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claude --skills story-workflow,simplify --confirm <confirmation> --json
 ```
 
-按分类或按套档同步同理（先加 `--dry-run --json` 预览，确认后去掉 `--dry-run`）：
+按分类或按套档同步同理（先加 `--dry-run --json` 预览，确认后改用 `--confirm <confirmation>`）：
 - `--only <分类>`：仅安装指定顶层分类（外科手术式选择，不清理其他已装技能）。
 - `--set default`：按正式全集整档同步，会自动移除套档外及已退役清单中**未发生本地改动**的受管副本；预览时若 `targets[].removed` 非空，务必在确认前向用户逐一列出将被收走的技能。
 
@@ -85,8 +91,8 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claud
 # 第 1 步：只读预览可接管条目、来源类型(foreign-dir / foreign-link)与阻断原因
 node "<本技能目录>/scripts/pskills-bridge.mjs" adopt --skills <技能名1>,<技能名2> --dry-run --json
 
-# 第 2 步：用户确认后执行无损接管（可加 --target shared 或 --target claude 限定目录）
-node "<本技能目录>/scripts/pskills-bridge.mjs" adopt --skills <技能名1>,<技能名2> --json
+# 第 2 步：用户确认后执行无损接管（若需限定目录，在预览前加 --target shared 或 --target claude）
+node "<本技能目录>/scripts/pskills-bridge.mjs" adopt --skills <技能名1>,<技能名2> --confirm <confirmation> --json
 ```
 
 接管软链时，内核会将原软链移入同级 `.skills-adopted-links/` 备份并在宿主目录生成独立文件副本，**绝不修改或写入软链指向的外部源目录**。若条目为悬空断链（`broken: true`）或缺少合法 `SKILL.md`，`adopt` 会安全阻断并给出 `reasons`，请交由用户核实后再处理。
@@ -97,8 +103,8 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" adopt --skills <技能名1>,
 # 第 1 步：干跑预览各已登记目录中将被移除的受管副本（自动跳过外来项与 local-changed 副本）
 node "<本技能目录>/scripts/pskills-bridge.mjs" remove --skills <技能名1>,<技能名2> --dry-run --json
 
-# 第 2 步：用户确认后执行移除（可加 --agents <a,b> 或 --target <locationId> 收窄清理范围）
-node "<本技能目录>/scripts/pskills-bridge.mjs" remove --skills <技能名1>,<技能名2> --json
+# 第 2 步：用户确认后执行移除（若需限定目录，在预览前加 --agents <a,b> 或 --target <locationId>）
+node "<本技能目录>/scripts/pskills-bridge.mjs" remove --skills <技能名1>,<技能名2> --confirm <confirmation> --json
 ```
 
 ## 漂移冲突裁决与图形管理工作台分流
