@@ -13,6 +13,10 @@
 - 编写或修改自研中文 `SKILL.md`、工作流或领域文档前：读 `skills/workflow/parking-skill-creator/references/writing-guide.md` 与 `docs/agents/domain.md`（操作性定义优先，术语按四道 gate 逐词准入）；第三方英文上游技能保持原文不变。
 - 修改技能安装器、Agent 目录路由、`config/catalog.json`、`apps/skill-manager/` 或上游同步前：读 `docs/agents/skill-installer.md` 与 `docs/agents/skill-upstream-sync.md`（`scripts/skill-links.mjs` 受 `generatorHash` 锁定，勿随意改动）。
 
+## 项目评审
+
+评审安装器、外部源、配置导入或工作台时，先按[项目评审规则](docs/agents/skill-review.md)判定风险。混合变更取最高级。按缺陷记录复跑对应检查，缺少必要证据时阻断通过。
+
 ## Agent skills
 ### Issue tracker
 
