@@ -1162,6 +1162,51 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       repoRoot,
     });
     assert.equal(importedAfterMixed.ok, true);
+
+    // 6. Codex R4 #2: Even when leg-b was ALREADY mis-stamped with commit=c2 while its files/receipt are c1,
+    // applyPreset(dryRun: true) on a preset containing ONLY leg-b AND partial update of leg-a must heal leg-b to c1!
+    const misStampedReg = loadExternalSourcesRegistry({ home: homeA });
+    misStampedReg.sources[0].commit = c2;
+    misStampedReg.sources[0].skills = misStampedReg.sources[0].skills.map((sk) =>
+      sk.name === "leg-b" ? { ...sk, commit: c2 } : sk,
+    );
+    saveExternalSourcesRegistry(misStampedReg, { home: homeA });
+
+    saveCustomPreset({
+      id: "only-leg-b",
+      title: "Only B",
+      blurb: "preset with legacy B",
+      skills: ["leg-b"],
+      home: homeA,
+      repoRoot,
+    });
+    const presetDryBeforeUpdate = applyPreset({
+      id: "only-leg-b",
+      agents: ["codex"],
+      dryRun: true,
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(presetDryBeforeUpdate.ok, true);
+
+    updateExternalSources({
+      sourceId: misStampedReg.sources[0].id,
+      skills: ["leg-a"],
+      home: homeA,
+      repoRoot,
+    });
+    const healedReg = loadExternalSourcesRegistry({ home: homeA });
+    const healedB = healedReg.sources[0].skills.find((sk) => sk.name === "leg-b");
+    assert.equal(healedB?.commit, c1, "updateExternalSources must heal and persist leg-b.commit back to c1");
+
+    const presetDryAfterUpdate = applyPreset({
+      id: "only-leg-b",
+      agents: ["codex"],
+      dryRun: true,
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(presetDryAfterUpdate.ok, true);
   });
 });
 

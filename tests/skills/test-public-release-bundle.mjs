@@ -867,6 +867,26 @@ test("Codex R2 #5, #8, new-risk: catches staged leading-space filenames, catches
     });
     assert.equal(r3Human.status, 1);
     assert.equal(r3Human.stderr.includes(urlUserSecret), false, "human stderr must redact secret even on copyleft-license line");
+
+    // 4. Codex R4 #3: Basic-auth URL with single quote or special chars in username slot
+    const quotedUserPw = "TESTPASSWORD_CANARY_99";
+    writeFileSync(
+      join(tmpGit, "skills", "third-party", "sub", "SKILL.md"),
+      `---\nname: sub\ndescription: test\n---\n${["https://o'brien", `${quotedUserPw}@example.org`].join(":")}\n`,
+      "utf8",
+    );
+    const r4Json = spawnSync(process.execPath, [sanitizeScript, "--dir", tmpGit, "--json"], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(r4Json.status, 1);
+    assert.equal(r4Json.stdout.includes(quotedUserPw), false, "JSON match & snippet must redact password even when username has single quote");
+    const r4Human = spawnSync(process.execPath, [sanitizeScript, "--dir", tmpGit], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(r4Human.status, 1);
+    assert.equal(r4Human.stderr.includes(quotedUserPw), false, "stderr must redact password even when username has single quote");
   } finally {
     rmSync(tmpGit, { recursive: true, force: true });
   }

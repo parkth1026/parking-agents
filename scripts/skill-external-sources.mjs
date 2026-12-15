@@ -856,13 +856,14 @@ export function resolveRegisteredExternalSkill(
       const extSourceTag = `external:${record.id}/${sk.name}`;
       if (expectedReceiptSource && expectedReceiptSource !== extSourceTag) continue;
       if (record.kind === "git") {
+        const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, { home }) ?? sk.commit ?? record.commit;
         const resolved = resolveLocalCachedTier1Skill(
           {
             name: sk.name,
             sourceId: record.id,
             source: extSourceTag,
             url: record.url,
-            commit: sk.commit ?? record.commit,
+            commit: verifiedCommit,
             subdir: sk.subdir ?? ".",
             files: sk.files ?? null,
             artifact: sk.artifact ?? null,
@@ -1342,10 +1343,41 @@ export function listExternalSources({ home = userHome(), repoRoot = defaultRepoR
 
 const COMMIT_SHA_40_RE = /^[0-9a-f]{40,64}$/i;
 
-function recoverUntouchedGitSkillCommit(record, sk, home, bareDir = null) {
-  if (sk?.commit && COMMIT_SHA_40_RE.test(String(sk.commit).trim())) {
-    return String(sk.commit).trim().toLowerCase();
+export function resolveVerifiedExternalSkillCommit(record, sk, { home = userHome(), bareDir = null } = {}) {
+  let effectiveBareDir = bareDir;
+  if (!effectiveBareDir && record?.url) {
+    try {
+      const normalizedUrl = normalizeGitUrl(record.url);
+      const candidateBare = join(resolveTier1CacheRoot({ home }), "git", `${sha256Hex(normalizedUrl)}.git`);
+      if (existsSync(join(candidateBare, "HEAD"))) {
+        effectiveBareDir = candidateBare;
+      }
+    } catch {
+      effectiveBareDir = null;
+    }
   }
+
+  const commitMatchesArtifact = (candSha) => {
+    if (!candSha || !COMMIT_SHA_40_RE.test(candSha)) return false;
+    if (!sk?.artifact || !effectiveBareDir) return true;
+    try {
+      const digests = computeCommitTreeDigests({
+        bareDir: effectiveBareDir,
+        commit: candSha,
+        subdir: sk.subdir ?? ".",
+      });
+      return digests.artifact === sk.artifact;
+    } catch {
+      return false;
+    }
+  };
+
+  const declaredCommit =
+    sk?.commit && COMMIT_SHA_40_RE.test(String(sk.commit).trim())
+      ? String(sk.commit).trim().toLowerCase()
+      : null;
+
+  let receiptCommit = null;
   const expectedSourceTag = `external:${record.id}/${sk.name}`;
   for (const loc of collectLocationsForSource(record, home)) {
     if (!existsSync(loc.path)) continue;
@@ -1356,24 +1388,20 @@ function recoverUntouchedGitSkillCommit(record, sk, home, bareDir = null) {
       COMMIT_SHA_40_RE.test(String(receipt.sourceRef ?? "").trim()) &&
       (!sk.artifact || receipt.hashes?.artifact === sk.artifact)
     ) {
-      return String(receipt.sourceRef).trim().toLowerCase();
+      receiptCommit = String(receipt.sourceRef).trim().toLowerCase();
+      break;
     }
   }
-  const fallbackCommit = String(record.commit ?? "").trim().toLowerCase();
-  if (!COMMIT_SHA_40_RE.test(fallbackCommit)) return null;
-  if (bareDir && sk?.artifact) {
-    try {
-      const digests = computeCommitTreeDigests({
-        bareDir,
-        commit: fallbackCommit,
-        subdir: sk.subdir ?? ".",
-      });
-      return digests.artifact === sk.artifact ? fallbackCommit : null;
-    } catch {
-      return null;
-    }
-  }
-  return fallbackCommit;
+
+  const recordCommit =
+    record?.commit && COMMIT_SHA_40_RE.test(String(record.commit).trim())
+      ? String(record.commit).trim().toLowerCase()
+      : null;
+
+  if (declaredCommit && commitMatchesArtifact(declaredCommit)) return declaredCommit;
+  if (receiptCommit && commitMatchesArtifact(receiptCommit)) return receiptCommit;
+  if (recordCommit && commitMatchesArtifact(recordCommit)) return recordCommit;
+  return receiptCommit || declaredCommit || recordCommit || null;
 }
 
 function findRegisteredSourceIndex(sources, query) {
@@ -1521,11 +1549,12 @@ export function updateExternalSources({
         const cacheRoot = dryRun ? join(tempWorkRoot, `cache-${record.id}`) : resolveTier1CacheRoot({ home });
         const fetched = fetchRef({ url: record.url, ref: refToFetch, cacheRoot, home });
         for (const [sName, existingSk] of nextSkillRecordsMap.entries()) {
-          if (!existingSk.commit) {
-            const recoveredCommit = recoverUntouchedGitSkillCommit(record, existingSk, home, fetched.bareDir);
-            if (recoveredCommit) {
-              nextSkillRecordsMap.set(sName, { ...existingSk, commit: recoveredCommit });
-            }
+          const verifiedExistingCommit = resolveVerifiedExternalSkillCommit(record, existingSk, {
+            home,
+            bareDir: fetched.bareDir,
+          });
+          if (verifiedExistingCommit && verifiedExistingCommit !== existingSk.commit) {
+            nextSkillRecordsMap.set(sName, { ...existingSk, commit: verifiedExistingCommit });
           }
         }
         oldCommit = record.commit;

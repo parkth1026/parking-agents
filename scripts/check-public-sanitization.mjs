@@ -73,9 +73,25 @@ const SANITIZATION_RULES = [
   },
 ];
 
-const URL_CREDENTIALS_REDACT_RE = /(https?:\/\/)[^/\s:@"'`<>]+:[^/\s@"'`<>]+(@)/gi;
+const URL_CREDENTIALS_REDACT_RE = /(https?:\/\/)[^/\s:@]+:[^/\s@"'`<>]+(@)/gi;
 const CREDENTIAL_REDACT_RE =
   /\b(ghp_|github_pat_|glpat-|sk-(?:proj-|ant-|live-|test-)?|AKIA)[A-Za-z0-9_-]{12,}\b|(-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----)/g;
+
+function redactSingleCredentialMatch(rawMatch) {
+  const s = String(rawMatch ?? "");
+  if (/^https?:\/\//i.test(s)) {
+    const schemeEnd = s.indexOf("://") + 3;
+    return `${s.slice(0, schemeEnd)}[REDACTED_CREDENTIALS]@`;
+  }
+  if (s.startsWith("-----BEGIN ")) {
+    return "[REDACTED_PRIVATE_KEY_HEADER]";
+  }
+  const prefixMatch = s.match(/^(ghp_|github_pat_|glpat-|sk-(?:proj-|ant-|live-|test-)?|AKIA)/);
+  if (prefixMatch) {
+    return `${prefixMatch[1]}[REDACTED]`;
+  }
+  return "[REDACTED]";
+}
 
 function redactSecretsInText(input) {
   const step1 = String(input ?? "").replace(URL_CREDENTIALS_REDACT_RE, "$1[REDACTED_CREDENTIALS]$2");
@@ -249,12 +265,15 @@ function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens 
         const spanKey = `${rule.id}@${m.index}:${m[0].length}`;
         if (seenSpanOnLine.has(spanKey)) continue;
         seenSpanOnLine.add(spanKey);
+        const safeMatch = rule.id === "credential-token" ? redactSingleCredentialMatch(m[0]) : m[0];
+        const preMaskedLine =
+          rule.id === "credential-token" ? lineText.split(m[0]).join(safeMatch) : lineText;
         hits.push({
           file: relPosix,
           line: i + 1,
           rule: rule.id,
-          match: rule.id === "credential-token" ? redactSecretsInText(m[0]) : m[0],
-          snippet: redactSecretsInText(lineText.trim()).slice(0, 160),
+          match: safeMatch,
+          snippet: redactSecretsInText(preMaskedLine.trim()).slice(0, 160),
         });
       }
     }

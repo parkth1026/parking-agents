@@ -34,6 +34,7 @@ import {
   externalLibraryRoot,
   loadExternalSourcesRegistry,
   resolveExternalWriteTargets,
+  resolveVerifiedExternalSkillCommit,
 } from "./skill-external-sources.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
 import { inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
@@ -343,13 +344,14 @@ function materializeRegisteredExternalSkill({ record, sk, home, dryRun, tempCach
   if (record.kind === "git") {
     const realCacheRoot = resolveTier1CacheRoot({ home });
     const cacheRootToUse = dryRun && !existsSync(realCacheRoot) ? tempCacheRoot : realCacheRoot;
+    const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, { home }) ?? sk.commit ?? record.commit;
     return materializeTier1Skill(
       {
         name: sk.name,
         sourceId: record.id,
         source: extSourceTag,
         url: record.url,
-        commit: sk.commit ?? record.commit,
+        commit: verifiedCommit,
         subdir: sk.subdir ?? ".",
         files: sk.files ?? null,
         artifact: sk.artifact ?? null,
