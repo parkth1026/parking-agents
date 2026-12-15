@@ -238,9 +238,10 @@ export function extractZipArchive(
       throw new Error(`Unsupported multi-disk ZIP archive (entry #${idx} on disk ${diskStart})`);
     }
 
+    const cdRawNameBytes = buf.subarray(cdPos + 46, cdPos + 46 + fileNameLen);
     let rawName;
     try {
-      rawName = STRICT_UTF8_DECODER.decode(buf.subarray(cdPos + 46, cdPos + 46 + fileNameLen));
+      rawName = STRICT_UTF8_DECODER.decode(cdRawNameBytes);
     } catch {
       throw new Error(`Invalid ZIP archive: entry #${idx} filename is not valid UTF-8`);
     }
@@ -287,6 +288,10 @@ export function extractZipArchive(
     const dataEnd = dataStart + compressedSize;
     if (dataStart > cdOffset || dataEnd > cdOffset) {
       throw new Error(`Invalid ZIP archive: compressed payload out of bounds for '${relPath}'`);
+    }
+    const localNameBytes = buf.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localNameLen);
+    if (Buffer.compare(localNameBytes, cdRawNameBytes) !== 0) {
+      throw new Error(`Invalid ZIP archive: Local File Header filename mismatch for '${relPath}'`);
     }
 
     const topSeg = relPath.split("/")[0];
@@ -1405,7 +1410,12 @@ export function updateExternalSources({
       }
 
       const resolvedSkills = [];
-      const nextSkillRecordsMap = new Map((record.skills ?? []).map((sk) => [sk.name, sk]));
+      const nextSkillRecordsMap = new Map(
+        (record.skills ?? []).map((sk) => [
+          sk.name,
+          record.kind === "git" && !sk.commit && record.commit ? { ...sk, commit: record.commit } : sk,
+        ]),
+      );
       let refToFetch = record.ref || "HEAD";
       let oldCommit = record.commit ?? null;
       let newCommit = record.commit ?? null;

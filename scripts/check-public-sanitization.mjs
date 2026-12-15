@@ -69,9 +69,24 @@ const SANITIZATION_RULES = [
   },
   {
     id: "credential-token",
-    re: /\bghp_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bsk-[A-Za-z0-9]{32,}\b|\bAKIA[0-9A-Z]{16}\b|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|https?:\/\/[^/\s:@]+:[^/\s@"'`<>]+@/g,
+    re: /\bghp_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|https?:\/\/[^/\s:@]+:[^/\s@"'`<>]+@/g,
   },
 ];
+
+const CREDENTIAL_REDACT_RE =
+  /\b(ghp_|github_pat_|glpat-|sk-(?:proj-|ant-|live-|test-)?|AKIA)[A-Za-z0-9_-]{12,}\b|(-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----)|(https?:\/\/[^/\s:@]+:)[^/\s@"'`<>]+(@)/g;
+
+function redactSecretsInText(input) {
+  return String(input ?? "").replace(
+    CREDENTIAL_REDACT_RE,
+    (_full, tokPrefix, keyHeader, urlPrefix, urlAt) => {
+      if (tokPrefix) return `${tokPrefix}[REDACTED]`;
+      if (keyHeader) return "[REDACTED_PRIVATE_KEY_HEADER]";
+      if (urlPrefix && urlAt) return `${urlPrefix}[REDACTED]${urlAt}`;
+      return "[REDACTED]";
+    },
+  );
+}
 
 // Explicit file-path + exact-value allowlist for verified benign upstream tutorial RFC1918 examples
 // and synthetic secret-redaction contract test vectors. Any other file or value triggers a violation.
@@ -105,6 +120,8 @@ const VERIFIED_BENIGN_ALLOWLIST = new Map([
       "credential-token": new Set([
         ["http://alice", "s3cret@"].join(":"),
         ["http://u", "${PROXY_SECRET}@"].join(":"),
+        ["sk", "ant", "should", "hide", "1234567890"].join("-"),
+        ["sk", "abcdefghijklmnop1234"].join("-"),
       ]),
     },
   ],
@@ -138,7 +155,10 @@ function gitTrackedFiles(root) {
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 32 * 1024 * 1024,
   });
-  return out.split("\0").map((s) => s.trim()).filter(Boolean);
+  return out
+    .split("\0")
+    .filter((s) => s.length > 0)
+    .map(toPosix);
 }
 
 function gitStagedLiveFiles(root) {
@@ -155,7 +175,10 @@ function gitStagedLiveFiles(root) {
       maxBuffer: 32 * 1024 * 1024,
     },
   );
-  return out.split("\0").map((s) => toPosix(s.trim())).filter(Boolean);
+  return out
+    .split("\0")
+    .filter((s) => s.length > 0)
+    .map(toPosix);
 }
 
 function gitReadStagedBlob(root, relPosix) {
@@ -232,8 +255,8 @@ function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens 
           file: relPosix,
           line: i + 1,
           rule: rule.id,
-          match: m[0],
-          snippet: lineText.trim().slice(0, 160),
+          match: rule.id === "credential-token" ? redactSecretsInText(m[0]) : m[0],
+          snippet: redactSecretsInText(lineText.trim()).slice(0, 160),
         });
       }
     }
@@ -295,8 +318,20 @@ export function runSanitizationCheck({
       let buf;
       try {
         buf = gitReadStagedBlob(repoRoot, rel);
-      } catch {
-        continue;
+      } catch (err) {
+        const stageInfo = execFileSync(
+          "git",
+          ["--no-optional-locks", "ls-files", "--stage", "-z", "--", rel],
+          {
+            cwd: repoRoot,
+            env: buildGitEnv({ preserveIndex: true }),
+            encoding: "utf8",
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        );
+        if (stageInfo.startsWith("160000 ")) continue;
+        throw new Error(`Failed to read staged Git index blob for '${rel}': ${err.message}`);
       }
       if (!isExcludedInPublic) scannedCount += 1;
       hits.push(

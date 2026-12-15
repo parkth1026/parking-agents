@@ -772,5 +772,17 @@ describe("Slice 2: Install-Time Static Doctor & Pre-Write Collision Blocking (#2
       { name: nfdName, data: "---\nname: cafe\ndescription: v2\n---\n" },
     ]);
     assert.throws(() => extractZipArchive(nfdCollisionBuf, join(caseDir, "zip-nfc")), /Duplicate file path/i);
+
+    // 6. Codex R2 #7: Local File Header filename bytes must match Central Directory filename bytes
+    const lfhMismatchBuf = Buffer.from(
+      buildTestZip([
+        { name: "SKILL.md", data: "---\nname: ok\ndescription: ok\n---\n" },
+      ]),
+    );
+    // Corrupt byte[30] (first byte of Local File Header filename) to 0xff while Central Directory remains "SKILL.md"
+    lfhMismatchBuf[30] = 0xff;
+    const lfhOut = join(caseDir, "zip-lfh-mismatch");
+    assert.throws(() => extractZipArchive(lfhMismatchBuf, lfhOut), /Local File Header filename/i);
+    assert.equal(existsSync(lfhOut), false);
   });
 });

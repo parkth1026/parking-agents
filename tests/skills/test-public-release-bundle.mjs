@@ -784,3 +784,60 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
     rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test("Codex R2 #5, #8, new-risk: catches staged leading-space filenames, catches sk-proj- tokens in skills/third-party, and redacts matched secrets in output", () => {
+  const tmpGit = mkdtempSync(join(tmpdir(), "sanitize-r2-"));
+  try {
+    spawnSync("git", ["init"], { cwd: tmpGit, stdio: "ignore" });
+    spawnSync("git", ["config", "user.email", "t@example.com"], { cwd: tmpGit, stdio: "ignore" });
+    spawnSync("git", ["config", "user.name", "T"], { cwd: tmpGit, stdio: "ignore" });
+    mkdirSync(join(tmpGit, "config"), { recursive: true });
+    writeFileSync(
+      join(tmpGit, "config", "public-release.json"),
+      readFileSync(join(repoRoot, "config", "public-release.json"), "utf8"),
+    );
+
+    // 1. Filename with leading space " note.txt" containing ghp_ token staged in index
+    const rawGhp = `ghp_${"A".repeat(36)}`;
+    writeFileSync(join(tmpGit, " note.txt"), `token: ${rawGhp}\n`, "utf8");
+    spawnSync("git", ["add", "--", " note.txt"], { cwd: tmpGit, stdio: "ignore" });
+    // Overwrite working-tree file with clean content so ONLY staged index holds the secret
+    writeFileSync(join(tmpGit, " note.txt"), "clean working tree\n", "utf8");
+
+    const stagedRes = spawnSync(process.execPath, [sanitizeScript, "--staged", "--json"], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(stagedRes.status, 1, `expected exit 1 on staged leading-space file:\n${stagedRes.stdout}`);
+    assert.equal(stagedRes.stdout.includes(rawGhp), false, "JSON output must NEVER echo raw secret");
+    const stagedHuman = spawnSync(process.execPath, [sanitizeScript, "--staged"], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(stagedHuman.status, 1);
+    assert.equal(stagedHuman.stderr.includes(rawGhp), false, "stderr output must NEVER echo raw secret");
+    assert.equal(stagedHuman.stdout.includes(rawGhp), false, "stdout output must NEVER echo raw secret");
+
+    // 2. sk-proj- + 90 chars inside skills/third-party/sub/SKILL.md caught in both --scope all and --dir
+    const rawSkProj = `sk-proj-${"A".repeat(90)}`;
+    mkdirSync(join(tmpGit, "skills", "third-party", "sub"), { recursive: true });
+    writeFileSync(join(tmpGit, "skills", "third-party", "sub", "SKILL.md"), `key=${rawSkProj}\n`, "utf8");
+    spawnSync("git", ["add", "--", "skills/third-party/sub/SKILL.md"], { cwd: tmpGit, stdio: "ignore" });
+
+    for (const args of [
+      ["--repo-root", tmpGit, "--scope", "all", "--json"],
+      ["--dir", tmpGit, "--json"],
+    ]) {
+      const r = spawnSync(process.execPath, [sanitizeScript, ...args], {
+        cwd: tmpGit,
+        encoding: "utf8",
+      });
+      assert.equal(r.status, 1, `expected exit 1 for ${args.join(" ")}:\n${r.stdout}`);
+      assert.equal(r.stdout.includes(rawSkProj), false, "JSON output must redact sk-proj- secret");
+      const parsed = JSON.parse(r.stdout);
+      assert.ok(parsed.hits.some((h) => h.file === "skills/third-party/sub/SKILL.md" && h.rule === "credential-token"));
+    }
+  } finally {
+    rmSync(tmpGit, { recursive: true, force: true });
+  }
+});

@@ -975,6 +975,145 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       /未收录|未知/,
     );
   });
+
+  test("Codex R2 #2, #3, #4: blocks sk-/sk-proj- tokens in ref, backfills legacy sk.commit on partial update, and binds import preview to existing custom presets", () => {
+    // 1. Legacy 0c2a6f9f sources.json entry (without per-skill sk.commit) updated partially -> export + import succeeds
+    const { bareDir, workDir, commit: c1 } = createBareGitRepo(caseDir, gitHostRoot, "acme", "legacy-dual", {
+      "skills/leg-a/SKILL.md": "---\nname: leg-a\ndescription: v1\n---\n# A v1\n",
+      "skills/leg-b/SKILL.md": "---\nname: leg-b\ndescription: v1\n---\n# B v1\n",
+    });
+
+    addExternalSource({
+      source: "acme/legacy-dual",
+      ref: "main",
+      agents: ["codex"],
+      home: homeA,
+      githubBaseUrl: gitHostRoot,
+      repoRoot,
+    });
+
+    // Simulate legacy 0c2a6f9f format: strip per-skill `commit` fields from sources.json
+    const legacyReg = loadExternalSourcesRegistry({ home: homeA });
+    for (const src of legacyReg.sources) {
+      src.skills = src.skills.map(({ commit: _dropCommit, ...rest }) => rest);
+    }
+    saveExternalSourcesRegistry(legacyReg, { home: homeA });
+
+    // Advance upstream to c2 for BOTH leg-a and leg-b, then update ONLY leg-a
+    writeFiles(workDir, {
+      "skills/leg-a/SKILL.md": "---\nname: leg-a\ndescription: v2\n---\n# A v2\n",
+      "skills/leg-b/SKILL.md": "---\nname: leg-b\ndescription: v2\n---\n# B v2\n",
+    });
+    git(workDir, ["add", "."]);
+    git(workDir, ["commit", "-m", "v2"]);
+    git(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+    const c2 = git(bareDir, ["rev-parse", "refs/heads/main"]);
+    assert.notEqual(c1, c2);
+
+    updateExternalSources({
+      sourceId: legacyReg.sources[0].id,
+      skills: ["leg-a"],
+      home: homeA,
+      repoRoot,
+    });
+
+    const exportedLegacy = exportProfile({
+      skills: ["leg-a", "leg-b"],
+      includeCustomPresets: false,
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(exportedLegacy.profile.externalSources.length, 2, "must split leg-a (c2) and leg-b (c1)");
+
+    const homeCleanImport = join(caseDir, "home-legacy-import");
+    mkdirSync(join(homeCleanImport, ".codex"), { recursive: true });
+    const importedLegacy = importProfile({
+      profile: exportedLegacy.profile,
+      agents: ["codex"],
+      home: homeCleanImport,
+      githubBaseUrl: gitHostRoot,
+      repoRoot,
+    });
+    assert.equal(importedLegacy.ok, true);
+
+    // 2. Codex R2 #2: Secret token (`sk-` + 48 'A's or `sk-proj-` + 48 'A's) stuffed into `ref` must NEVER export
+    const secretRef = `sk-${"A".repeat(48)}`;
+    const taintedReg = loadExternalSourcesRegistry({ home: homeA });
+    taintedReg.sources[0].ref = secretRef;
+    saveExternalSourcesRegistry(taintedReg, { home: homeA });
+    const exportedTainted = exportProfile({
+      skills: ["gh", "leg-a"],
+      includeCustomPresets: false,
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(exportedTainted.json.includes(secretRef), false, "exported JSON must never contain sk- token");
+    assert.throws(
+      () => assertSerializedProfilePrivacy(JSON.stringify({ ref: `sk-proj-${"B".repeat(48)}` }), homeA),
+      /隐私安全门|令牌/,
+    );
+
+    // 3. Codex R2 #4: Modifying an existing custom preset after dryRun preview invalidates expectedPreview (409)
+    const homePresetRace = join(caseDir, "home-preset-race");
+    mkdirSync(join(homePresetRace, ".codex"), { recursive: true });
+    saveCustomPreset({
+      id: "team-race",
+      title: "Initial Title",
+      blurb: "v1",
+      skills: ["gh"],
+      home: homePresetRace,
+      repoRoot,
+    });
+
+    const raceProfile = {
+      kind: "parking-skills-profile",
+      schemaVersion: 1,
+      builtinSkills: ["mindmap"],
+      externalSources: [],
+      presets: [
+        {
+          id: "team-race",
+          title: "Imported Title",
+          blurb: "imported",
+          skills: ["mindmap"],
+        },
+      ],
+    };
+    const previewRes = importProfile({
+      profile: raceProfile,
+      agents: ["codex"],
+      dryRun: true,
+      home: homePresetRace,
+      repoRoot,
+    });
+    assert.ok(previewRes.preview);
+
+    // Concurrent edit to existing custom preset `team-race`
+    saveCustomPreset({
+      id: "team-race",
+      title: "User Concurrent Title",
+      blurb: "v2",
+      skills: ["gh"],
+      home: homePresetRace,
+      repoRoot,
+    });
+
+    assert.throws(
+      () =>
+        importProfile({
+          profile: raceProfile,
+          agents: ["codex"],
+          dryRun: false,
+          expectedPreview: previewRes.preview,
+          home: homePresetRace,
+          repoRoot,
+        }),
+      (err) => err?.status === 409 && /预览已变化/.test(err.message),
+    );
+    const preservedPreset = listPresets({ home: homePresetRace, repoRoot }).find((p) => p.id === "team-race");
+    assert.equal(preservedPreset?.title, "User Concurrent Title");
+    assert.equal(existsSync(join(homePresetRace, ".agents", "skills", "mindmap")), false);
+  });
 });
 
 function fakeHomeOr(h) {

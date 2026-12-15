@@ -91,7 +91,7 @@ function writeTextAtomic(filePath, text) {
 const CREDENTIAL_PARAM_RE =
   /(?:^|[?&#\s"'`])(?:access_token|auth_token|private_token|refresh_token|id_token|api_key|apikey|client_secret|password|passwd|secret|token)\s*=/i;
 const CREDENTIAL_TOKEN_RE =
-  /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{15,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/;
+  /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{15,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----/;
 
 export function stripUrlCredentials(rawUrl) {
   const trimmed = String(rawUrl ?? "").trim();
@@ -450,10 +450,28 @@ export function exportProfile({
       }
     }
 
-    const refValue = record.ref ?? "HEAD";
+    const refValue = String(record.ref ?? "HEAD").trim() || "HEAD";
+    if (hasUnsafePortableUrlTokens(refValue)) {
+      for (const sk of chosenSkills) {
+        pushExcluded(
+          sk.name,
+          "git",
+          "外部 Git 引用包含敏感令牌或认证参数，已为保护凭据安全自动剔除",
+        );
+      }
+      continue;
+    }
     const skillsByCommit = new Map();
     for (const sk of chosenSkills) {
-      const skillCommit = String(sk.commit || record.commit).trim().toLowerCase();
+      const instReceipt = installedReceipts.get(sk.name)?.receipt;
+      const receiptCommit =
+        !sk.commit &&
+        instReceipt?.source === `external:${record.id}/${sk.name}` &&
+        COMMIT_SHA_RE.test(String(instReceipt?.sourceRef ?? "").trim()) &&
+        (!sk.artifact || instReceipt?.hashes?.artifact === sk.artifact)
+          ? String(instReceipt.sourceRef).trim().toLowerCase()
+          : null;
+      const skillCommit = String(sk.commit || receiptCommit || record.commit).trim().toLowerCase();
       if (!COMMIT_SHA_RE.test(skillCommit)) {
         pushExcluded(sk.name, "git", "缺少可锁定的 Git 提交版本");
         continue;
@@ -1260,12 +1278,21 @@ export function importProfile({
         loc.key,
         [...allSelectedNames].sort().map((n) => computeTargetSlotDigest(loc.path, n)),
       ]);
+    const existingCustomPresetById = new Map(
+      (loadCustomPresetsStore({ home }).presets ?? [])
+        .filter((p) => p && typeof p.id === "string")
+        .map((p) => [p.id, [p.id, p.title ?? "", p.blurb ?? "", p.skills ?? []]]),
+    );
+    const existingTouchedPresetDigests = [...effectivePresets]
+      .map((p) => [p.id, existingCustomPresetById.get(p.id) ?? null])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
     const preview = computeOperationPreviewDigest([
       "profile-import",
       parsed.format,
       activeBuiltinSkills,
       skippedBuiltins,
       effectivePresets,
+      existingTouchedPresetDigests,
       builtinDigests,
       externalDigests,
       [
