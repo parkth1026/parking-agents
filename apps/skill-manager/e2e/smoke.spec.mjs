@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, lstatSync, symlinkSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, renameSync, readdirSync, lstatSync, symlinkSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -355,6 +355,37 @@ test("Issue #272: 添加外部技能抽屉执行安装前静态体检预览、�
     await expect(extSection).toBeVisible();
     await expect(extSection.getByText("ext-e2e-demo").first()).toBeVisible();
 
+    const installed = join(home, ".agents", "skills", "ext-e2e-demo");
+    const helper = join(installed, "scripts", "demo.sh");
+    const receipt = join(installed, ".skill-receipt.json");
+    const other = join(home, ".claude", "skills", "ext-e2e-demo");
+    const otherReceipt = join(other, ".skill-receipt.json");
+    const original = readFileSync(receipt, "utf8");
+    const otherOriginal = readFileSync(otherReceipt, "utf8");
+    rmSync(join(extDir, "scripts", "demo.sh"));
+    const check = extSection.getByRole("button", { name: "检查更新" });
+    const plan = extSection.getByRole("region", { name: "更新预览" });
+    await check.click();
+    await expect(plan).toContainText("将删除 scripts/demo.sh");
+    await plan.getByRole("button", { name: "取消" }).click();
+    expect(readFileSync(receipt, "utf8")).toBe(original);
+    expect(readFileSync(otherReceipt, "utf8")).toBe(otherOriginal);
+    expect(existsSync(helper)).toBe(true);
+    await check.click();
+    await expect(plan).toContainText("可更新");
+    writeFileSync(join(extDir, "v3.txt"), "v3");
+    await plan.getByRole("button", { name: "确认更新" }).click();
+    await expect(extSection).toContainText("预览已变化");
+    expect(readFileSync(receipt, "utf8")).toBe(original);
+    expect(readFileSync(otherReceipt, "utf8")).toBe(otherOriginal);
+    expect(existsSync(helper)).toBe(true);
+    await check.click();
+    await plan.getByRole("button", { name: "确认更新" }).click();
+    await expect(extSection).toContainText("已更新 2 处");
+    expect(existsSync(join(other, "scripts", "demo.sh"))).toBe(false);
+    expect(readFileSync(join(other, "v3.txt"), "utf8")).toBe("v3");
+    expect(existsSync(helper)).toBe(false);
+    expect(readFileSync(join(installed, "v3.txt"), "utf8")).toBe("v3");
     await extSection.getByRole("button", { name: "移除" }).click();
     await expect(page.getByText(/已移除外部源登记/)).toBeVisible();
     expect(existsSync(join(home, ".agents", "skills", "ext-e2e-demo"))).toBe(false);
@@ -731,6 +762,58 @@ test("Issue #274 AC-2: 冲突与漂移精修中心准确聚合筛选五类异常
     expect(consoleErrors).toEqual([]);
   } finally {
     if (srv) await new Promise((done) => srv.server.close(done));
+    sb.cleanup();
+  }
+});
+
+test("Issue #287: 工作台显示完整、部分失败、恢复与归档无可检查项", async ({ page }) => {
+  const sb = makeSandbox();
+  const home = process.env.PARKING_AGENTS_HOME;
+  let srv;
+  try {
+    const { addExternalSource, loadExternalSourcesRegistry, saveExternalSourcesRegistry } =
+      await import("../../../scripts/skill-external-sources.mjs");
+    const source = join(home, "live-source");
+    mkdirSync(source);
+    writeFileSync(join(source, "SKILL.md"), "---\nname: live-demo\ndescription: Local status\n---\n");
+    const added = addExternalSource({ home, source, agents: ["codex"] });
+    const registry = loadExternalSourcesRegistry({ home });
+    registry.sources.push({
+      id: "archive-fixture", kind: "archive", label: "bundle.zip", input: "bundle.zip",
+      scope: "global", targets: [], skills: [{ name: "archive-demo", subdir: "." }],
+    });
+    saveExternalSourcesRegistry(registry, { home });
+    const { startServer } = await import("../server/server.mjs");
+    srv = await startServer({ port: 0, open: false, trackRuntime: false });
+    await page.goto(srv.url);
+    const sources = page.getByRole("region", { name: "已接入外部技能源" });
+    const plan = sources.getByRole("region", { name: "更新预览" });
+    const check = async (id, label, status, message) => {
+      const api = page.waitForResponse(r => r.url().endsWith("/api/sources/update"));
+      await sources.locator('[data-external-source="' + id + '"]').getByRole("button", { name: label }).click();
+      const report = await (await api).json();
+      expect(report.summary.status).toBe(status);
+      await expect(plan.getByRole("heading")).toContainText(message);
+      await expect(plan).toContainText(report.sources[0].checks[0].name);
+      await expect(plan.getByRole("button", { name: "确认更新" })).toHaveCount(0);
+    };
+    const close = () => plan.getByRole("button", { name: "取消" }).click();
+    await check(added.source.id, "检查更新", "complete", "检查完成");
+    await expect(plan).toContainText("已是最新");
+    await close();
+    renameSync(source, source + "-old");
+    await check(added.source.id, "检查更新", "partial_failure", "部分检查失败");
+    await expect(plan).toContainText("找不到本地来源");
+    await close();
+    renameSync(source + "-old", source);
+    await check(added.source.id, "检查更新", "complete", "检查完成");
+    await expect(plan).toContainText("已是最新");
+    await close();
+    await expect(sources.locator('[data-external-source="archive-fixture"]')).toContainText("归档不支持更新");
+    await check("archive-fixture", "查看状态", "empty", "无可检查项");
+    await expect(plan).toContainText("归档不支持更新");
+  } finally {
+    if (srv) await new Promise(resolve => srv.server.close(resolve));
     sb.cleanup();
   }
 });

@@ -37,7 +37,8 @@ import {
   resolveLocationInfo,
   userHome,
 } from "./agent-registry.mjs";
-import { copyBatch } from "./skill-install-batch.mjs";
+import { fetchUpdate, prefetchUpdates, remoteKey, updateJobs } from "./skill-update-prefetch.mjs";
+import { copyBatch, summarizeTargets } from "./skill-install-batch.mjs";
 import { RECEIPT_FILE, inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
 import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import { effectiveRepoRoot, listAvailableRepoSkillMeta, loadCatalog } from "./skill-routing.mjs";
@@ -1180,6 +1181,7 @@ export function addExternalSource({
 
     for (const loc of targetScope.targets) {
       const rows = copyBatch({
+        confirmed: expectedPreview != null,
         target: loc.path,
         all: resolvedSkills,
         selected: selectedNames,
@@ -1197,6 +1199,8 @@ export function addExternalSource({
         locationIds: loc.locationIds ?? [],
         path: loc.path,
         display: loc.display,
+        changes: rows.changes,
+        heldBack: rows.heldBack,
         created: rows.created,
         repaired: rows.repaired,
         kept: rows.kept,
@@ -1209,13 +1213,14 @@ export function addExternalSource({
       });
     }
 
-    if (!dryRun) {
+    const held = new Set(targetResults.flatMap(r => r.heldBack));
+    if (!dryRun && held.size < registeredSkills.length) {
       const now = new Date().toISOString();
       const reg = loadExternalSourcesRegistry({ home });
       const existingIdx = reg.sources.findIndex((s) => s.id === classified.sourceId);
       const prev = existingIdx >= 0 ? reg.sources[existingIdx] : null;
       const mergedSkillsMap = new Map((prev?.skills ?? []).map((sk) => [sk.name, sk]));
-      for (const sk of registeredSkills) mergedSkillsMap.set(sk.name, sk);
+      for (const sk of registeredSkills) if (!held.has(sk.name)) mergedSkillsMap.set(sk.name, sk);
 
       const mergedTargetsMap = new Map((prev?.targets ?? []).map((t) => [t.key, t]));
       for (const t of targetScope.targets) {
@@ -1255,7 +1260,8 @@ export function addExternalSource({
       dryRun,
       preview,
       source: sourceSummary,
-      installedSkills: selectedNames,
+      summary: summarizeTargets(targetResults),
+      installedSkills: selectedNames.filter(name => !held.has(name)),
       candidates: candidates.map((c) => ({ name: c.name, subdir: c.subdir })),
       doctor,
       targets: targetResults,
@@ -1451,356 +1457,234 @@ function findRegisteredSourceIndex(sources, query) {
   return byInput;
 }
 
-export function updateExternalSources({
-  sourceId = null,
-  skills = null,
-  agents = null,
-  target = null,
-  projectDir = null,
-  dryRun = false,
-  expectedPreview = null,
-  home = userHome(),
-  cwd = process.cwd(),
-  repoRoot = defaultRepoRoot,
-  platform = process.platform,
-  doctorInspector = inspectExternalCandidates,
-} = {}) {
-  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
+function updateContext(options) {
+  const { home = userHome(), sourceId, skills, agents, target, projectDir, cwd = process.cwd() } = options;
   const reg = loadExternalSourcesRegistry({ home });
-  let selectedRecords = [];
-  if (sourceId !== null && sourceId !== undefined && String(sourceId).trim() !== "") {
-    const idx = findRegisteredSourceIndex(reg.sources, String(sourceId));
-    if (idx === -1) {
-      const err = new Error(`未找到已登记的外部技能源: ${sourceId}`);
-      err.status = 404;
-      err.code = "not_found";
-      throw err;
-    }
-    if (reg.sources[idx].kind !== "git" && reg.sources[idx].kind !== "dir") {
-      const err = new Error(`外部技能源 '${reg.sources[idx].label}' (${reg.sources[idx].kind}) 不是 Git 仓库或本地目录，不支持自动升级`);
-      err.status = 400;
-      err.code = "bad_request";
-      throw err;
-    }
-    selectedRecords = [reg.sources[idx]];
-  } else {
-    selectedRecords = reg.sources.filter((s) => s.kind === "git" || s.kind === "dir");
+  let records = reg.sources;
+  if (sourceId) {
+    const idx = findRegisteredSourceIndex(records, sourceId);
+    if (idx < 0) throw Object.assign(new Error("未找到已登记的外部技能源"), { status: 404, code: "not_found" });
+    records = [records[idx]];
   }
+  if (skills?.length) records = records.filter(r => r.skills.some(s => skills.includes(s.name)));
+  const explicit = agents || target || projectDir
+    ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets : null;
+  const root = mkdtempSync(join(tmpdir(), "pskills-ext-update-"));
+  return { ...options, home, records, reg, explicit, root, revision: computeOperationPreviewDigest(reg) };
+}
 
-  const hasExplicitTargetScope = agents !== null || target !== null || projectDir !== null;
-  const explicitTargets = hasExplicitTargetScope
-    ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets
-    : null;
-
-  const skillFilterSet =
-    Array.isArray(skills) && skills.length > 0
-      ? new Set(skills.map((s) => String(s).trim()).filter(Boolean))
-      : null;
-
-  const tempWorkRoot = mkdtempSync(join(tmpdir(), "pskills-ext-update-"));
+export async function updateExternalSourcesAsync(options = {}) {
+  const ctx = updateContext(options);
   try {
-    const updatedSources = [];
-    let anyFailure = false;
-    let registryMutated = false;
-
-    for (const record of selectedRecords) {
-      const activeSkills = (record.skills ?? []).filter(
-        (sk) => !skillFilterSet || skillFilterSet.has(sk.name),
-      );
-      if (skillFilterSet && activeSkills.length === 0) {
-        continue;
-      }
-
-      const resolvedSkills = [];
-      const nextSkillRecordsMap = new Map((record.skills ?? []).map((sk) => [sk.name, sk]));
-      let refToFetch = record.ref || "HEAD";
-      let oldCommit = record.commit ?? null;
-      let newCommit = record.commit ?? null;
-      let advanced = false;
-      let changedFiles = [];
-
-      if (record.kind === "dir") {
-        const baseDir = record.dirPath ?? resolve(cwd, record.input ?? "");
-        if (!existsSync(baseDir) || !statSync(baseDir).isDirectory()) {
-          if (sourceId !== null && sourceId !== undefined && String(sourceId).trim() !== "") {
-            throw new Error(`未找到本地外部技能目录: ${baseDir}`);
-          }
-          continue;
-        }
-        refToFetch = "dir";
-        const discovered = discoverExternalCandidates(baseDir, { defaultName: record.label });
-        const byName = new Map(discovered.map((c) => [c.name, c]));
-        const oldArtifacts = [];
-        const newArtifacts = [];
-        for (const sk of activeSkills) {
-          const cand = byName.get(sk.name);
-          if (!cand) continue;
-          oldArtifacts.push(`${sk.name}:${sk.artifact ?? ""}`);
-          const extSourceTag = `external:${record.id}/${sk.name}`;
-          if (dryRun) {
-            const scanned = scanTree(cand.dir, { strict: true });
-            const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
-            newArtifacts.push(`${sk.name}:${scanned.artifact}`);
-            resolvedSkills.push({
-              name: sk.name,
-              tier: 1,
-              source: extSourceTag,
-              sourceRef: scanned.artifact,
-              upstreamHash: scanned.artifact,
-              rulesHash: null,
-              dir: cand.dir,
-              manifest: scanned.files.map((f) => f.path),
-              expectedFiles: fileMap,
-              expectedArtifact: scanned.artifact,
-            });
-          } else {
-            const snap = persistLibrarySkillSnapshot(cand.dir, {
-              home,
-              sourceId: record.id,
-              skillName: sk.name,
-            });
-            newArtifacts.push(`${sk.name}:${snap.artifact}`);
-            resolvedSkills.push({
-              name: sk.name,
-              tier: 1,
-              source: extSourceTag,
-              sourceRef: snap.artifact,
-              upstreamHash: snap.artifact,
-              rulesHash: null,
-              dir: snap.dir,
-              manifest: snap.manifest,
-              expectedFiles: snap.files,
-              expectedArtifact: snap.artifact,
-            });
-            nextSkillRecordsMap.set(sk.name, {
-              name: sk.name,
-              subdir: cand.subdir,
-              artifact: snap.artifact,
-              files: snap.files,
-            });
-          }
-        }
-        oldCommit = oldArtifacts.join("|") || null;
-        newCommit = newArtifacts.join("|") || null;
-        advanced = oldCommit !== newCommit;
-      } else {
-        const cacheRoot = dryRun ? join(tempWorkRoot, `cache-${record.id}`) : resolveTier1CacheRoot({ home });
-        const fetched = fetchRef({ url: record.url, ref: refToFetch, cacheRoot, home });
-        for (const [sName, existingSk] of nextSkillRecordsMap.entries()) {
-          const verifiedExistingCommit = resolveVerifiedExternalSkillCommit(record, existingSk, {
-            home,
-            bareDir: fetched.bareDir,
-          });
-          if (verifiedExistingCommit && verifiedExistingCommit !== existingSk.commit) {
-            nextSkillRecordsMap.set(sName, { ...existingSk, commit: verifiedExistingCommit });
-          }
-        }
-        oldCommit = record.commit;
-        newCommit = fetched.commit;
-        advanced = oldCommit !== newCommit;
-
-        if (oldCommit && advanced && !dryRun) {
-          try {
-            const diffOut = diffTier1Commits({
-              url: record.url,
-              oldCommit,
-              newCommit,
-              home,
-            });
-            const fileSet = new Set();
-            for (const line of diffOut.split(/\r?\n/)) {
-              const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
-              if (m) fileSet.add(m[2]);
-            }
-            changedFiles = [...fileSet];
-          } catch {
-            changedFiles = [];
-          }
-        }
-
-        const inspectDir = join(tempWorkRoot, `tree-${record.id}`);
-        extractTreeAtCommit({
-          bareDir: fetched.bareDir,
-          commit: newCommit,
-          destDir: inspectDir,
-          subdir: ".",
-        });
-
-        const updateCandidates = [];
-        const digestsBySkill = new Map();
-        for (const sk of activeSkills) {
-          const subdir = sk.subdir ?? ".";
-          const candDir = subdir !== "." ? join(inspectDir, ...subdir.split("/")) : inspectDir;
-          const digests = computeCommitTreeDigests({
-            bareDir: fetched.bareDir,
-            commit: newCommit,
-            subdir,
-          });
-          verifyCachedSkillTree(candDir, {
-            files: digests.files,
-            artifact: digests.artifact,
-            requireSkillMd: true,
-          });
-          digestsBySkill.set(sk.name, { subdir, candDir, digests });
-          updateCandidates.push({
-            name: sk.name,
-            folderName: sk.name,
-            subdir,
-            dir: candDir,
-          });
-        }
-
-        if (typeof doctorInspector === "function") {
-          const builtInNames = [
-            ...listAvailableRepoSkillMeta({ repoRoot: wsRoot }).map((s) => s.name),
-            ...loadCatalog({ repoRoot: wsRoot }).delegated.map((d) => d.name),
-          ];
-          const doc = doctorInspector({
-            candidates: updateCandidates,
-            builtInNames,
-            targets: explicitTargets ?? [],
-            sourceId: record.id,
-            platform,
-          });
-          if (doc.blocked) {
-            throw new Error(`更新前静态体检未通过 (${record.label}): 存在重名冲突或无效 SKILL.md`);
-          }
-        }
-
-        for (const sk of activeSkills) {
-          const extSourceTag = `external:${record.id}/${sk.name}`;
-          const { subdir, candDir, digests } = digestsBySkill.get(sk.name);
-          if (dryRun) {
-            resolvedSkills.push({
-              name: sk.name,
-              tier: 1,
-              source: extSourceTag,
-              sourceRef: newCommit,
-              upstreamHash: newCommit,
-              rulesHash: null,
-              dir: candDir,
-              manifest: digests.manifest,
-              expectedFiles: digests.files,
-              expectedArtifact: digests.artifact,
-            });
-          } else {
-            const materialized = materializeTier1Skill(
-              {
-                name: sk.name,
-                sourceId: record.id,
-                source: extSourceTag,
-                url: record.url,
-                commit: newCommit,
-                subdir,
-                files: digests.files,
-                artifact: digests.artifact,
-                allowUnlocked: false,
-              },
-              { home },
-            );
-            resolvedSkills.push(materialized);
-            nextSkillRecordsMap.set(sk.name, {
-              name: sk.name,
-              subdir,
-              commit: newCommit,
-              artifact: materialized.expectedArtifact,
-              files: materialized.expectedFiles,
-            });
-          }
-        }
-      }
-
-      // Resolve targets that currently hold installed copies of this source (or explicit target scope)
-      let targetsForRecord = explicitTargets;
-      if (!targetsForRecord) {
-        const candidateLocs = collectLocationsForSource(record, home);
-        const recordedKeys = new Set((record.targets ?? []).map((t) => t.key));
-        targetsForRecord = candidateLocs.filter((loc) => {
-          if (!existsSync(loc.path)) return recordedKeys.has(loc.key);
-          for (const sk of activeSkills) {
-            const receipt = readReceipt(join(loc.path, sk.name), loc.path, sk.name);
-            if (receipt?.source === `external:${record.id}/${sk.name}`) return true;
-          }
-          return false;
-        });
-      }
-
-      const selectedNames = resolvedSkills.map((s) => s.name);
-      const cache = new Map();
-      const targetResults = [];
-      for (const loc of targetsForRecord) {
-        const rows = copyBatch({
-          target: loc.path,
-          all: resolvedSkills,
-          selected: selectedNames,
-          verb: "install",
-          dryRun,
-          cache,
-          root: repoRoot,
-          sweepRetired: false,
-          platform,
-        });
-        if (rows.failures.length > 0 || rows.skippedSource.length > 0) {
-          anyFailure = true;
-        }
-        targetResults.push({
-          key: loc.key,
-          locationIds: loc.locationIds ?? [],
-          path: loc.path,
-          display: loc.display,
-          created: rows.created,
-          repaired: rows.repaired,
-          kept: rows.kept,
-          removed: rows.removed,
-          skippedConflict: rows.skippedConflict,
-          skippedSource: rows.skippedSource,
-          skipped: rows.skipped,
-          ok: rows.failures.length === 0,
-          error: rows.failures.join(", ") || null,
-        });
-      }
-
-      if (!dryRun) {
-        const regIdx = reg.sources.findIndex((s) => s.id === record.id);
-        if (regIdx >= 0) {
-          reg.sources[regIdx] = {
-            ...reg.sources[regIdx],
-            commit: record.kind === "git" ? newCommit : null,
-            skills: [...nextSkillRecordsMap.values()],
-            updatedAt: new Date().toISOString(),
-          };
-          registryMutated = true;
-        }
-      }
-
-      updatedSources.push({
-        id: record.id,
-        label: record.label,
-        kind: record.kind,
-        ref: refToFetch,
-        oldCommit,
-        newCommit,
-        advanced,
-        changedFiles,
-        skills: selectedNames,
-        targets: targetResults,
-      });
-    }
-
-    if (!dryRun && registryMutated) {
-      saveExternalSourcesRegistry(reg, { home });
-    }
-
-    return {
-      schemaVersion: 1,
-      ok: !anyFailure,
-      command: "update",
-      dryRun,
-      sources: updatedSources,
-    };
+    const fetched = await prefetchUpdates(updateJobs(ctx.records, ctx.root), options.fetchRemote);
+    return finishUpdates(ctx, fetched);
   } finally {
-    rmSync(tempWorkRoot, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true });
   }
+}
+
+export function updateExternalSources(options = {}) {
+  const ctx = updateContext(options);
+  try {
+    const fetched = new Map();
+    for (const [key, job] of updateJobs(ctx.records, ctx.root)) {
+      try {
+        fetched.set(key, fetchUpdate(job));
+      } catch {
+        fetched.set(key, { failed: true });
+      }
+    }
+    return finishUpdates(ctx, fetched);
+  } finally {
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+}
+
+function resolveUpdateSource(record, fetched) {
+  if (record.kind === "git") {
+    const remote = fetched.get(remoteKey(record));
+    if (!remote || remote.failed) return { status: "error" };
+    return remote;
+  }
+  if (record.kind !== "dir") return { status: "unsupported" };
+  const dir = record.dirPath ?? record.input;
+  const stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (!stat) return { status: "source_missing" };
+  if (!stat.isDirectory()) return { status: "error" };
+  return { dir };
+}
+
+function inspectUpdate(record, sk, source, candidates, staging) {
+  const git = record.kind === "git";
+  if (source.status) return { status: source.status };
+  if (!sk.artifact || (git && !sk.commit)) return { status: "unknown" };
+  if (git) {
+    if (source.unavailable.includes(sk.commit)) return { status: "error" };
+    const old = computeCommitTreeDigests({ bareDir: source.bareDir, commit: sk.commit, subdir: sk.subdir });
+    if (old.artifact !== sk.artifact) return { status: "error" };
+  }
+  const matches = candidates.filter(c => c.name === sk.name || c.folderName === sk.name);
+  const cand = matches.find(c => c.subdir === sk.subdir) ?? (matches.length === 1 ? matches[0] : null);
+  if (!cand && matches.length > 1) return { status: "error" };
+  if (!cand || !lstatSync(join(cand.dir, "SKILL.md"), { throwIfNoEntry: false })) return { status: "source_gone" };
+  const dir = git ? cand.dir : staging;
+  if (!git) copyCleanDirectoryTree(cand.dir, dir);
+  const scanned = scanTree(dir, { strict: true });
+  const files = Object.fromEntries(scanned.files.map(f => [f.path, f.sha256]));
+  const artifact = scanned.artifact;
+  const unchanged = sk.artifact === artifact;
+  const sourceRef = git && unchanged ? sk.commit : source.commit ?? artifact;
+  const entry = {
+    name: sk.name, tier: 1, source: "external:" + record.id + "/" + sk.name,
+    dir, sourceRef, upstreamHash: sourceRef, rulesHash: null, manifest: Object.keys(files),
+    expectedFiles: files, expectedArtifact: artifact, subdir: cand.subdir,
+  };
+  return { status: unchanged ? "up_to_date" : "update_available", entry };
+}
+
+function planSource(ctx, record, fetched, index) {
+  const { home, skills, explicit, root, repoRoot = defaultRepoRoot, doctorInspector = inspectExternalCandidates } = ctx;
+  const active = record.skills.filter(sk => !skills?.length || skills.includes(sk.name));
+  let source, candidates;
+  try {
+    source = resolveUpdateSource(record, fetched);
+    if (source.dir) candidates = discoverExternalCandidates(source.dir, { defaultName: record.label });
+  } catch {
+    source = { status: "error" };
+  }
+  const locations = collectLocationsForSource(record, home);
+  const targets = (explicit ?? locations).map(loc => {
+    const all = explicit || (!existsSync(loc.path) && record.targets?.some(t => t.key === loc.key));
+    const names = active.filter(sk => all ||
+      readReceipt(join(loc.path, sk.name), loc.path, sk.name)?.source === "external:" + record.id + "/" + sk.name
+    ).map(sk => sk.name);
+    return { ...loc, names };
+  }).filter(loc => loc.names.length);
+  const entries = [];
+  const previous = record.skills.map(sk => {
+    if (!source.bareDir) return sk;
+    const commit = resolveVerifiedExternalSkillCommit(record, sk, { home, bareDir: source.bareDir });
+    return commit ? { ...sk, commit } : sk;
+  });
+  const checks = previous.filter(sk => !skills?.length || skills.includes(sk.name)).map((sk, n) => {
+    let check;
+    try {
+      check = inspectUpdate(record, sk, source, candidates, join(root, "local-" + index + "-" + n));
+    } catch {
+      check = { status: "error" };
+    }
+    if (check.entry) entries.push(check.entry);
+    const copies = targets.filter(loc => loc.names.includes(sk.name)).map(loc => {
+      const st = inspect(loc.path, sk.name, null, undefined, { root: repoRoot });
+      return { key: loc.key, localChanged: !!st.localChanged, state: st.state };
+    });
+    return { name: sk.name, status: check.status, locked: sk.commit ?? sk.artifact ?? null,
+      remote: source.commit ?? check.entry?.expectedArtifact ?? null, copies };
+  });
+  if (entries.length && typeof doctorInspector === "function") {
+    const doc = doctorInspector({
+      candidates: entries.map(e => ({ ...e, folderName: e.name })),
+      builtInNames: listAvailableRepoSkillMeta({ repoRoot }).map(s => s.name),
+      targets: explicit ?? [], sourceId: record.id, platform: ctx.platform ?? process.platform,
+    });
+    if (doc.blocked) {
+      for (const check of checks) if (entries.some(e => e.name === check.name)) check.status = "error";
+      entries.length = 0;
+    }
+  }
+  const slots = targets.map(loc => [loc.key, loc.names.map(name => computeTargetSlotDigest(loc.path, name))]);
+  return { record, previous, entries, checks, targets, slots, commit: source.commit ?? null };
+}
+
+function updateTarget(ctx, entries, loc, checks) {
+  const rows = copyBatch({
+    target: loc.path, all: entries, selected: entries.map(s => s.name), verb: "install",
+    dryRun: ctx.dryRun ?? false, confirmed: ctx.expectedPreview != null,
+    root: ctx.repoRoot ?? defaultRepoRoot, platform: ctx.platform,
+  });
+  for (const check of checks) {
+    if (check.status === "source_gone" && loc.names.includes(check.name)) {
+      rows.skipped.push({ name: check.name, kind: check.status, reason: "来源已移除该技能，保留副本" });
+    }
+  }
+  const { previews, restore, failures, ...result } = rows;
+  return { ...result, key: loc.key, path: loc.path, display: loc.display, locationIds: loc.locationIds ?? [],
+    ok: !failures.length && !rows.skippedSource.length, error: failures.join(", ") || null };
+}
+
+function assertCurrentRegistry(ctx) {
+  if (computeOperationPreviewDigest(loadExternalSourcesRegistry({ home: ctx.home })) !== ctx.revision)
+    throw Object.assign(new Error("来源登记已变化，请重新预览"), { status: 409, code: "preview_changed" });
+}
+
+function finishUpdates(ctx, fetched) {
+  const { home, dryRun = false, expectedPreview, records, reg } = ctx;
+  assertCurrentRegistry(ctx);
+  const plans = records.map((r, i) => planSource(ctx, r, fetched, i));
+  const preview = computeOperationPreviewDigest(["update", ctx.revision, plans.map(p => [
+    p.record.id, p.commit, p.checks, p.entries.map(e => [e.name, e.subdir, e.expectedArtifact]), p.slots,
+  ])]);
+  if (expectedPreview != null && preview !== expectedPreview)
+    throw Object.assign(new Error("预览已变化，请重新预览后再确认"), { status: 409, code: "preview_changed" });
+  if (!dryRun) {
+    for (const p of plans) {
+      if (!p.commit) continue;
+      for (const e of p.entries) {
+        if (e.sourceRef !== p.commit) continue;
+        materializeTier1Skill({ name: e.name, sourceId: p.record.id, source: e.source, url: p.record.url,
+          commit: p.commit, subdir: e.subdir, files: e.expectedFiles, artifact: e.expectedArtifact }, { home });
+      }
+    }
+    assertCurrentRegistry(ctx);
+    for (const p of plans) {
+      for (const [i, [, slots]] of p.slots.entries()) {
+        const current = slots.map(([, name]) => computeTargetSlotDigest(p.targets[i].path, name));
+        if (computeOperationPreviewDigest(current) !== computeOperationPreviewDigest(slots))
+          throw Object.assign(new Error("目标已变化，请重新预览"), { status: 409, code: "preview_changed" });
+      }
+    }
+  }
+  const sources = plans.map(({ record, previous, entries, checks, targets, commit }) => {
+    const rows = targets.map(loc => updateTarget(ctx, entries.filter(e => loc.names.includes(e.name)), loc, checks));
+    for (const check of checks) {
+      check.actions = [];
+      if (["error", "unknown", "source_gone", "source_missing"].includes(check.status)) check.actions.push("retry");
+      if (rows.some(t => t.created.includes(check.name) || t.repaired.includes(check.name))) check.actions.push("update");
+      if (check.copies.some(c => c.localChanged)) check.actions.push("review_local");
+    }
+    const oldCommit = record.commit ?? null;
+    const changedFiles = [...new Set(rows.flatMap(r => r.changes.flatMap(c => [...c.added, ...c.modified, ...c.removed])))];
+    if (!dryRun && entries.length && rows.every(t => t.ok)) {
+      const next = new Map(previous.map(s => [s.name, s]));
+      for (const e of entries) {
+        if (rows.some(t => t.heldBack.includes(e.name)) || e.expectedArtifact === next.get(e.name).artifact) continue;
+        if (!commit) {
+          persistLibrarySkillSnapshot(e.dir, { home, sourceId: record.id, skillName: e.name });
+        }
+        next.set(e.name, { ...next.get(e.name), subdir: e.subdir, ...(commit ? { commit } : {}),
+          artifact: e.expectedArtifact, files: e.expectedFiles });
+      }
+      if (commit && checks.some(c => c.status === "update_available") && !rows.some(t => t.heldBack.length)) record.commit = commit;
+      record.skills = [...next.values()];
+    }
+    return { id: record.id, label: record.label, kind: record.kind, ref: record.ref ?? null,
+      oldCommit, newCommit: commit, advanced: commit ? commit !== oldCommit : checks.some(c => c.status === "update_available"),
+      changedFiles, checks, skills: checks.map(c => c.name), targets: rows };
+  });
+  if (!dryRun && computeOperationPreviewDigest(reg) !== ctx.revision) {
+    assertCurrentRegistry(ctx);
+    saveExternalSourcesRegistry(reg, { home });
+  }
+  const checks = sources.flatMap(s => s.checks);
+  const counts = {};
+  for (const c of checks) counts[c.status] = (counts[c.status] ?? 0) + 1;
+  const allTargets = sources.flatMap(s => s.targets);
+  const { completed, heldBack } = summarizeTargets(allTargets);
+  const failed = checks.filter(c => ["error", "unknown", "source_missing"].includes(c.status)).length;
+  const ok = !failed && allTargets.every(t => t.ok);
+  const status = !checks.length || counts.unsupported === checks.length ? "empty" :
+    !ok ? "partial_failure" : heldBack ? "held" : "complete";
+  return { schemaVersion: 1, ok, command: "update", dryRun, preview, sources, summary: { status, counts, completed, heldBack } };
 }
 
 export function removeExternalSource({

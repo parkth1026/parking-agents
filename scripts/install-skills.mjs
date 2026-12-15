@@ -323,6 +323,9 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
     if (t.repaired.length) parts.push(`${t.repaired.length} 更新副本`);
     if (t.kept.length) parts.push(`${t.kept.length} 已存在保持`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
+    for (const change of t.changes) {
+      if (change.removed.length) parts.push(change.name + " 将删除 " + change.removed.join(", "));
+    }
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护项跳过 (${t.skippedConflict.join(", ")})`);
     if (t.skippedSource?.length) parts.push(`${t.skippedSource.length} 源目录未就绪跳过 (${t.skippedSource.join(", ")})`);
     if (hasFatalSourceSkip(t, { explicitSkills: Boolean(skillNames?.length) })) failed = true;
@@ -423,6 +426,9 @@ async function interactiveTui() {
     if (t.repaired.length) parts.push(`${t.repaired.length} 更新副本`);
     if (t.kept.length) parts.push(`${t.kept.length} 已存在跳过`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
+    for (const change of t.changes) {
+      if (change.removed.length) parts.push(change.name + " 将删除 " + change.removed.join(", "));
+    }
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护项跳过（${t.skippedConflict.join(", ")}）`);
     if (t.skippedSource?.length) parts.push(`${t.skippedSource.length} 源目录未就绪跳过（${t.skippedSource.join(", ")}）`);
     return `  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`;

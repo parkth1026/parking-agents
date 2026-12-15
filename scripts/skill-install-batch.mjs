@@ -1,13 +1,39 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { INSTALLER_ID, RECEIPT_FILE, installSkill, inspect, resolveSkillDir, retiredRecord, uninstallSkill } from "./skill-install-copy.mjs";
+import { changes, INSTALLER_ID, RECEIPT_FILE, installSkill, inspect, resolveSkillDir, retiredRecord, uninstallSkill } from "./skill-install-copy.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const nameKey = (n, platform = process.platform) =>
   platform === "win32" || platform === "darwin" ? n.normalize("NFC").toLowerCase() : n.normalize("NFC");
 
-export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map(), expected, root, sweepRetired, platform = process.platform }) {
+export function summarizeTargets(targets) {
+  const completed = targets.reduce((n, t) => n + t.created.length + t.repaired.length + t.removed.length, 0);
+  const heldBack = targets.reduce((n, t) => n + t.heldBack.length, 0);
+  return { completed, heldBack };
+}
+
+export function recordChanges(result, st, removing, dryRun, confirmed) {
+  const preserved = st.preservedUserFiles;
+  const collision = preserved.find(path => removing || st.publication.files.some(f =>
+    f.path === path || f.path.startsWith(path + "/") || path.startsWith(f.path + "/")));
+  if (collision) {
+    result.skippedConflict.push(st.name);
+    result.skipped.push({ name: st.name, reason: "保留用户文件 " + collision, kind: "conflict" });
+    return false;
+  }
+  const current = (st.installedFiles ?? []).filter(f => !preserved.includes(f.path));
+  const { added, modified, missing } = changes(current, removing ? [] : st.publication.files);
+  result.changes.push({ name: st.name, added, modified, removed: missing, preserved });
+  if (!dryRun && missing.length && !confirmed) {
+    result.heldBack.push(st.name);
+    result.skipped.push({ name: st.name, reason: "待确认删除清单", kind: "held" });
+    return false;
+  }
+  return true;
+}
+
+export function copyBatch({ target, confirmed = false, all, selected, verb, dryRun, cache = new Map(), expected, root, sweepRetired, platform = process.platform }) {
   const sourceRoot = root ?? repoRoot;
   const isRepoEntry = (s) => {
     if (typeof s?.source === "string") return s.source.startsWith("parking-agents:");
@@ -15,7 +41,7 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
     return false;
   };
   const effectiveRoot = root ?? (all.some(isRepoEntry) ? repoRoot : null);
-  const result = { created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skippedSource: [], skipped: [],
+  const result = { changes: [], heldBack: [], created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skippedSource: [], skipped: [],
     failures: [], previews: {}, restore: [], bytesCopied: 0 };
   const skip = (name, reason, kind = "conflict") => {
     result[kind === "source" ? "skippedSource" : "skippedConflict"].push(name);
@@ -64,6 +90,7 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
         skip(name, st.publication.error || st.error || st.foreignReason || st.state, isSourceErr ? "source" : "conflict");
         continue;
       }
+      if (!recordChanges(result, st, removing, dryRun, confirmed || verb === "uninstall" || !!expected)) continue;
       if (!dryRun) {
         const opts = { name, targetRoot: target, skill, expectedPreview: st.preview, mode, root: sourceRoot };
         const row = removing ? uninstallSkill(opts) : installSkill(opts);
@@ -117,6 +144,7 @@ export function copyBatch({ target, all, selected, verb, dryRun, cache = new Map
         result.previews[e.name] = preview;
         if (expected && expected[e.name] !== preview) { skip(e.name, "预览已变化，请刷新后重试"); continue; }
         if (!st.allowedActions.includes("uninstall")) { skip(e.name, st.state); continue; }
+        if (!recordChanges(result, st, true, dryRun, confirmed || verb === "uninstall" || !!expected)) continue;
         if (!dryRun) {
           const row = uninstallSkill({ name: e.name, targetRoot: target, expectedPreview: st.preview, root: effectiveRoot });
           if (["blocked", "deferred"].includes(row.action)) { skip(e.name, row.reasons.join(", ")); continue; }

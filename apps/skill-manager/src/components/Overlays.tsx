@@ -1,3 +1,4 @@
+import { FileChanges } from "~/components/FileChanges";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
@@ -501,7 +502,7 @@ export function PlanSheet({
     try {
       const res = await api.applySkills({
         ...applyParams,
-        previews: preview?.previews,
+        previews: onlyKeys ? undefined : preview?.previews,
         onlyKeys: onlyKeys ?? applyParams.onlyKeys,
       });
       setFrozenTargets(res.targets);
@@ -759,6 +760,7 @@ export function PlanSheet({
                 )}
 
                 <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                  <FileChanges changes={t.changes} />
                   {t.skipped.map(item => <p key={item.name} className="break-all text-amber-800 text-xs">{item.name} · {formatSkipReason(item.reason)}</p>)}
                   {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
                   {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新副本</ToneBadge>}
@@ -2361,6 +2363,7 @@ export function PresetApplySheet({
               className="rounded-xl border border-[#e5e3dc] bg-white p-3 flex items-center justify-between gap-2 flex-wrap"
             >
               <code className="path font-semibold text-[#1a1918]">{t.display}</code>
+              <FileChanges changes={t.changes} />
               <div className="flex items-center gap-1.5 flex-wrap">
                 {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
                 {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
@@ -2870,6 +2873,7 @@ export function ProfileSheet({
                       {importPreview.targets.map((t) => (
                         <div key={t.key} className="flex items-center justify-between gap-2 flex-wrap">
                           <code className="path font-medium text-[#1a1918]">{t.display}</code>
+                          <FileChanges changes={t.changes} />
                           <div className="flex items-center gap-1.5">
                             {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
                             {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}

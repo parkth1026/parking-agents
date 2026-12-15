@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { copyBatch } from "../../scripts/skill-install-batch.mjs";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -24,6 +25,7 @@ import {
 } from "../../scripts/agent-registry.mjs";
 import * as clack from "../../scripts/vendor/clack-prompts.mjs";
 import {
+  discoverSkills,
   installSkills,
   resolveTargetKeys,
   uninstallSkills,
@@ -226,7 +228,11 @@ try {
   assert.equal(installSkills({ ...opts, skillNames: ["bad"] }).failures.length, 1);
   assert.deepEqual(installSkills({ ...opts, dryRun: true }).removed.sort(), ["dep2", "prog2"]);
   writeFileSync(join(opts.target, "dep2", "notes"), "local");
-  assert.deepEqual(installSkills(opts).removed, ["prog2"]);
+  const pending = installSkills(opts);
+  assert.deepEqual(pending.heldBack, ["prog2"]);
+  assert.deepEqual(pending.removed, []);
+  assert.ok(existsSync(join(opts.target, "prog2", "SKILL.md")));
+  assert.deepEqual(copyBatch({ target: opts.target, all: discoverSkills(src2), selected: ["wf2"], verb: "sync-set", expected: pending.previews }).removed, ["prog2"]);
   assert.deepEqual(uninstallSkills({ ...opts, dryRun: true }).removed, ["wf2"]);
   assert.deepEqual(uninstallSkills(opts).removed, ["wf2"]);
   assert.equal(readFileSync(join(opts.target, "dep2", "notes"), "utf8"), "local");

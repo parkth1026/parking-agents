@@ -1,3 +1,4 @@
+import { FileChanges } from "~/components/FileChanges";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
@@ -57,6 +58,7 @@ import type {
   CatalogDelegatedItem,
   CatalogSuite,
   ExternalSourceRecord,
+  ExternalSourceUpdateResponse,
   PlanVerb,
   RepoSkill,
   SkillPreset,
@@ -852,6 +854,7 @@ export function SkillsCatalogView({
   const [showOtherSources, setShowOtherSources] = useState(false);
   const [expandedCatIds, setExpandedCatIds] = useState<Set<string>>(() => new Set());
   const [busySourceKey, setBusySourceKey] = useState<string | null>(null);
+  const [updatePlan, setUpdatePlan] = useState<ExternalSourceUpdateResponse | null>(null);
   const [sourceNotice, setSourceNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
   const [presetNotice, setPresetNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
@@ -1074,23 +1077,21 @@ export function SkillsCatalogView({
     [snapshot.externalSources, viewTab, originFilter, normalizedQuery],
   );
 
-  const handleUpdateExternalSource = async (src: ExternalSourceRecord) => {
-    setBusySourceKey(`update:${src.id}`);
+  const handleUpdateExternalSource = async (sourceId: string, preview?: string) => {
+    setBusySourceKey("update:" + sourceId);
     setSourceNotice(null);
+    setUpdatePlan(null);
     try {
-      const res = await api.updateExternalSources({ sourceId: src.id });
-      const row = res.sources[0];
-      if (row) {
-        const updatedCount = row.targets.reduce((acc, t) => acc + t.repaired.length + t.created.length, 0);
-        const protectedCount = row.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
-        const rev = row.advanced
-          ? `${(row.oldCommit ?? "").slice(0, 8)} → ${(row.newCommit ?? "").slice(0, 8)}`
-          : `已是最新 ${(row.newCommit ?? "").slice(0, 8)}`;
-        setSourceNotice({
-          tone: "info",
-          text: `${src.label}（${rev}）：已更新 ${updatedCount} 处副本${protectedCount > 0 ? `，保护跳过 ${protectedCount} 处含本地修改的副本` : ""}。`,
-        });
+      const res = await api.updateExternalSources({ sourceId, dryRun: !preview, preview });
+      if (res.dryRun) {
+        setUpdatePlan(res);
+        return;
       }
+      const protectedCount = res.sources.flatMap(s => s.targets).reduce((n, t) => n + t.skippedConflict.length, 0);
+      setSourceNotice({
+        tone: res.ok ? "info" : "error",
+        text: (res.ok ? "" : "部分检查失败。") + "已更新 " + res.summary.completed + " 处，暂缓 " + res.summary.heldBack + " 处，保护跳过 " + protectedCount + " 处。",
+      });
       await onRefresh();
     } catch (err) {
       setSourceNotice({ tone: "error", text: (err as Error).message });
@@ -1846,6 +1847,39 @@ export function SkillsCatalogView({
               </Button>
             </div>
 
+            {updatePlan?.sources.map(row => (
+              <section key={row.id} aria-label="更新预览" className="mb-3 rounded-xl border bg-white p-4 text-sm space-y-2">
+                <h3 className="font-semibold">{row.label} · {{
+                  empty: "无可检查项", partial_failure: "部分检查失败", held: "部分暂缓", complete: "检查完成",
+                }[updatePlan.summary.status]}</h3>
+                {row.checks.map(c => (
+                  <p key={c.name} className="break-all">
+                    {c.name} · {{
+                      up_to_date: "已是最新", update_available: "可更新", source_missing: "找不到本地来源",
+                      source_gone: "来源已移除该技能，保留副本", error: "检查失败，可重试",
+                      unknown: "缺少比较基线", unsupported: "归档不支持更新",
+                    }[c.status]}
+                    {c.copies.some(x => x.localChanged) && " · 本地有修改"}
+                    {c.locked && " · 已锁定 " + c.locked.replace("sha256:", "").slice(0, 10)}
+                    {c.remote && " · 来源 " + c.remote.replace("sha256:", "").slice(0, 10)}
+                  </p>
+                ))}
+                {row.targets.map(t => (
+                  <div key={t.key}>
+                    <code className="text-xs">{t.display}</code>
+                    <FileChanges changes={t.changes} />
+                    {t.skipped.map(a => <p key={a.name}>{a.name} · 跳过 · {a.reason}</p>)}
+                  </div>
+                ))}
+                <div className="flex gap-2">
+                  <Button size="xs" variant="outline" onClick={() => setUpdatePlan(null)}>取消</Button>
+                  {row.targets.some(t => t.repaired.length + t.created.length > 0) && (
+                    <Button size="xs" disabled={!!busySourceKey} onClick={() => void handleUpdateExternalSource(row.id, updatePlan.preview)}>确认更新</Button>
+                  )}
+                </div>
+              </section>
+            ))}
+
             {sourceNotice && (
               <Alert variant={sourceNotice.tone} className="mb-3">
                 {sourceNotice.tone === "error" ? (
@@ -1917,21 +1951,16 @@ export function SkillsCatalogView({
                             </TableCell>
                             <TableCell className="text-right">
                               <div className="inline-flex items-center gap-1.5 justify-end flex-wrap">
-                                {src.kind === "git" && (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={rowBusy}
-                                    onClick={() => void handleUpdateExternalSource(src)}
-                                  >
-                                    {isUpdating ? (
-                                      <Spinner className="size-3" />
-                                    ) : (
-                                      <RefreshCwIcon className="size-3" />
-                                    )}
-                                    检查更新
-                                  </Button>
-                                )}
+                                {src.kind === "archive" && <span className="text-xs">归档不支持更新</span>}
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={rowBusy}
+                                  onClick={() => void handleUpdateExternalSource(src.id)}
+                                >
+                                  {isUpdating ? <Spinner className="size-3" /> : <RefreshCwIcon className="size-3" />}
+                                  {src.kind === "archive" ? "查看状态" : "检查更新"}
+                                </Button>
                                 <Button
                                   size="xs"
                                   variant="outline"

@@ -112,7 +112,10 @@ export const api = {
     dryRun?: boolean;
     onlyKeys?: string[];
   }) => {
-    const previews = body.previews ?? (await api.planSkills(body)).previews;
+    if (body.previews) return call<PlanResponse>("POST", "/api/skills/apply", body);
+    const { targets, previews } = await api.planSkills(body);
+    const removals = targets.flatMap(t => (t.changes ?? []).flatMap(c => c.removed.map(p => [t.display, c.name, p].join("/"))));
+    if (removals.length && !window.confirm("将删除以下文件，确认继续？\n" + removals.join("\n"))) throw new Error("已取消，未修改文件");
     return call<PlanResponse>("POST", "/api/skills/apply", { ...body, previews });
   },
   fixIssue: (body: { kind: IssueFixKind; preview?: string; locationId: string; skillName: string }) =>
@@ -152,6 +155,7 @@ export const api = {
     preview: string;
   }) => call<ExternalSourceAddResponse>("POST", "/api/sources/add", body),
   updateExternalSources: (body: {
+    preview?: string;
     sourceId?: string;
     skills?: string[];
     agentIds?: string[];

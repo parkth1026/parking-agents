@@ -813,7 +813,11 @@ test("batch refreshes locked versions and removes only safe retired repo receipt
   assert.equal(existsSync(tddCopy), true);
   rmSync(mattForeign, { recursive: true, force: true });
 
-  const batch = copyBatch({ target: targetRoot, all: [keep, mattTdd], selected: ["keep", "matt-tdd"], verb: "sync-set", root: srcRoot });
+  const sync = { target: targetRoot, all: [keep, mattTdd], selected: ["keep", "matt-tdd"], verb: "sync-set", root: srcRoot };
+  assert.deepEqual(copyBatch(sync).heldBack, ["tdd"]);
+  assert.equal(existsSync(tddCopy), true);
+  const preview = copyBatch({ ...sync, dryRun: true });
+  const batch = copyBatch({ ...sync, expected: preview.previews });
   assert.deepEqual(batch.removed, ["tdd"]);
   assert.equal(existsSync(join(targetRoot, "matt-tdd")), true);
   assert.equal(existsSync(join(targetRoot, "keep")), true);
@@ -921,6 +925,9 @@ test("preservedUserFiles keeps user customization synced, carries it across upda
   const stUpdated = inspect(targetRoot, "kit", skill, undefined, { root: repo });
   assert.equal(stUpdated.state, "source-changed");
   assert.deepEqual(stUpdated.allowedActions, ["update"]);
+  const preview = copyBatch({ target: targetRoot, all: [skill], selected: ["kit"], verb: "install", dryRun: true, root: repo });
+  assert.deepEqual(preview.changes[0].preserved, ["skill-customized.md"]);
+  assert.deepEqual(preview.changes[0].removed, []);
   const upd = installSkill({ targetRoot, skill, mode: "update", root: repo });
   assert.equal(upd.action, "updated");
   assert.match(readFileSync(join(targetRoot, "kit", "SKILL.md"), "utf8"), /v2/);

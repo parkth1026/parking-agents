@@ -332,7 +332,11 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
     assert.equal(existsSync(join(sharedRoot, "ceo-copilot", ".skill-receipt.json")), true, "sync=false must keep existing skills");
 
     // 4. Apply mini-addon with sync=true -> removes unmodified skills outside preset
+    const syncScope = { id: "mini-addon", agents: ["codex"], sync: true, home: homeA, repoRoot };
+    const syncPreview = applyPreset({ ...syncScope, dryRun: true });
+    assert.ok(syncPreview.targets[0].changes.some(c => c.name === "ceo-copilot" && c.removed.includes("SKILL.md")));
     const syncRes = applyPreset({
+      expectedPreview: syncPreview.preview,
       id: "mini-addon",
       agents: ["codex"],
       sync: true,

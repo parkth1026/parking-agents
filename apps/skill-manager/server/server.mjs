@@ -304,7 +304,7 @@ export function createApp({ token, getPort }) {
         return sendJson(res, 200, addExternalSourceApi(await readBody(req)));
       }
       if (route === "POST /api/sources/update") {
-        return sendJson(res, 200, updateExternalSourcesApi(await readBody(req)));
+        return sendJson(res, 200, await updateExternalSourcesApi(await readBody(req)));
       }
       if (route === "POST /api/sources/remove") {
         return sendJson(res, 200, removeExternalSourceApi(await readBody(req)));

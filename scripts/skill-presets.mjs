@@ -36,7 +36,7 @@ import {
   resolveExternalWriteTargets,
   resolveVerifiedExternalSkillCommit,
 } from "./skill-external-sources.mjs";
-import { copyBatch } from "./skill-install-batch.mjs";
+import { copyBatch, recordChanges, summarizeTargets } from "./skill-install-batch.mjs";
 import { inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
 import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
@@ -527,6 +527,7 @@ export function applyPreset({
 
     for (const loc of targetScope.targets) {
       const rows = copyBatch({
+        confirmed: expectedPreview != null,
         target: loc.path,
         all: batchAll,
         selected: preset.skills,
@@ -554,6 +555,7 @@ export function applyPreset({
             rows.skipped.push({ name: entry.name, reason: st.state, kind: "conflict" });
             continue;
           }
+          if (!recordChanges(rows, st, true, dryRun, expectedPreview != null)) continue;
           if (!dryRun) {
             const un = uninstallSkill({
               targetRoot: loc.path,
@@ -580,6 +582,8 @@ export function applyPreset({
         locationIds: loc.locationIds ?? [],
         path: loc.path,
         display: loc.display,
+        changes: rows.changes,
+        heldBack: rows.heldBack,
         created: rows.created,
         repaired: rows.repaired,
         kept: rows.kept,
@@ -613,6 +617,7 @@ export function applyPreset({
       agents: targetScope.agents,
       projectDir: targetScope.projectDir,
       skills: preset.skills,
+      summary: summarizeTargets(targetResults),
       targets: targetResults,
     };
   } finally {

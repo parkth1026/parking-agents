@@ -32,7 +32,7 @@ import {
   resolveLocationInfo,
   userHome,
 } from "./agent-registry.mjs";
-import { copyBatch } from "./skill-install-batch.mjs";
+import { copyBatch, summarizeTargets } from "./skill-install-batch.mjs";
 import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt } from "./skill-install-copy.mjs";
 import { SETS, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
@@ -40,7 +40,8 @@ import {
   addExternalSource,
   listExternalSources,
   removeExternalSource,
-  updateExternalSources,
+  updateExternalSourcesAsync,
+  computeOperationPreviewDigest,
 } from "./skill-external-sources.mjs";
 import {
   applyPreset,
@@ -263,6 +264,9 @@ function projectTargetRow(t) {
     locationIds: t.locationIds ?? [],
     path: t.path,
     display: t.display,
+    changes: t.changes ?? [],
+    heldBack: t.heldBack ?? [],
+    previews: t.previews,
     created: t.created ?? [],
     repaired: t.repaired ?? [],
     kept: t.kept ?? [],
@@ -410,8 +414,24 @@ function resolveInstallSelection({ skills, only, set, home = userHome(), repoRoo
   return { verb: "sync-set", selected, set: effectiveSet, allRepo };
 }
 
-export function runInstallCommand(
-  { agents = null, skills = null, preset = null, set = null, only = null, target = null, dryRun = false },
+export function runInstallCommand(options, context) {
+  const { expectedPreview } = options;
+  if (options.preset) return installSelected(options, context);
+  let expected;
+  if (expectedPreview != null) {
+    const plan = runInstallCommand({ ...options, dryRun: true, expectedPreview: null }, context);
+    if (plan.preview !== expectedPreview)
+      throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
+    expected = Object.fromEntries(plan.targets.map(t => [t.key, t.previews]));
+  }
+  const report = installSelected({ ...options, expected }, context);
+  report.summary = summarizeTargets(report.targets);
+  report.preview = computeOperationPreviewDigest([report.verb, report.skills, report.targets.map(t => [t.key, t.previews])]);
+  return report;
+}
+
+function installSelected(
+  { agents = null, skills = null, preset = null, set = null, only = null, target = null, dryRun = false, expected, expectedPreview },
   { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
@@ -435,6 +455,7 @@ export function runInstallCommand(
   if (preset !== null) {
     const applied = applyPreset({
       id: preset,
+      expectedPreview,
       agents,
       target,
       sync: false,
@@ -450,6 +471,8 @@ export function runInstallCommand(
       dryRun,
       agents: applied.agents,
       target,
+      preview: applied.preview,
+      summary: applied.summary,
       preset: applied.preset,
       set: null,
       skills: applied.skills,
@@ -469,6 +492,7 @@ export function runInstallCommand(
     for (const loc of locations) {
       const rows = copyBatch({
         all: sel.allRepo,
+        expected: expected?.[loc.key],
         target: loc.path,
         selected: sel.selected,
         verb: sel.verb,
@@ -509,6 +533,7 @@ export function runInstallCommand(
   const effectiveAgents = agents ?? resolveDefaultAgentIds(home);
   const res = executeRoutedSkillPlan({
     verb: sel.verb,
+    previews: expected,
     agents: effectiveAgents,
     skills: sel.verb === "sync-set" ? null : sel.selected,
     set: sel.set ?? "default",
@@ -542,6 +567,7 @@ export function runInstallCommand(
 }
 
 function printInstallHuman(report) {
+  printChanges(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   const scopeLabel = report.agents ? `目标 Agent: ${report.agents.join(", ")}` : `目标位置: ${report.target}`;
   console.log(`${prefix}${scopeLabel} → 物理目录 ${report.targets.length} 处：`);
@@ -1040,23 +1066,37 @@ function printExternalAddHuman(report) {
   }
 }
 
+function printChanges(report) {
+  const targets = report.targets ?? report.sources?.flatMap(s => s.targets) ?? [];
+  for (const t of targets) {
+    for (const c of t.changes ?? []) {
+      if (c.removed.length) console.log(t.display + "/" + c.name + " 将删除 " + c.removed.join(", "));
+    }
+    if (t.heldBack?.length) console.log("暂缓 " + t.heldBack.join(", ") + "，请先用 --dry-run 查看删除清单");
+  }
+  if (report.summary?.heldBack) console.log("已完成 " + report.summary.completed + " 处，暂缓 " + report.summary.heldBack + " 处");
+  if (report.dryRun && report.preview) console.log("确认这份计划时附加 --expected-preview " + report.preview);
+}
+
 function printExternalUpdateHuman(report) {
+  printChanges(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   if (!report.sources?.length) {
-    console.log(`${prefix}当前无已登记的外部 Git 技能源需要更新。`);
+    console.log(`${prefix}当前无匹配的外部技能源。`);
     return;
   }
   for (const src of report.sources) {
-    const revNote = src.advanced
-      ? `${(src.oldCommit ?? "").slice(0, 8)} -> ${(src.newCommit ?? "").slice(0, 8)}`
-      : `已是最新 ${(src.newCommit ?? "").slice(0, 8)}`;
-    console.log(`${prefix}${src.label} (${src.id}) [${revNote}]`);
+    console.log(prefix + src.label + " (" + src.id + ")");
+    for (const c of src.checks) console.log("  " + c.name + " " + c.status + (c.copies.some(x => x.localChanged) ? " 本地有修改" : ""));
     for (const t of src.targets ?? []) {
       const parts = [];
       if (t.repaired.length) parts.push(`${t.repaired.length} 更新 (${t.repaired.join(", ")})`);
       if (t.created.length) parts.push(`+${t.created.length} 新建`);
       if (t.kept.length) parts.push(`${t.kept.length} 保持`);
       if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过 (${t.skippedConflict.join(", ")})`);
+      for (const row of t.skipped) {
+        if (row.kind === "source_gone") parts.push(row.name + " 跳过 · " + row.reason);
+      }
       console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
     }
   }
@@ -1085,6 +1125,7 @@ function printPresetListHuman(presets) {
 }
 
 function printPresetApplyHuman(report) {
+  printChanges(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   const modeNote = report.sync ? "（整组对齐 --sync）" : "（增量补齐）";
   console.log(`${prefix}应用预设 '${report.preset.title}' (${report.preset.id}) ${modeNote} → ${report.targets.length} 处目录：`);
@@ -1104,6 +1145,7 @@ function printPresetApplyHuman(report) {
 }
 
 function printProfileImportHuman(report) {
+  printChanges(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   console.log(
     `${prefix}导入配置清单 (${report.format})：内置 ${report.builtinSkills.length} 项，外部 Git 源 ${report.externalSources.length} 个`,
@@ -1162,6 +1204,7 @@ function parseSubcommandFlags(sub, rest) {
     };
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--json") opts.json = true;
+    else if (arg === "--expected-preview" && ["install", "update", "preset", "import"].includes(sub)) opts.expectedPreview = nextVal();
     else if (
       arg === "--dry-run" &&
       ["install", "remove", "adopt", "add", "update", "source", "preset", "import"].includes(sub)
@@ -1214,7 +1257,7 @@ function parseSubcommandFlags(sub, rest) {
   return opts;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   if (argv.length === 0) {
     console.error(
       "ERROR: 请指定子命令（如 install / preset / export / import / add / update / source / remove / status / doctor / list / ui）",
@@ -1347,6 +1390,7 @@ export function main(argv = process.argv.slice(2)) {
       }
       if (action === "apply" && opts.positionals.length === 2) {
         const report = applyPreset({
+          expectedPreview: opts.expectedPreview,
           id: opts.positionals[1],
           agents: opts.agents,
           target: opts.target,
@@ -1395,6 +1439,7 @@ export function main(argv = process.argv.slice(2)) {
         throw new CliUsageError("用法: pskills import <skills-profile.json | skills-lock.json> [选项]");
       }
       const report = importProfile({
+        expectedPreview: opts.expectedPreview,
         filePath: opts.positionals[0],
         agents: opts.agents,
         target: opts.target,
@@ -1427,7 +1472,8 @@ export function main(argv = process.argv.slice(2)) {
     }
 
     if (normalizedSub === "update") {
-      const report = updateExternalSources({
+      const report = await updateExternalSourcesAsync({
+        expectedPreview: opts.expectedPreview,
         sourceId: opts.sourceId,
         skills: opts.skills,
         agents: opts.agents,
@@ -1512,7 +1558,7 @@ export function main(argv = process.argv.slice(2)) {
     }
   } catch (err) {
     if (opts?.json) {
-      console.log(JSON.stringify({ schemaVersion: 1, ok: false, error: err.message }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: 1, ok: false, code: err.code, error: err.message }, null, 2));
     } else {
       console.error(`ERROR: ${err.message}`);
     }
@@ -1523,5 +1569,5 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  process.exit(main(process.argv.slice(2)));
+  process.exitCode = await main(process.argv.slice(2));
 }

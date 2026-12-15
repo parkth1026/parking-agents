@@ -60,7 +60,7 @@ import {
   listExternalSources,
   removeExternalSource,
   resolveRegisteredExternalSkill,
-  updateExternalSources,
+  updateExternalSourcesAsync,
 } from "../../../scripts/skill-external-sources.mjs";
 import {
   applyPreset,
@@ -1198,7 +1198,7 @@ export function addExternalSourceApi(payload = {}) {
   };
 }
 
-export function updateExternalSourcesApi(payload = {}) {
+export async function updateExternalSourcesApi(payload = {}) {
   if (payload?.dryRun !== undefined && typeof payload.dryRun !== "boolean") {
     throw httpError(400, "dryRun 必须是布尔值", "bad_request");
   }
@@ -1211,7 +1211,8 @@ export function updateExternalSourcesApi(payload = {}) {
 
   let res;
   try {
-    res = updateExternalSources({
+    res = await updateExternalSourcesAsync({
+      expectedPreview: payload.preview,
       sourceId,
       skills,
       agents,
@@ -1235,7 +1236,7 @@ export function updateExternalSourcesApi(payload = {}) {
     );
     historyEntry = appendHistoryEntry({
       verb: "external-update",
-      summary: `检查并更新 ${res.sources.length} 个外部 Git 技能源（更新 ${updatedCount} 处${protectedCount ? `，保护跳过 ${protectedCount} 处本地改动` : ""}）`,
+      summary: `检查并更新 ${res.sources.length} 个外部技能源（更新 ${updatedCount} 处${protectedCount ? `，保护跳过 ${protectedCount} 处本地改动` : ""}）`,
       restorable: false,
     });
   }

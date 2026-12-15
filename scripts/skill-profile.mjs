@@ -40,7 +40,7 @@ import {
   resolveVerifiedExternalSkillCommit,
   saveExternalSourcesRegistry,
 } from "./skill-external-sources.mjs";
-import { copyBatch } from "./skill-install-batch.mjs";
+import { copyBatch, summarizeTargets } from "./skill-install-batch.mjs";
 import { inspect, readReceipt, scanTree } from "./skill-install-copy.mjs";
 import { SETS, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
@@ -1349,6 +1349,7 @@ export function importProfile({
 
       for (const loc of targetScope.targets) {
         const rows = copyBatch({
+          confirmed: expectedPreview != null,
           target: loc.path,
           all: previewBatchAll,
           selected: allSelectedNames,
@@ -1367,6 +1368,8 @@ export function importProfile({
           locationIds: loc.locationIds ?? [],
           path: loc.path,
           display: loc.display,
+          changes: rows.changes,
+          heldBack: rows.heldBack,
           created: rows.created,
           repaired: rows.repaired,
           kept: rows.kept,
@@ -1392,6 +1395,7 @@ export function importProfile({
         externalSources: previewSources,
         presetsToImport: effectivePresets,
         doctor,
+        summary: summarizeTargets(targetResults),
         targets: targetResults,
       };
     }
@@ -1424,6 +1428,7 @@ export function importProfile({
 
     for (const loc of targetScope.targets) {
       const rows = copyBatch({
+        confirmed: expectedPreview != null,
         target: loc.path,
         all: batchAll,
         selected: allSelectedNames,
@@ -1442,6 +1447,8 @@ export function importProfile({
         locationIds: loc.locationIds ?? [],
         path: loc.path,
         display: loc.display,
+        changes: rows.changes,
+        heldBack: rows.heldBack,
         created: rows.created,
         repaired: rows.repaired,
         kept: rows.kept,
@@ -1454,6 +1461,7 @@ export function importProfile({
       });
     }
 
+    const held = new Set(targetResults.flatMap(row => row.heldBack));
     if (stagedSources.length > 0) {
       const now = new Date().toISOString();
       const reg = loadExternalSourcesRegistry({ home });
@@ -1461,7 +1469,9 @@ export function importProfile({
         const existingIdx = reg.sources.findIndex((r) => r.id === s.classified.sourceId);
         const prev = existingIdx >= 0 ? reg.sources[existingIdx] : null;
         const mergedSkillsMap = new Map((prev?.skills ?? []).map((k) => [k.name, k]));
-        for (const sk of s.skills) mergedSkillsMap.set(sk.name, sk);
+        const applied = s.skills.filter(sk => !held.has(sk.name));
+        if (!applied.length) continue;
+        for (const sk of applied) mergedSkillsMap.set(sk.name, sk);
 
         const mergedTargetsMap = new Map((prev?.targets ?? []).map((t) => [t.key, t]));
         for (const t of targetScope.targets) {
@@ -1522,7 +1532,8 @@ export function importProfile({
       builtinSkills: activeBuiltinSkills,
       skippedBuiltins,
       externalSources: previewSources,
-      installedSkills: allSelectedNames,
+      summary: summarizeTargets(targetResults),
+      installedSkills: allSelectedNames.filter(name => !held.has(name)),
       presetsToImport: effectivePresets,
       presetsImported,
       doctor,

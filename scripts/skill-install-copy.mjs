@@ -242,7 +242,7 @@ function matchesUnmanagedDir(dir, expectedArtifact) {
   return !tree.irregular.length && !tree.busy.length && tree.artifact === expectedArtifact;
 }
 
-function changes(before, after, busy = []) {
+export function changes(before, after, busy = []) {
   const base = new Map(before.map(f => [f.path, f]));
   const added = [], modified = [];
   for (const f of after) {

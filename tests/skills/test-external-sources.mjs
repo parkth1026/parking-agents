@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  renameSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -32,6 +33,8 @@ import {
   extractZipArchive,
   loadExternalSourcesRegistry,
   updateExternalSources,
+  updateExternalSourcesAsync,
+  saveExternalSourcesRegistry,
 } from "../../scripts/skill-external-sources.mjs";
 import { inspectExternalCandidates } from "../../scripts/skill-static-doctor.mjs";
 
@@ -785,4 +788,152 @@ describe("Slice 2: Install-Time Static Doctor & Pre-Write Collision Blocking (#2
     assert.throws(() => extractZipArchive(lfhMismatchBuf, lfhOut), /Local File Header filename/i);
     assert.equal(existsSync(lfhOut), false);
   });
+});
+
+function healthFixture() {
+  const repo = createBareGitHubRepo("acme", "health");
+  const result = addExternalSource({
+    source: "acme/health", ref: "main", target: globalTarget, home: fakeHome, githubBaseUrl: gitHostRoot,
+  });
+  assert.equal(result.ok, true);
+  function push() {
+    git(repo.workDir, ["add", "-A"]);
+    git(repo.workDir, ["commit", "-m", "change"]);
+    git(repo.workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+    return git(repo.workDir, ["rev-parse", "HEAD"]).trim();
+  }
+  return { ...repo, push };
+}
+
+test("#287 branch progress, effective bytes, lost skill and local edits are independent", async () => {
+  const { workDir, push, headCommit, bareDir } = healthFixture();
+  const home = fakeHome;
+  const check = () => updateExternalSourcesAsync({ home, dryRun: true });
+  const statuses = r => r.sources[0].checks.map(c => c.status);
+  const locked = join(home, ".parking-agents", "sources.json");
+  const alpha = join(globalTarget, "ext-alpha");
+  const user = join(alpha, "SKILL.md"), receipt = join(alpha, ".skill-receipt.json");
+  const before = () => [locked, user, receipt].map(f => readFileSync(f, "utf8"));
+  const original = before();
+  writeFiles(workDir, { "README.md": "documentation only" });
+  const docs = push();
+  const doc = await check();
+  assert.deepEqual(statuses(doc), ["up_to_date", "up_to_date"]);
+  assert.equal(doc.sources[0].checks[0].remote, docs);
+  assert.equal(doc.sources[0].checks[0].locked, headCommit);
+  assert.equal(doc.summary.completed, 0);
+  assert.deepEqual(before(), original);
+
+  writeFileSync(user, "user edit");
+  const edited = before();
+  writeFiles(workDir, { ".gitattributes": "skills/ext-alpha/*.md text eol=lf\n",
+    "skills/ext-alpha/SKILL.md": original[1].replaceAll("\n", "\r\n") + "changed\r\n" });
+  push();
+  const available = await check();
+  assert.deepEqual(statuses(available), ["update_available", "up_to_date"]);
+  assert.equal(available.sources[0].checks[0].copies[0].localChanged, true);
+  assert.deepEqual(available.sources[0].checks[0].actions, ["review_local"]);
+  assert.deepEqual(before(), edited);
+  rmSync(join(workDir, "skills", "ext-alpha"), { recursive: true });
+  push();
+  const gone = await check();
+  assert.deepEqual(statuses(gone), ["source_gone", "up_to_date"]);
+  assert.deepEqual(before(), edited);
+  const skipped = updateExternalSources({ home });
+  assert.equal(skipped.sources[0].checks[0].status, "source_gone");
+  assert.deepEqual(skipped.sources[0].targets[0].skipped, [
+    { name: "ext-alpha", reason: "来源已移除该技能，保留副本", kind: "source_gone" },
+  ]);
+  assert.deepEqual(before(), edited);
+  writeFiles(workDir, { "skills/ext-alpha/SKILL.md": original[1] + "restored\n" });
+  push();
+  assert.equal(statuses(await check())[0], "update_available");
+  renameSync(bareDir, bareDir + "-offline");
+  const offline = await check();
+  assert.deepEqual(statuses(offline), ["error", "error"]);
+  assert.ok(offline.sources[0].checks.every(c => c.actions.includes("retry")));
+});
+
+test("#287 missing baseline, unreadable old commit and unsupported archives never claim current", async () => {
+  const home = fakeHome;
+  assert.equal(updateExternalSources({ home, dryRun: true }).summary.status, "empty");
+  healthFixture();
+  const reg = loadExternalSourcesRegistry({ home });
+  const src = reg.sources[0];
+  src.skills[0].artifact = "sha256:" + "0".repeat(64);
+  saveExternalSourcesRegistry(reg, { home });
+  const mismatch = await updateExternalSourcesAsync({ home, dryRun: true });
+  assert.deepEqual(mismatch.summary.counts, { error: 1, up_to_date: 1 });
+  const failed = mismatch.sources[0].checks.find(c => c.name === "ext-alpha");
+  assert.equal(failed.locked, src.commit);
+  assert.equal(failed.remote, src.commit);
+  assert.deepEqual(failed.actions, ["retry"]);
+  assert.equal(mismatch.summary.completed, 0);
+  src.skills[0].artifact = null;
+  src.skills[1].commit = src.commit = "f".repeat(40);
+  rmSync(join(globalTarget, "ext-beta"), { recursive: true });
+  saveExternalSourcesRegistry(reg, { home });
+  const r = await updateExternalSourcesAsync({ home, dryRun: true });
+  assert.deepEqual(r.summary.counts, { unknown: 1, error: 1 });
+  assert.equal(r.summary.status, "partial_failure");
+  const zip = join(caseDir, "offline.zip");
+  writeFileSync(zip, buildTestZip([{ name: "archive-demo/SKILL.md", data: "---\nname: archive-demo\ndescription: archive\n---\n" }]));
+  const add = addExternalSource({ source: zip, target: globalTarget, home });
+  const archive = updateExternalSources({ home, dryRun: true, sourceId: add.source.id });
+  assert.equal(archive.summary.status, "empty");
+  assert.equal(archive.sources[0].checks[0].status, "unsupported");
+});
+
+test("#287 prefetch groups remote refs, bounds concurrency and rejects concurrent registration edits", async () => {
+  const home = fakeHome;
+  healthFixture();
+  const local = join(caseDir, "local-demo");
+  writeFiles(local, { "SKILL.md": "---\nname: local-demo\ndescription: Local demo\n---\n" });
+  addExternalSource({ source: local, target: globalTarget, home });
+  const reg = loadExternalSourcesRegistry({ home });
+  const src = reg.sources.find(s => s.kind === "git");
+  for (const [i, ref] of ["main", "dev", "dev", "a", "b", "c", "d"].entries())
+    reg.sources.push({ ...src, ref, id: src.id + "-" + i });
+  saveExternalSourcesRegistry(reg, { home });
+  let running = 0, peak = 0;
+  const calls = [];
+  async function fetchRemote({ ref }) {
+    calls.push(ref);
+    peak = Math.max(peak, ++running);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    running--;
+    throw new Error("offline");
+  }
+  const mixed = await updateExternalSourcesAsync({ home, dryRun: true, fetchRemote });
+  assert.deepEqual(calls.sort(), ["a", "b", "c", "d", "dev", "main"]);
+  assert.equal(peak, 4);
+  assert.deepEqual(mixed.summary.counts, { error: 16, up_to_date: 1 });
+  console.log("prefetch", JSON.stringify({ calls, peak, ...mixed.summary }));
+  const pending = updateExternalSourcesAsync({ home, fetchRemote });
+  src.ref = "switched";
+  saveExternalSourcesRegistry(reg, { home });
+  await assert.rejects(pending, { status: 409, code: "preview_changed" });
+  assert.equal(loadExternalSourcesRegistry({ home }).sources.find(s => s.id === src.id).ref, "switched");
+});
+
+test("#287 parent rule changes are compared on published bytes after renormalization", () => {
+  const { workDir, push } = healthFixture();
+  const beta = join(globalTarget, "ext-beta");
+  rmSync(beta, { recursive: true });
+  const file = "skills/ext-alpha/scripts/run.sh";
+  const home = fakeHome;
+  writeFiles(workDir, { [file]: "echo crlf\r\n" });
+  push();
+  updateExternalSources({ home });
+  const installed = join(globalTarget, "ext-alpha", "scripts", "run.sh");
+  assert.equal(readFileSync(installed, "utf8"), "echo crlf\r\n");
+  writeFiles(workDir, { ".gitattributes": "*.sh text eol=lf\n" });
+  git(workDir, ["add", "--renormalize", "."]);
+  push();
+  const preview = updateExternalSources({ home, dryRun: true });
+  assert.deepEqual(preview.summary.counts, { update_available: 1, up_to_date: 1 });
+  assert.equal(readFileSync(installed, "utf8"), "echo crlf\r\n");
+  updateExternalSources({ home, expectedPreview: preview.preview });
+  assert.equal(readFileSync(installed, "utf8"), "echo crlf\n");
+  assert.equal(existsSync(beta), false);
 });

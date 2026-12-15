@@ -248,7 +248,16 @@ export interface Snapshot {
 
 export type PlanVerb = "install" | "uninstall" | "sync-set";
 
+export interface FileChange {
+  name: string;
+  added: string[];
+  modified: string[];
+  removed: string[];
+  preserved: string[];
+}
+
 export interface PlanTargetResult {
+  changes?: FileChange[];
   key: string;
   locationIds: string[];
   path: string;
@@ -263,7 +272,7 @@ export interface PlanTargetResult {
   kept: string[];
   skippedConflict: string[];
   skippedSource?: string[];
-  skipped: { name: string; reason: string; kind?: "source" | "conflict" }[];
+  skipped: { name: string; reason: string; kind?: "source" | "conflict" | "held" }[];
   removed: string[];
   ok: boolean;
   error: string | null;
@@ -492,6 +501,7 @@ export interface ExternalSourceRecord {
 }
 
 export interface ExternalTargetMutation {
+  changes?: FileChange[];
   key: string;
   locationIds: string[];
   path: string;
@@ -524,6 +534,8 @@ export interface ExternalSourceAddResponse extends ExternalSourcePreviewResponse
 }
 
 export interface ExternalSourceUpdateResponse {
+  preview: string;
+  summary: { status: "empty" | "partial_failure" | "held" | "complete"; counts: Record<string, number>; completed: number; heldBack: number };
   ok: boolean;
   dryRun: boolean;
   sources: {
@@ -534,6 +546,14 @@ export interface ExternalSourceUpdateResponse {
     oldCommit: string | null;
     newCommit: string | null;
     advanced: boolean;
+    checks: {
+      name: string;
+      status: "up_to_date" | "update_available" | "source_missing" | "source_gone" | "error" | "unknown" | "unsupported";
+      locked: string | null;
+      remote: string | null;
+      actions: ("retry" | "update" | "review_local")[];
+      copies: { key: string; localChanged: boolean; state: string }[];
+    }[];
     changedFiles: string[];
     skills: string[];
     targets: ExternalTargetMutation[];

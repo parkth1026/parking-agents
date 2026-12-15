@@ -3,6 +3,7 @@
  * 与 scripts/skill-links.mjs 保持独立，确保 upstream-sync 的 generatorHash 零漂移。
  */
 
+import { isDeepStrictEqual } from "node:util";
 import { copyBatch } from "./skill-install-batch.mjs";
 import { resolveSkillDir } from "./skill-install-copy.mjs";
 import {
@@ -535,6 +536,12 @@ export function executeRoutedSkillPlan({
   const derived = agents?.length ? deriveWriteTargets(agents, home) : [];
   const byKey = new Map(derived.map(t => [t.key, t]));
   const locations = verb === "uninstall" ? resolveAllUniqueLocations(home) : derived;
+  if (!dryRun && previews !== undefined && verb !== "uninstall") {
+    const current = executeRoutedSkillPlan({ verb, agents, skills, set, onlyKeys, dryRun: true, home, repoRoot: wsRoot });
+    if (!isDeepStrictEqual(current.previews, previews)) {
+      throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
+    }
+  }
   const targets = [], restore = [], cache = new Map();
   for (const t of locations) {
     if (onlyKeySet && !onlyKeySet.has(t.key)) continue;
