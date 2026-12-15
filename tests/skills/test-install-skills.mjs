@@ -16,10 +16,13 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { emitKeypressEvents } from "node:readline";
+import { PassThrough, Writable } from "node:stream";
 import {
   AGENTS,
   SKILL_LOCATIONS,
 } from "../../scripts/agent-registry.mjs";
+import * as clack from "../../scripts/vendor/clack-prompts.mjs";
 import {
   installSkills,
   resolveTargetKeys,
@@ -50,6 +53,68 @@ const expect = (cond, msg) => {
   if (!cond) fail(msg);
 };
 const isLink = (p) => lstatSync(p).isSymbolicLink();
+
+// --- vendor bundle contract: every clack.* used by installers must be exported ---
+{
+  const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts");
+  for (const name of ["install-skills.mjs", "uninstall-skills.mjs"]) {
+    const src = readFileSync(join(scriptsDir, name), "utf8");
+    for (const match of src.matchAll(/\bclack\.([A-Za-z_$][\w$]*)/g)) {
+      const member = match[1];
+      expect(member in clack, `${name} uses clack.${member}, missing from scripts/vendor/clack-prompts.mjs`);
+    }
+  }
+  expect(typeof clack.multiselect === "function", "clack.multiselect must be exported");
+}
+
+// --- multiselect behavior under fake TTY: initial values, toggle, confirm ---
+{
+  const input = new PassThrough();
+  input.isTTY = true;
+  input.setRawMode = () => {};
+  let rendered = "";
+  const output = new Writable({
+    write(chunk, _enc, cb) {
+      rendered += String(chunk);
+      cb();
+    },
+  });
+  output.columns = 80;
+  output.rows = 24;
+  emitKeypressEvents(input);
+  const waitRender = async (prevLen) => {
+    for (let i = 0; i < 200 && rendered.length === prevLen; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return rendered.length;
+  };
+  try {
+    const promptPromise = clack.multiselect({
+      message: "选择目标",
+      input,
+      output,
+      options: [
+        { value: "a", label: "A" },
+        { value: "b", label: "B" },
+        { value: "c", label: "C" },
+      ],
+      initialValues: ["a"],
+    });
+    let len = await waitRender(0);
+    input.write("\x1b[B"); // down to b
+    len = await waitRender(len);
+    input.write(" "); // toggle b
+    len = await waitRender(len);
+    input.write("\r"); // confirm
+    const picked = await promptPromise;
+    expect(
+      Array.isArray(picked) && picked.join(",") === "a,b",
+      `multiselect should keep initial a and toggle b (got: ${JSON.stringify(picked)})`,
+    );
+  } finally {
+    input.destroy();
+  }
+}
 
 const root = mkdtempSync(join(tmpdir(), "install-skills-test-"));
 

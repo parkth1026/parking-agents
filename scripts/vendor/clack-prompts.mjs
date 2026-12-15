@@ -28,9 +28,65 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/sisteransi/src/index.js
+// node_modules/@clack/core/node_modules/sisteransi/src/index.js
 var require_src = __commonJS({
-  "node_modules/sisteransi/src/index.js"(exports, module) {
+  "node_modules/@clack/core/node_modules/sisteransi/src/index.js"(exports, module) {
+    "use strict";
+    var ESC2 = "\x1B";
+    var CSI2 = `${ESC2}[`;
+    var beep = "\x07";
+    var cursor3 = {
+      to(x, y) {
+        if (!y) return `${CSI2}${x + 1}G`;
+        return `${CSI2}${y + 1};${x + 1}H`;
+      },
+      move(x, y) {
+        let ret = "";
+        if (x < 0) ret += `${CSI2}${-x}D`;
+        else if (x > 0) ret += `${CSI2}${x}C`;
+        if (y < 0) ret += `${CSI2}${-y}A`;
+        else if (y > 0) ret += `${CSI2}${y}B`;
+        return ret;
+      },
+      up: (count = 1) => `${CSI2}${count}A`,
+      down: (count = 1) => `${CSI2}${count}B`,
+      forward: (count = 1) => `${CSI2}${count}C`,
+      backward: (count = 1) => `${CSI2}${count}D`,
+      nextLine: (count = 1) => `${CSI2}E`.repeat(count),
+      prevLine: (count = 1) => `${CSI2}F`.repeat(count),
+      left: `${CSI2}G`,
+      hide: `${CSI2}?25l`,
+      show: `${CSI2}?25h`,
+      save: `${ESC2}7`,
+      restore: `${ESC2}8`
+    };
+    var scroll = {
+      up: (count = 1) => `${CSI2}S`.repeat(count),
+      down: (count = 1) => `${CSI2}T`.repeat(count)
+    };
+    var erase3 = {
+      screen: `${CSI2}2J`,
+      up: (count = 1) => `${CSI2}1J`.repeat(count),
+      down: (count = 1) => `${CSI2}J`.repeat(count),
+      line: `${CSI2}2K`,
+      lineEnd: `${CSI2}K`,
+      lineStart: `${CSI2}1K`,
+      lines(count) {
+        let clear = "";
+        for (let i2 = 0; i2 < count; i2++)
+          clear += this.line + (i2 < count - 1 ? cursor3.up() : "");
+        if (count)
+          clear += cursor3.left;
+        return clear;
+      }
+    };
+    module.exports = { cursor: cursor3, scroll, erase: erase3, beep };
+  }
+});
+
+// node_modules/@clack/prompts/node_modules/sisteransi/src/index.js
+var require_src2 = __commonJS({
+  "node_modules/@clack/prompts/node_modules/sisteransi/src/index.js"(exports, module) {
     "use strict";
     var ESC2 = "\x1B";
     var CSI2 = `${ESC2}[`;
@@ -90,17 +146,6 @@ import * as l from "node:readline";
 import l__default from "node:readline";
 
 // node_modules/fast-string-truncated-width/dist/utils.js
-var getCodePointsLength = /* @__PURE__ */ (() => {
-  const SURROGATE_PAIR_RE = /[\uD800-\uDBFF][\uDC00-\uDFFF]/g;
-  return (input) => {
-    let surrogatePairsNr = 0;
-    SURROGATE_PAIR_RE.lastIndex = 0;
-    while (SURROGATE_PAIR_RE.test(input)) {
-      surrogatePairsNr += 1;
-    }
-    return input.length - surrogatePairsNr;
-  };
-})();
 var isFullWidth = (x) => {
   return x === 12288 || x >= 65281 && x <= 65376 || x >= 65504 && x <= 65510;
 };
@@ -111,7 +156,7 @@ var isWideNotCJKTNotEmoji = (x) => {
 // node_modules/fast-string-truncated-width/dist/index.js
 var ANSI_RE = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]|\u001b\]8;[^;]*;.*?(?:\u0007|\u001b\u005c)/y;
 var CONTROL_RE = /[\x00-\x08\x0A-\x1F\x7F-\x9F]{1,1000}/y;
-var CJKT_WIDE_RE = /(?:(?![\uFF61-\uFF9F\uFF00-\uFFEF])[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Tangut}]){1,1000}/yu;
+var CJKT_WIDE_RE = /(?:(?![\uFF61-\uFF9F\uFF00-\uFFEF])[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Tangut}])/yu;
 var TAB_RE = /\t{1,1000}/y;
 var EMOJI_RE = /[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,3}\u{E007F}|(?:\p{Emoji}\uFE0F\u20E3?|\p{Emoji_Modifier_Base}\p{Emoji_Modifier}?|\p{Emoji_Presentation})(?:\u200D(?:\p{Emoji_Modifier_Base}\p{Emoji_Modifier}?|\p{Emoji_Presentation}|\p{Emoji}\uFE0F\u20E3?))*/yu;
 var LATIN_RE = /(?:[\x20-\x7E\xA0-\xFF](?!\uFE0F)){1,1000}/y;
@@ -129,12 +174,12 @@ var getStringTruncatedWidth = (input, truncationOptions = {}, widthOptions = {})
   const REGULAR_WIDTH = widthOptions.regularWidth ?? 1;
   const WIDE_WIDTH = widthOptions.wideWidth ?? FULL_WIDTH_WIDTH;
   const PARSE_BLOCKS = [
-    [LATIN_RE, REGULAR_WIDTH],
-    [ANSI_RE, ANSI_WIDTH],
-    [CONTROL_RE, CONTROL_WIDTH],
-    [TAB_RE, TAB_WIDTH],
-    [EMOJI_RE, EMOJI_WIDTH],
-    [CJKT_WIDE_RE, WIDE_WIDTH]
+    [LATIN_RE, REGULAR_WIDTH, false],
+    [ANSI_RE, ANSI_WIDTH, false],
+    [CONTROL_RE, CONTROL_WIDTH, false],
+    [TAB_RE, TAB_WIDTH, false],
+    [EMOJI_RE, EMOJI_WIDTH, true],
+    [CJKT_WIDE_RE, WIDE_WIDTH, true]
   ];
   let indexPrev = 0;
   let index = 0;
@@ -176,10 +221,10 @@ var getStringTruncatedWidth = (input, truncationOptions = {}, widthOptions = {})
       break outer;
     }
     for (let i2 = 0, l2 = PARSE_BLOCKS.length; i2 < l2; i2++) {
-      const [BLOCK_RE, BLOCK_WIDTH] = PARSE_BLOCKS[i2];
+      const [BLOCK_RE, BLOCK_WIDTH, BLOCK_IS_SINGULAR] = PARSE_BLOCKS[i2];
       BLOCK_RE.lastIndex = index;
       if (BLOCK_RE.test(input)) {
-        lengthExtra = BLOCK_RE === CJKT_WIDE_RE ? getCodePointsLength(input.slice(index, BLOCK_RE.lastIndex)) : BLOCK_RE === EMOJI_RE ? 1 : BLOCK_RE.lastIndex - index;
+        lengthExtra = BLOCK_IS_SINGULAR ? 1 : BLOCK_RE.lastIndex - index;
         widthExtra = lengthExtra * BLOCK_WIDTH;
         if (width + widthExtra > truncationLimit) {
           truncationIndex = Math.min(truncationIndex, index + Math.floor((truncationLimit - width) / BLOCK_WIDTH));
@@ -528,8 +573,8 @@ function block({
       return;
     }
     if (!o) return;
-    const i2 = a2 === "return" ? 0 : -1, m = a2 === "return" ? -1 : 0;
-    l.moveCursor(r2, i2, m, () => {
+    const i2 = a2 === "return" ? 0 : -1, m2 = a2 === "return" ? -1 : 0;
+    l.moveCursor(r2, i2, m2, () => {
       l.clearLine(r2, 1, () => {
         e.once("keypress", n3);
       });
@@ -547,9 +592,9 @@ function wrapTextWithPrefix(e, r2, o, t2 = o, s = o, n3) {
     hard: true,
     trim: false
   }).split(`
-`).map((c2, i2, m) => {
+`).map((c2, i2, m2) => {
     const d = n3 ? n3(c2, i2) : c2;
-    return i2 === 0 ? `${t2}${d}` : i2 === m.length - 1 ? `${s}${d}` : `${o}${d}`;
+    return i2 === 0 ? `${t2}${d}` : i2 === m2.length - 1 ? `${s}${d}` : `${o}${d}`;
   }).join(`
 `);
 }
@@ -746,6 +791,56 @@ var r = class extends V {
     });
   }
 };
+var a = class extends V {
+  options;
+  cursor = 0;
+  get _value() {
+    return this.options[this.cursor]?.value;
+  }
+  get _enabledOptions() {
+    return this.options.filter((e) => e.disabled !== true);
+  }
+  toggleAll() {
+    const e = this._enabledOptions, i2 = this.value !== void 0 && this.value.length === e.length;
+    this.value = i2 ? [] : e.map((t2) => t2.value);
+  }
+  toggleInvert() {
+    const e = this.value;
+    if (!e)
+      return;
+    const i2 = this._enabledOptions.filter((t2) => !e.includes(t2.value));
+    this.value = i2.map((t2) => t2.value);
+  }
+  toggleValue() {
+    this.value === void 0 && (this.value = []);
+    const e = this.value.includes(this._value);
+    this.value = e ? this.value.filter((i2) => i2 !== this._value) : [...this.value, this._value];
+  }
+  constructor(e) {
+    super(e, false), this.options = e.options, this.value = [...e.initialValues ?? []];
+    const i2 = Math.max(
+      this.options.findIndex(({ value: t2 }) => t2 === e.cursorAt),
+      0
+    );
+    this.cursor = this.options[i2]?.disabled ? findCursor(i2, 1, this.options) : i2, this.on("key", (t2, l2) => {
+      l2.name === "a" && this.toggleAll(), l2.name === "i" && this.toggleInvert();
+    }), this.on("cursor", (t2) => {
+      switch (t2) {
+        case "left":
+        case "up":
+          this.cursor = findCursor(this.cursor, -1, this.options);
+          break;
+        case "down":
+        case "right":
+          this.cursor = findCursor(this.cursor, 1, this.options);
+          break;
+        case "space":
+          this.toggleValue();
+          break;
+      }
+    });
+  }
+};
 var n$1 = class n extends V {
   options;
   cursor = 0;
@@ -778,7 +873,7 @@ var n$1 = class n extends V {
 // node_modules/@clack/prompts/dist/index.mjs
 import { styleText, stripVTControlCharacters } from "node:util";
 import process$1 from "node:process";
-var import_sisteransi2 = __toESM(require_src(), 1);
+var import_sisteransi2 = __toESM(require_src2(), 1);
 function isUnicodeSupported() {
   if (process$1.platform !== "win32") {
     return process$1.env.TERM !== "linux";
@@ -847,13 +942,13 @@ var I = (l2, e, w, p, b, C2 = false) => {
   let r2 = e, O = 0;
   if (C2)
     for (let i2 = p - 1; i2 >= w; i2--) {
-      const m = l2[i2];
-      if (m && (r2 -= m.length), O++, r2 <= b) break;
+      const m2 = l2[i2];
+      if (m2 && (r2 -= m2.length), O++, r2 <= b) break;
     }
   else
     for (let i2 = w; i2 < p; i2++) {
-      const m = l2[i2];
-      if (m && (r2 -= m.length), O++, r2 <= b) break;
+      const m2 = l2[i2];
+      if (m2 && (r2 -= m2.length), O++, r2 <= b) break;
     }
   return { lineCount: r2, removals: O };
 };
@@ -866,7 +961,7 @@ var limitOptions = ({
   columnPadding: C2 = 0,
   rowPadding: r2 = 4
 }) => {
-  const i2 = getColumns(p) - C2, m = getRows(p), M = styleText("dim", "..."), v = Math.max(m - r2, 0), a2 = Math.max(Math.min(b, v), 5);
+  const i2 = getColumns(p) - C2, m2 = getRows(p), M = styleText("dim", "..."), v = Math.max(m2 - r2, 0), a2 = Math.max(Math.min(b, v), 5);
   let f = 0;
   l2 >= a2 - 3 && (f = Math.max(
     Math.min(l2 - a2 + 3, e.length - a2),
@@ -954,11 +1049,118 @@ var MULTISELECT_INSTRUCTIONS = [
   `${styleText("dim", "Space:")} select`,
   `${styleText("dim", "Enter:")} confirm`
 ];
+var m = (i2, u3) => i2.split(`
+`).map((d) => u3(d)).join(`
+`);
+var multiselect = (i2) => {
+  const u3 = (t2, a2) => {
+    const r2 = t2.label ?? String(t2.value);
+    return a2 === "disabled" ? `${styleText("gray", S_CHECKBOX_INACTIVE)} ${m(r2, (o) => styleText(["strikethrough", "gray"], o))}${t2.hint ? ` ${styleText("dim", `(${t2.hint ?? "disabled"})`)}` : ""}` : a2 === "active" ? `${styleText("cyan", S_CHECKBOX_ACTIVE)} ${r2}${t2.hint ? ` ${styleText("dim", `(${t2.hint})`)}` : ""}` : a2 === "selected" ? `${styleText("green", S_CHECKBOX_SELECTED)} ${m(r2, (o) => styleText("dim", o))}${t2.hint ? ` ${styleText("dim", `(${t2.hint})`)}` : ""}` : a2 === "cancelled" ? `${m(r2, (o) => styleText(["strikethrough", "dim"], o))}` : a2 === "active-selected" ? `${styleText("green", S_CHECKBOX_SELECTED)} ${r2}${t2.hint ? ` ${styleText("dim", `(${t2.hint})`)}` : ""}` : a2 === "submitted" ? `${m(r2, (o) => styleText("dim", o))}` : `${styleText("dim", S_CHECKBOX_INACTIVE)} ${m(r2, (o) => styleText("dim", o))}`;
+  }, d = i2.required ?? true, v = i2.showInstructions ?? true;
+  return new a({
+    options: i2.options,
+    signal: i2.signal,
+    input: i2.input,
+    output: i2.output,
+    initialValues: i2.initialValues,
+    required: d,
+    cursorAt: i2.cursorAt,
+    validate(t2) {
+      if (d && (t2 === void 0 || t2.length === 0))
+        return `Please select at least one option.
+${styleText(
+          "reset",
+          styleText(
+            "dim",
+            `Press ${styleText(["gray", "bgWhite", "inverse"], " space ")} to select, ${styleText(
+              "gray",
+              styleText("bgWhite", styleText("inverse", " enter "))
+            )} to submit`
+          )
+        )}`;
+    },
+    render() {
+      const t2 = i2.withGuide ?? settings.withGuide, a2 = wrapTextWithPrefix(
+        i2.output,
+        i2.message,
+        t2 ? `${symbolBar(this.state)}  ` : "",
+        `${symbol(this.state)}  `
+      ), r2 = `${t2 ? `${styleText("gray", S_BAR)}
+` : ""}${a2}
+`, o = this.value ?? [], p = (n3, l2) => {
+        if (n3.disabled)
+          return u3(n3, "disabled");
+        const s = o.includes(n3.value);
+        return l2 && s ? u3(n3, "active-selected") : s ? u3(n3, "selected") : u3(n3, l2 ? "active" : "inactive");
+      };
+      switch (this.state) {
+        case "submit": {
+          const n3 = this.options.filter(({ value: s }) => o.includes(s)).map((s) => u3(s, "submitted")).join(styleText("dim", ", ")) || styleText("dim", "none"), l2 = wrapTextWithPrefix(
+            i2.output,
+            n3,
+            t2 ? `${styleText("gray", S_BAR)}  ` : ""
+          );
+          return `${r2}${l2}`;
+        }
+        case "cancel": {
+          const n3 = this.options.filter(({ value: s }) => o.includes(s)).map((s) => u3(s, "cancelled")).join(styleText("dim", ", "));
+          if (n3.trim() === "")
+            return `${r2}${styleText("gray", S_BAR)}`;
+          const l2 = wrapTextWithPrefix(
+            i2.output,
+            n3,
+            t2 ? `${styleText("gray", S_BAR)}  ` : ""
+          );
+          return `${r2}${l2}${t2 ? `
+${styleText("gray", S_BAR)}` : ""}`;
+        }
+        case "error": {
+          const n3 = t2 ? `${styleText("yellow", S_BAR)}  ` : "", l2 = this.error.split(`
+`).map(
+            ($, C2) => C2 === 0 ? `${t2 ? `${styleText("yellow", S_BAR_END)}  ` : ""}${styleText("yellow", $)}` : `   ${$}`
+          ).join(`
+`), s = r2.split(`
+`).length, h2 = l2.split(`
+`).length + 1;
+          return `${r2}${n3}${limitOptions({
+            output: i2.output,
+            options: this.options,
+            cursor: this.cursor,
+            maxItems: i2.maxItems,
+            columnPadding: n3.length,
+            rowPadding: s + h2,
+            style: p
+          }).join(`
+${n3}`)}
+${l2}
+`;
+        }
+        default: {
+          const n3 = t2 ? `${styleText("cyan", S_BAR)}  ` : "", l2 = r2.split(`
+`).length, s = v ? formatInstructionFooter(MULTISELECT_INSTRUCTIONS, t2) : t2 ? [styleText("cyan", S_BAR_END)] : [], h2 = s.join(`
+`), $ = s.length + 1;
+          return `${r2}${n3}${limitOptions({
+            output: i2.output,
+            options: this.options,
+            cursor: this.cursor,
+            maxItems: i2.maxItems,
+            columnPadding: n3.length,
+            rowPadding: l2 + $,
+            style: p
+          }).join(`
+${n3}`)}
+${h2}
+`;
+        }
+      }
+    }
+  }).prompt();
+};
 var log = {
   message: (s = [], {
     symbol: e = styleText("gray", S_BAR),
     secondarySymbol: r2 = styleText("gray", S_BAR),
-    output: m = process.stdout,
+    output: m2 = process.stdout,
     spacing: l2 = 1,
     withGuide: c2
   } = {}) => {
@@ -973,7 +1175,7 @@ var log = {
       for (const p of y)
         p.length > 0 ? t2.push(`${u3}${p}`) : t2.push(o ? r2 : "");
     }
-    m.write(`${t2.join(`
+    m2.write(`${t2.join(`
 `)}
 `);
   },
@@ -1027,13 +1229,13 @@ var C = (o, e, s) => {
 var note = (o = "", e = "", s) => {
   const a2 = s?.output ?? process$1.stdout, i2 = s?.withGuide ?? settings.withGuide, c2 = s?.format ?? W$1, g = ["", ...C(o, getColumns(a2) - 6, c2).split(`
 `).map(c2), ""], n3 = dist_default2(e), t2 = Math.max(
-    g.reduce((m, F) => {
+    g.reduce((m2, F) => {
       const O = dist_default2(F);
-      return O > m ? O : m;
+      return O > m2 ? O : m2;
     }, 0),
     n3
   ) + 2, h2 = g.map(
-    (m) => `${styleText("gray", S_BAR)}  ${m}${" ".repeat(t2 - dist_default2(m))}${styleText("gray", S_BAR)}`
+    (m2) => `${styleText("gray", S_BAR)}  ${m2}${" ".repeat(t2 - dist_default2(m2))}${styleText("gray", S_BAR)}`
   ).join(`
 `), T = i2 ? `${styleText("gray", S_BAR)}
 ` : "", l$1 = i2 ? S_CONNECT_LEFT : S_CORNER_BOTTOM_LEFT;
@@ -1056,7 +1258,7 @@ var spinner = ({
   errorMessage: O,
   frames: E = unicode ? ["\u25D2", "\u25D0", "\u25D3", "\u25D1"] : ["\u2022", "o", "O", "0"],
   delay: F = unicode ? 80 : 120,
-  signal: m,
+  signal: m2,
   ...I2
 } = {}) => {
   const u3 = isCI();
@@ -1065,9 +1267,9 @@ var spinner = ({
     const r2 = e > 1 ? O ?? settings.messages.error : G ?? settings.messages.cancel;
     S = e === 1, d && (a2(r2, e), S && typeof h2 == "function" && h2());
   }, f = () => g(2), i2 = () => g(1), A = () => {
-    process.on("uncaughtExceptionMonitor", f), process.on("unhandledRejection", f), process.on("SIGINT", i2), process.on("SIGTERM", i2), process.on("exit", g), m && m.addEventListener("abort", i2);
+    process.on("uncaughtExceptionMonitor", f), process.on("unhandledRejection", f), process.on("SIGINT", i2), process.on("SIGTERM", i2), process.on("exit", g), m2 && m2.addEventListener("abort", i2);
   }, H = () => {
-    process.removeListener("uncaughtExceptionMonitor", f), process.removeListener("unhandledRejection", f), process.removeListener("SIGINT", i2), process.removeListener("SIGTERM", i2), process.removeListener("exit", g), m && m.removeEventListener("abort", i2);
+    process.removeListener("uncaughtExceptionMonitor", f), process.removeListener("unhandledRejection", f), process.removeListener("SIGINT", i2), process.removeListener("SIGTERM", i2), process.removeListener("exit", g), m2 && m2.removeEventListener("abort", i2);
   }, y = () => {
     if (p === void 0) return;
     u3 && n3.write(`
@@ -1141,11 +1343,11 @@ var c = (t2, o) => t2.includes(`
 `).map((d) => o(d)).join(`
 `) : o(t2);
 var select = (t2) => {
-  const o = (n3, m) => {
+  const o = (n3, m2) => {
     if (n3 === void 0)
       return "";
     const s = n3.label ?? String(n3.value);
-    switch (m) {
+    switch (m2) {
       case "disabled":
         return `${styleText("gray", S_RADIO_INACTIVE)} ${c(s, (i2) => styleText("gray", i2))}${n3.hint ? ` ${styleText("dim", `(${n3.hint ?? "disabled"})`)}` : ""}`;
       case "selected":
@@ -1165,11 +1367,11 @@ var select = (t2) => {
     output: t2.output,
     initialValue: t2.initialValue,
     render() {
-      const n3 = t2.withGuide ?? settings.withGuide, m = `${symbol(this.state)}  `, s = `${symbolBar(this.state)}  `, i2 = wrapTextWithPrefix(
+      const n3 = t2.withGuide ?? settings.withGuide, m2 = `${symbol(this.state)}  `, s = `${symbolBar(this.state)}  `, i2 = wrapTextWithPrefix(
         t2.output,
         t2.message,
         s,
-        m
+        m2
       ), u3 = `${n3 ? `${styleText("gray", S_BAR)}
 ` : ""}${i2}
 `;
@@ -1219,6 +1421,7 @@ export {
   intro,
   isCancel,
   log,
+  multiselect,
   note,
   outro,
   select,
