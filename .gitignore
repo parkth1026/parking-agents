@@ -132,3 +132,4 @@ skills/third-party/anti-ai-writing-kit-zh/**/skill-customized.md
 # Playwright local run artifacts inside apps/skill-manager
 /apps/skill-manager/test-results/
 /apps/skill-manager/playwright-report/
+/.aes-workflow
