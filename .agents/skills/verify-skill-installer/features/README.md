@@ -5,3 +5,4 @@
 1. [预览按名安装](preview.md)
 2. [安装并从目标位置读取技能](install.md)
 3. [卸载并核对外部目录](uninstall.md)
+4. [交互式安装（TUI）](tui-install.md)
