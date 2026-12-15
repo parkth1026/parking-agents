@@ -645,6 +645,11 @@
         <div class="grades-content open" id="history-content"></div>
       </div>
 
+      <details class="section" id="other-previous-outputs" hidden>
+        <summary class="section-header">上轮其他评测产物</summary>
+        <ul class="section-body" id="other-previous-files"></ul>
+      </details>
+
       <!-- Prompt -->
       <div class="section">
         <div class="section-header">Prompt
@@ -1520,9 +1525,29 @@
     }
 
     // ---- Start ----
+    function renderOtherPreviousOutputs() {
+      const currentRuns = new Set(RUNS.map((run) => run.id));
+      const list = document.getElementById("other-previous-files");
+      for (const [id, files] of Object.entries(EMBEDDED_DATA.previous_outputs || {})) {
+        if (currentRuns.has(id)) continue;
+        for (const file of files) {
+          const item = document.createElement("li");
+          const link = document.createElement("a");
+          link.textContent = file.name;
+          link.download = file.name;
+          link.href = getDownloadUri(file);
+          link.setAttribute("aria-label", file.name + "，" + id.split("|").join(" / "));
+          item.append(id.split("|").join(" / ") + " · ", link);
+          list.appendChild(item);
+        }
+      }
+      document.getElementById("other-previous-outputs").hidden = !list.childElementCount;
+    }
+
     init();
     renderBenchmark();
     renderHistory();
+    renderOtherPreviousOutputs();
   </script>
 </body>
 </html>

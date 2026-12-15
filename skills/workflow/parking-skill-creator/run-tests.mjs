@@ -1399,6 +1399,27 @@ try {
   const html2 = readFileSync(join(root8, "review2.html"), "utf8");
   check("无 --history 时不嵌历史数据(旧行为不变)", st2.code === 0 && !html2.includes('"history"'));
 
+  const previousDir = join(root8, "iteration-0");
+  const previousOutput = join(previousDir, "eval-jia", "with_skill", "run-1", "outputs");
+  mkdirSync(previousOutput, { recursive: true });
+  const previousName = "样稿 #1.key";
+  const previousPayload = Buffer.alloc(64 * 1024, 42);
+  writeFileSync(join(previousOutput, previousName), previousPayload);
+  writeFileSync(join(previousDir, "feedback.json"), JSON.stringify({
+    reviews: [{ eval: "eval-jia", config: "with_skill", run: "run-1", comment: "保留上轮证据" }],
+  }));
+  const compareArgs = [join(root8, "iteration-1"), "--previous-workspace", previousDir];
+  const linkedReview = join(root8, "links.html");
+  const linked = viewer([...compareArgs, "--static", linkedReview]);
+  const linkedHtml = readFileSync(linkedReview, "utf8");
+  const previousHref = "./iteration-0/eval-jia/with_skill/run-1/outputs/" + encodeURIComponent(previousName);
+  check("评审页默认链接上轮文件并保留留言", linked.code === 0 && linkedHtml.includes(previousHref)
+    && linkedHtml.includes("保留上轮证据") && !linkedHtml.includes(previousPayload.toString("base64")));
+  const embeddedReview = join(root8, "embedded.html");
+  const embedded = viewer([...compareArgs, "--embed-previous-outputs", "--static", embeddedReview]);
+  check("评审页可显式嵌入上轮文件", embedded.code === 0
+    && readFileSync(embeddedReview, "utf8").includes(previousPayload.toString("base64")));
+
   // $-注入防护：嵌入数据含 $& / $' 时不得被当替换模式展开（页面不被截断、原文保留）
   const d9 = join(root8, "iteration-9", "eval-dollar", "with_skill", "run-1");
   mkdirSync(join(d9, "outputs"), { recursive: true });
@@ -1422,8 +1443,9 @@ try {
   const smoke = join(root8, "http-smoke.mjs");
   writeFileSync(smoke, `
 import { spawn } from "node:child_process";
-const [viewerPath, iterationPath, startPort] = process.argv.slice(2);
-const child = spawn(process.execPath, [viewerPath, iterationPath, "--port", startPort, "--no-open"], {
+const [viewerPath, iterationPath, startPort, previousDir] = process.argv.slice(2);
+const child = spawn(process.execPath, [viewerPath, iterationPath, "--port", startPort, "--no-open",
+  "--previous-workspace", previousDir], {
   stdio: ["ignore", "pipe", "pipe"],
 });
 let output = "";
@@ -1443,6 +1465,8 @@ try {
   const url = await ready;
   const page = await fetch(url);
   const pageText = await page.text();
+  const previousOutput = await fetch(url + "/api/previous-output/0");
+  const unknownOutput = await fetch(url + "/api/previous-output/99");
   const feedback = { reviews: [{ eval: "eval-jia", config: "with_skill", run: "run-1", comment: "ok" }], status: "complete" };
   const posted = await fetch(url + "/api/feedback", {
     method: "POST",
@@ -1453,6 +1477,9 @@ try {
   console.log(JSON.stringify({
     pageStatus: page.status,
     pageHasEmbeddedData: pageText.includes("EMBEDDED_DATA"),
+    previousStatus: previousOutput.status,
+    previousSize: (await previousOutput.arrayBuffer()).byteLength,
+    unknownStatus: unknownOutput.status,
     postStatus: posted.status,
     getStatus: readBack.status,
     feedback: await readBack.json(),
@@ -1461,12 +1488,15 @@ try {
   child.kill("SIGTERM");
 }
 ` , "utf8");
-  const http = runNode(smoke, [join(SCRIPTS, "..", "eval-viewer", "generate-review.mjs"), join(root8, "iteration-1"), "39991"]);
+  const http = runNode(smoke, [join(SCRIPTS, "..", "eval-viewer", "generate-review.mjs"),
+    join(root8, "iteration-1"), "39991", previousDir]);
   let httpResult = null;
   try { httpResult = JSON.parse(http.stdout.trim().split(/\r?\n/).pop()); } catch { /* assertion below reports failure */ }
   check("评审页: HTTP GET/POST feedback 闭环", http.code === 0 && httpResult?.pageStatus === 200
     && httpResult.pageHasEmbeddedData === true && httpResult.postStatus === 200 && httpResult.getStatus === 200
     && httpResult.feedback?.reviews?.[0]?.comment === "ok");
+  check("评审页: HTTP 按需下载上轮文件", httpResult?.previousStatus === 200
+    && httpResult.previousSize === previousPayload.length && httpResult.unknownStatus === 404);
 } finally {
   rmSync(root8, { recursive: true, force: true });
 }

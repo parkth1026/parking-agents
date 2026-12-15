@@ -17,8 +17,6 @@ description: 本机技能生产流水线——创建、校验、评测、迭代�
 - 「把这个技能打包」→ 直接进打包章节。
 - 用户只想聊聊不想跑评测？跟着走就是了，流程是骨架不是枷锁。
 
-与用户沟通按对方熟悉度调整措辞：「评测」「基准」直接用；「JSON」「断言」确认对方懂再用或顺手解释一句。
-
 ## 六步主线总览
 
 1. **理解意图与具体例子** — 问清技能做什么、何时触发、产出什么。
@@ -32,9 +30,8 @@ description: 本机技能生产流水线——创建、校验、评测、迭代�
 
 ## 副作用分层与确认
 
-- 读取、扫描和生成评测计划默认只读；报告写入 `docs/reports/` 或显式指定的 workspace。
-- `init-skill`、评测运行、viewer 启动、快照、history 追加和打包都会写文件；
-  执行前先列出绝对输出路径、将创建的文件和预计覆盖项，取得用户确认后再运行。
+- 应用户要求创建、测试、迭代或打包时，直接执行已授权的本地操作；评测新建轮次目录并报告落点。
+- 覆盖已有用户产物、外发资料或扩大范围前，确认新增操作。
 - 评测产物默认落在 skills 祖先父级的 `evals/<技能名>-workspace/` 或用户指定目录，不得写入技能扫描根；
   发现路径冲突、已有文件或 `SKILL.md` 影子文件时停止并报告，不覆盖、不自动清理。
 - 本技能可调用 subagent，但必须把技能路径、输入工件和产物目录显式传入；
@@ -126,7 +123,7 @@ PASS 但缺 `run-tests.mjs` 或 `references/design.md` 时给警告、SKILL.md �
 
 ### 6.1 解析低成本 profile，分批 spawn run
 
-评测配置叫 **gate**（= 产物目录名）。默认直接运行 `node scripts/resolve-eval-profile.mjs --host <codex|claude> --output <iteration-dir>/eval-profile.resolved.json` 解析随包 `economy`，不询问；只在用户显式覆盖、`strict` 缺模型或低成本候选不可用时询问，禁止静默继承高级模型。完整规则见 references/eval-models.md。gate 默认组合：
+评测配置叫 **gate**（= 产物目录名）。运行 `node scripts/resolve-eval-profile.mjs --host <codex|claude> --output <iteration-dir>/eval-profile.resolved.json` 解析随包 `economy`。「严格测试」提高验收强度，模型仍用默认值。只有显式选择 `strict` profile 才需指定模型。模型不可用时继续本地检查。模型规则见 references/eval-models.md。gate 默认组合：
 
 - 新建技能（建议默认）：`with_skill` + `without_skill`
 - 改进既有技能（建议默认）：`with_skill` + `old_skill` + `without_skill`；自定义例 `with_skill_no_refs`（不带 references 跑一组）——任意配置目录名聚合器都按名动态发现
@@ -226,7 +223,7 @@ node eval-viewer/generate-review.mjs <workspace>/iteration-<N> [--history <技�
 
 - 默认起 `http://127.0.0.1:3117`，端口被占自动换下一个空闲端口，Windows 下用 start 开浏览器，Ctrl+C 停。
 - `--port` 必须是 1~65535 的整数；非法端口退出码 2，避免 NaN 或越界端口把服务器变成未处理异常。
-- 迭代 ≥2 加 `--previous-workspace <workspace>/iteration-<N-1>`，页面会出现上轮输出与留言的折叠对照。
+- 迭代 ≥2 加 `--previous-workspace <workspace>/iteration-<N-1>`，保留上轮留言和原产物链接。静态页的原产物链接依赖评测文件位置。需要把旧文件一起嵌入并预览时加 `--embed-previous-outputs`。
 - 加 `--history <技能目录>` 读 `history.json`：评审页顶部出现**历史轨迹**折叠区——历次评测 pass_rate/mean_ms/mean_tokens 表 + 本轮 vs 上轮 won/lost/tie + 逐 eval 明细（含 dropped），跨轮对比在评审页直接看。读不到 history.json 显示「无历史轨迹（首次评测）」不报错；不带该旗标则历史区不出现。标题技能名的优先级：`--skill-name` 显式 > history.json 的 skill 字段 > 目录名推断。
 - 本轮做过结构审查（6.5）时，Benchmark 页上方自动出现**结构审查建议卡片**（读 `<iteration>/structure-review.json`，带「仅建议 · 未执行」标记）。
 - 无浏览器/远程环境加 `--static <输出.html>`：单文件自包含，反馈改走对话（你按同结构手写 feedback.json）。
