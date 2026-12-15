@@ -645,6 +645,9 @@
     "scripts/result.mjs",
     "scripts/run.mjs"
   ],
+  "skills/pub/embodied-sim-uv": [
+    "SKILL.md"
+  ],
   "skills/pub/fix-codex": [
     "SKILL.md",
     "agents/openai.yaml",
