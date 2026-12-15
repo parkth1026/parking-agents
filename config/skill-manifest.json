@@ -817,7 +817,9 @@
   "skills/pub/rdm-cli": [
     "PROTOTYPE-226/inspect.mjs",
     "PROTOTYPE-226/migrate.mjs",
+    "PROTOTYPE-226/scan-upgrade-sql.mjs",
     "PROTOTYPE-226/verify-devo.mjs",
+    "PROTOTYPE-226/verify-gui.mjs",
     "SKILL.md",
     "agents/openai.yaml",
     "history.json",
