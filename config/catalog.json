@@ -211,7 +211,7 @@
     {
       "id": "friends-starter",
       "title": "朋友通用精选",
-      "blurb": "零门槛开箱组合：中文写作去 AI 腔、知识库、思维导图、流程图、网页 PPT、选购调研与日常协作必备。",
+      "blurb": "零门槛开箱组合：中文写作去 AI 腔、知识库、思维导图、流程图、图表幻灯片、选购调研与日常协作必备。",
       "skills": [
         "manage-skills",
         "ceo-copilot",
@@ -220,7 +220,7 @@
         "karpathy-llm-wiki",
         "mindmap",
         "drawio",
-        "guizang-ppt-skill",
+        "slides",
         "playwright-cli",
         "gh",
         "simplify",

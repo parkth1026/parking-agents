@@ -4,10 +4,10 @@
  */
 
 import { copyBatch } from "./skill-install-batch.mjs";
+import { resolveSkillDir } from "./skill-install-copy.mjs";
 import {
   existsSync,
   lstatSync,
-  readdirSync,
   readFileSync,
   readlinkSync,
   statSync,
@@ -16,10 +16,11 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import {
   SETS,
   declaredName,
-  discoverRepoSkills,
+  discoverSkills,
   repoRoot,
   repoSources,
 } from "./skill-links.mjs";
+import { discoverTier1RepoSpecs, resolveTier1RepoSkills } from "./skill-tier1-fetch.mjs";
 import {
   deriveWriteTargets,
   detectDuplicateReadRisks,
@@ -45,6 +46,55 @@ const ICON_MIME_BY_EXT = {
 
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400, code: "bad_request" });
+}
+
+export function effectiveRepoRoot(explicitRepoRoot = null) {
+  if (explicitRepoRoot) return resolve(explicitRepoRoot);
+  const envRoot = process.env.PARKING_AGENTS_REPO_ROOT?.trim();
+  if (envRoot) return resolve(envRoot);
+  return repoRoot;
+}
+
+/**
+ * Merge physical in-tree skills (`<repoRoot>/skills`) with locked Tier-1 / zero-mod skills
+ * (`config/upstream-skills.json` + `config/upstream-skills.lock.json` or `config/tier1-sources.json`)
+ * whose physical `skills/third-party/...` directory is absent on disk (#263).
+ */
+export function discoverAvailableRepoSkills({
+  repoRoot: explicitRepoRoot = null,
+  home = userHome(),
+  allowUnreachable = true,
+  onlyNames = null,
+} = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
+  const inTree = discoverSkills(join(wsRoot, "skills"));
+  const seen = new Set(inTree.map((s) => s.name));
+  const tier1 = resolveTier1RepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable,
+    onlyNames,
+  }).filter((s) => !seen.has(s.name));
+  return [...inTree, ...tier1];
+}
+
+export function listAvailableRepoSkillMeta({ repoRoot: explicitRepoRoot = null } = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
+  const inTree = discoverSkills(join(wsRoot, "skills"));
+  const seen = new Set(inTree.map((s) => s.name));
+  const tier1Specs = discoverTier1RepoSpecs({ repoRoot: wsRoot })
+    .filter((s) => !seen.has(s.name))
+    .map((s) => ({ name: s.name, category: s.category ?? "third-party", tier: 1 }));
+  return [...inTree, ...tier1Specs];
+}
+
+export function toResolvedRepoSkill(entry, { repoRoot: explicitRepoRoot = null } = {}) {
+  if (!entry) return null;
+  if (entry._resolvedSkill) return entry._resolvedSkill;
+  if (entry.delegated || entry.sourceError || (typeof entry.source === "string" && Number.isInteger(entry.tier))) {
+    return entry;
+  }
+  return resolveSkillDir(entry.dir, { name: entry.name, root: effectiveRepoRoot(explicitRepoRoot) });
 }
 
 /**
@@ -197,8 +247,19 @@ export function resolveSingleSkillIconFile(skillDir) {
   }
 }
 
-export function loadCatalog() {
-  const catalogPath = join(repoRoot, "config", "catalog.json");
+export function loadCatalog({ repoRoot: explicitRepoRoot = null } = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
+  const catalogPath = join(wsRoot, "config", "catalog.json");
+  if (!existsSync(catalogPath)) {
+    return {
+      suites: [],
+      categories: [],
+      recommended: { suiteIds: [], singleNames: [], skills: [] },
+      delegated: [],
+      presets: [],
+      overrides: {},
+    };
+  }
   const raw = JSON.parse(readFileSync(catalogPath, "utf8"));
   const suites = Array.isArray(raw.suites) ? raw.suites : [];
   const categories = Array.isArray(raw.categories) ? raw.categories : [];
@@ -265,8 +326,9 @@ function passesOpenaiYamlQualityGate({ shortDescription, isOwnSkill, fallbackDes
   return true;
 }
 
-export function buildEnrichedCatalogAndSkills({ home = userHome() } = {}) {
-  const rawCatalog = loadCatalog();
+export function buildEnrichedCatalogAndSkills({ home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
+  const rawCatalog = loadCatalog({ repoRoot: wsRoot });
   const catalog = {
     ...rawCatalog,
     delegated: resolveDelegatedSkills(home, rawCatalog.delegated),
@@ -281,8 +343,12 @@ export function buildEnrichedCatalogAndSkills({ home = userHome() } = {}) {
   }
   const recommendedSet = new Set(catalog.recommended.skills);
 
-  const skills = discoverRepoSkills().map((skill) => {
-    const relSource = relative(repoRoot, skill.dir).replace(/\\/g, "/");
+  const skills = discoverAvailableRepoSkills({ repoRoot: wsRoot, home, allowUnreachable: true }).map((skill) => {
+    const isTier1 = skill.tier === 1;
+    const relSource =
+      isTier1 && typeof skill.source === "string" && skill.source.startsWith("parking-agents:")
+        ? skill.source.slice("parking-agents:".length)
+        : relative(wsRoot, skill.dir).replace(/\\/g, "/");
     let description = null;
     let declared = null;
     try {
@@ -351,6 +417,7 @@ export function buildEnrichedCatalogAndSkills({ home = userHome() } = {}) {
       iconSource,
       _iconFile: iconFile,
       _declared: declared,
+      ...(isTier1 ? { _resolvedSkill: skill } : {}),
     };
   });
 
@@ -393,7 +460,9 @@ export function executeRoutedSkillPlan({
   onlyKeys = null,
   previews,
   home = userHome(),
+  repoRoot: explicitRepoRoot = null,
 } = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   if (!["install", "uninstall", "sync-set"].includes(verb)) {
     throw badRequest(`未知操作类型: ${verb}`);
   }
@@ -409,17 +478,15 @@ export function executeRoutedSkillPlan({
     }
   }
 
-  const allRepoSkills = discoverRepoSkills();
-  const repoSkillByName = new Map(
-    allRepoSkills.map((s) => [s.name, { ...s, normDir: normalizePathForCompare(s.dir) }]),
-  );
+  const allMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
+  const availableNameSet = new Set(allMeta.map((s) => s.name));
 
   let selectedSkillNames = [];
   if (verb === "sync-set") {
     if (!(set in SETS)) {
       throw badRequest(`未知套档: ${set}`);
     }
-    selectedSkillNames = filterSkillsBySet(allRepoSkills, set)
+    selectedSkillNames = filterSkillsBySet(allMeta, set)
       .map((s) => s.name)
       .sort();
   } else {
@@ -435,7 +502,7 @@ export function executeRoutedSkillPlan({
     });
     selectedSkillNames = [...new Set(normalizedInput)];
     if (verb === "install") {
-      const delegatedByName = new Map(loadCatalog().delegated.map((d) => [d.name, d]));
+      const delegatedByName = new Map(loadCatalog({ repoRoot: wsRoot }).delegated.map((d) => [d.name, d]));
       const delegatedHits = selectedSkillNames.map((n) => delegatedByName.get(n)).filter(Boolean);
       if (delegatedHits.length > 0) {
         throw badRequest(
@@ -444,12 +511,19 @@ export function executeRoutedSkillPlan({
             .join("；")}`,
         );
       }
-      const unknown = selectedSkillNames.filter((n) => !repoSkillByName.has(n));
+      const unknown = selectedSkillNames.filter((n) => !availableNameSet.has(n));
       if (unknown.length > 0) {
         throw badRequest(`未知技能: ${unknown.join(", ")}`);
       }
     }
   }
+
+  const allRepoSkills = discoverAvailableRepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable: true,
+    onlyNames: selectedSkillNames,
+  });
 
   const onlyKeySet = Array.isArray(onlyKeys) && onlyKeys.length > 0
     ? new Set(onlyKeys.map((k) => normalizeLocationKey(k)))
@@ -468,6 +542,7 @@ export function executeRoutedSkillPlan({
     const demand = byKey.get(t.key);
     const { restore: items, ...rows } = copyBatch({
       all: allRepoSkills, target: t.path, selected: selectedSkillNames, verb, dryRun, cache,
+      root: wsRoot,
       sweepRetired: verb === "sync-set",
       expected: !dryRun && previews !== undefined ? previews?.[t.key] ?? {} : undefined,
     });
@@ -481,7 +556,7 @@ export function executeRoutedSkillPlan({
     });
   }
   if (!dryRun && targets.every((t) => t.ok)) {
-    recordCliLocator({ repoRoot, home });
+    recordCliLocator({ repoRoot: wsRoot, home });
   }
   return {
     verb, set: verb === "sync-set" ? set : null, dryRun, skills: selectedSkillNames, targets,

@@ -15,7 +15,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -183,6 +183,22 @@ test("every manifest carrying a version is registered in .version-bump.json", ()
 // --- *.command launchers and .githooks/* must keep 100755 executable mode ----
 
 test("tracked *.command launchers and .githooks/* carry 100755 executable mode in git index", () => {
+	if (!existsSync(join(repoRoot, ".git"))) {
+		const expectedExecutables = [
+			"manage-skills.command",
+			"install-skills.command",
+			"uninstall-skills.command",
+			".githooks/pre-commit",
+		];
+		for (const rel of expectedExecutables) {
+			const abs = join(repoRoot, ...rel.split("/"));
+			assert.ok(existsSync(abs), `${rel} must exist in distribution`);
+			if (process.platform !== "win32") {
+				assert.notEqual(statSync(abs).mode & 0o111, 0, `${rel} must carry POSIX executable permission`);
+			}
+		}
+		return;
+	}
 	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command", ".githooks/*"], {
 		cwd: repoRoot,
 		encoding: "utf8",

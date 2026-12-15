@@ -29,14 +29,23 @@ import {
   userHome,
 } from "./agent-registry.mjs";
 import {
+  computeOperationPreviewDigest,
+  computeTargetSlotDigest,
   externalLibraryRoot,
   loadExternalSourcesRegistry,
   resolveExternalWriteTargets,
 } from "./skill-external-sources.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
 import { inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
-import { discoverRepoSkills, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
-import { isHostMetadata, isValidSkillEntryName } from "./skill-routing.mjs";
+import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
+import {
+  discoverAvailableRepoSkills,
+  effectiveRepoRoot,
+  isHostMetadata,
+  isValidSkillEntryName,
+  listAvailableRepoSkillMeta,
+  toResolvedRepoSkill,
+} from "./skill-routing.mjs";
 import { materializeTier1Skill, resolveTier1CacheRoot } from "./skill-tier1-fetch.mjs";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -133,9 +142,10 @@ export function saveCustomPresetsStore(store, { home = userHome() } = {}) {
 }
 
 function collectKnownSkillUniverse({ home = userHome(), repoRoot = defaultRepoRoot } = {}) {
-  const repoSkills = discoverRepoSkills();
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
+  const repoSkills = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
   const repoSet = new Set(repoSkills.map((s) => s.name));
-  const { delegated } = readCatalogForRepo(repoRoot);
+  const { delegated } = readCatalogForRepo(wsRoot);
   const delegatedByName = new Map(delegated.map((d) => [d.name, d]));
 
   const extReg = loadExternalSourcesRegistry({ home });
@@ -339,7 +349,7 @@ function materializeRegisteredExternalSkill({ record, sk, home, dryRun, tempCach
         sourceId: record.id,
         source: extSourceTag,
         url: record.url,
-        commit: record.commit,
+        commit: sk.commit ?? record.commit,
         subdir: sk.subdir ?? ".",
         files: sk.files ?? null,
         artifact: sk.artifact ?? null,
@@ -380,6 +390,7 @@ export function applyPreset({
   projectDir = null,
   sync = false,
   dryRun = false,
+  expectedPreview = null,
   home = userHome(),
   cwd = process.cwd(),
   repoRoot = defaultRepoRoot,
@@ -396,15 +407,16 @@ export function applyPreset({
     throw presetError(400, "dryRun 必须是布尔值", "bad_request");
   }
 
-  const allPresets = listPresets({ home, repoRoot });
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
+  const allPresets = listPresets({ home, repoRoot: wsRoot });
   const preset = allPresets.find((p) => p.id === cleanId);
   if (!preset) {
     throw presetError(404, `未找到预设: ${cleanId}`, "not_found");
   }
 
   const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
-  const allRepoSkills = discoverRepoSkills();
-  const repoByName = new Map(allRepoSkills.map((s) => [s.name, s]));
+  const allRepoMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
+  const repoMetaSet = new Set(allRepoMeta.map((s) => s.name));
   const extReg = loadExternalSourcesRegistry({ home });
   const extByName = new Map();
   for (const record of extReg.sources) {
@@ -415,7 +427,7 @@ export function applyPreset({
     }
   }
 
-  const missing = preset.skills.filter((n) => !repoByName.has(n) && !extByName.has(n));
+  const missing = preset.skills.filter((n) => !repoMetaSet.has(n) && !extByName.has(n));
   if (missing.length > 0) {
     throw presetError(
       400,
@@ -423,6 +435,15 @@ export function applyPreset({
       "bad_request",
     );
   }
+
+  const selectedBuiltinNames = preset.skills.filter((n) => repoMetaSet.has(n));
+  const allRepoSkills = discoverAvailableRepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable: true,
+    onlyNames: sync ? null : selectedBuiltinNames,
+  });
+  const repoByName = new Map(allRepoSkills.map((s) => [s.name, s]));
 
   const tempWorkRoot = dryRun ? mkdtempSync(join(tmpdir(), "pskills-preset-dry-")) : null;
   try {
@@ -453,6 +474,43 @@ export function applyPreset({
 
     const presetNameSet = new Set(preset.skills);
     const cache = new Map();
+
+    // Compute deterministic preview digest BEFORE any target mutation
+    const probeTarget = targetScope.targets[0]?.path ?? join(wsRoot, ".preview-probe");
+    const repoDigests = selectedRepoEntries
+      .map((entry) => {
+        const resolved = toResolvedRepoSkill(entry, { repoRoot: wsRoot });
+        const st = inspect(probeTarget, entry.name, resolved, cache, { root: wsRoot });
+        return [entry.name, resolved.source, st.publication?.artifact ?? st.publication?.error ?? null];
+      })
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const extDigests = resolvedExternalSkills
+      .map((ext) => [ext.name, ext.source, ext.sourceRef, ext.expectedArtifact])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const targetDigests = [...targetScope.targets]
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((loc) => {
+        const slotNames = new Set(preset.skills);
+        if (sync && existsSync(loc.path)) {
+          for (const e of readdirSync(loc.path)) {
+            if (!isHostMetadata(e)) slotNames.add(e);
+          }
+        }
+        return [loc.key, [...slotNames].sort().map((n) => computeTargetSlotDigest(loc.path, n))];
+      });
+    const preview = computeOperationPreviewDigest([
+      "preset-apply",
+      preset.id,
+      sync,
+      repoDigests,
+      extDigests,
+      targetDigests,
+    ]);
+
+    if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
+      throw presetError(409, "预览已变化，请重新预检后再确认", "conflict");
+    }
+
     const targetResults = [];
     let anyFailure = false;
 
@@ -464,7 +522,7 @@ export function applyPreset({
         verb: sync ? "sync-set" : "install",
         dryRun,
         cache,
-        root: repoRoot,
+        root: wsRoot,
         sweepRetired: sync,
         platform,
       });
@@ -524,7 +582,7 @@ export function applyPreset({
     }
 
     if (!dryRun && !anyFailure) {
-      recordCliLocator({ repoRoot, home });
+      recordCliLocator({ repoRoot: wsRoot, home });
     }
 
     return {
@@ -533,6 +591,7 @@ export function applyPreset({
       command: "preset-apply",
       dryRun,
       sync,
+      preview,
       preset: {
         id: preset.id,
         title: preset.title,

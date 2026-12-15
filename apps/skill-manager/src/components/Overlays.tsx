@@ -1734,7 +1734,10 @@ export function ExternalSourceSheet({
     setInstalling(true);
     setErrorMsg(null);
     try {
-      const res = await api.addExternalSource(buildPayload());
+      const res = await api.addExternalSource({
+        ...buildPayload(),
+        preview: preview.preview,
+      });
       setInstalledRes(res);
       await onApplied();
     } catch (err) {
@@ -2248,7 +2251,7 @@ export function PresetApplySheet({
   }, [preset.id, selectedAgents, syncMode, appliedRes]);
 
   const handleConfirm = async () => {
-    if (!preview) return;
+    if (!preview?.preview) return;
     setInstalling(true);
     setErrorMsg(null);
     try {
@@ -2257,6 +2260,7 @@ export function PresetApplySheet({
         agentIds: selectedAgents,
         sync: syncMode,
         dryRun: false,
+        preview: preview.preview,
       });
       setAppliedRes(res);
       await onApplied();
@@ -2511,11 +2515,14 @@ export function ProfileSheet({
   };
 
   const handleConfirmImport = async () => {
-    if (!importPreview || importPreview.blocked) return;
+    if (!importPreview || importPreview.blocked || !importPreview.preview) return;
     setImporting(true);
     setImportErr(null);
     try {
-      const res = await api.importProfile(buildImportPayload(false));
+      const res = await api.importProfile({
+        ...buildImportPayload(false),
+        preview: importPreview.preview,
+      });
       setImportedRes(res);
       await onApplied();
     } catch (err) {
@@ -2632,7 +2639,11 @@ export function ProfileSheet({
                       <AlertDescription>
                         {exportRes.excludedLocalItems.map((item) => (
                           <div key={`${item.kind}:${item.name}`}>
-                            <code className="path">{item.name}</code> ({item.kind})：{item.reason}
+                            <code className="path">
+                              {item.name}
+                              {item.count ? ` ×${item.count}` : ""}
+                            </code>{" "}
+                            ({item.kind})：{item.reason}
                           </div>
                         ))}
                       </AlertDescription>
@@ -2797,6 +2808,22 @@ export function ProfileSheet({
                         ))}
                       </div>
                     </div>
+                  )}
+
+                  {(importPreview.skippedBuiltins?.length ?? 0) > 0 && (
+                    <Alert variant="warning">
+                      <AlertTriangleIcon className="size-4" />
+                      <AlertTitle>
+                        已跳过 {importPreview.skippedBuiltins!.length} 个当前环境未收录的内置技能
+                      </AlertTitle>
+                      <AlertDescription>
+                        {importPreview.skippedBuiltins!.map((sk) => (
+                          <div key={sk.name}>
+                            <code className="path">{sk.name}</code>：{sk.reason}
+                          </div>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
                   )}
 
                   {importPreview.externalSources.length > 0 && (

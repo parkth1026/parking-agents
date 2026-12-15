@@ -43,7 +43,21 @@ if (categories.length === 0) {
 
 // Every category the named sets exclude must actually exist — otherwise
 // `--set default` silently stops excluding deprecated/in-progress.
+// In a stripped public share bundle (`publicBundle: true`), categories explicitly
+// omitted via `config/public-release.json` `privatePaths` (such as `skills/deprecated/`)
+// are intentionally absent by design.
+const releaseCfgPath = join(repoRoot, "config", "public-release.json");
+const releaseCfg = existsSync(releaseCfgPath) ? JSON.parse(readFileSync(releaseCfgPath, "utf8")) : null;
+const omittedCategoryDirs = new Set(
+	releaseCfg?.publicBundle === true
+		? (releaseCfg.privatePaths ?? [])
+				.map((p) => String(p).replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""))
+				.filter((p) => p.startsWith("skills/") && p.split("/").length === 2)
+				.map((p) => p.split("/")[1])
+		: []
+);
 for (const excluded of new Set(Object.values(SETS).flat())) {
+	if (omittedCategoryDirs.has(excluded)) continue;
 	if (!categories.includes(excluded)) {
 		fail(`category '${excluded}' is excluded by a named set but skills/${excluded}/ does not exist`);
 	}

@@ -80,6 +80,12 @@ function published(read, config, lock) {
 
 export function buildDeclarations(read) {
   const text = file => read(file).toString('utf8');
+  let isPublicBundle = false;
+  try {
+    isPublicBundle = JSON.parse(text('config/public-release.json'))?.publicBundle === true;
+  } catch {
+    isPublicBundle = false;
+  }
   const config = JSON.parse(text('config/upstream-skills.json'));
   const lock = JSON.parse(text('config/upstream-skills.lock.json'));
   const { byName, sources } = published(read, config, lock);
@@ -142,17 +148,19 @@ export function buildDeclarations(read) {
     add('catalog', catalogFile, source, names);
   }
 
-  const verify = text(verifier);
-  const checks = verify.match(/const thirdPartyChecks\s*=\s*\[([\s\S]*?)\n\s*\];/)?.[1];
-  requireFact(checks, 'Missing thirdPartyChecks in ' + verifier);
-  const samples = JSON.parse('[' + checks.replace(/,\s*$/, '') + ']');
-  requireFact(samples.length > 0 && new Set(samples.map(([name]) => name)).size === samples.length,
-    'Missing or duplicate installer test sample: ' + verifier);
-  for (const [name, segments] of samples) {
-    const source = segments[0];
-    const dir = byName.get(name)?.dir;
-    requireFact(dir === 'skills/third-party/' + segments.join('/'), 'Installer test path mismatch: ' + name);
-    add('test', verifier, source, [name], name === 'shadcn' ? [dir + '/agents/openai.yaml'] : name === 'ssh-easy-link' ? [dir + '/dist/ssh-easy-link.exe', dir + '/dist/ssh-easy-link-linux-x64', dir + '/dist/ssh-easy-link-darwin-arm64'] : []);
+  if (!isPublicBundle) {
+    const verify = text(verifier);
+    const checks = verify.match(/const thirdPartyChecks\s*=\s*\[([\s\S]*?)\n\s*\];/)?.[1];
+    requireFact(checks, 'Missing thirdPartyChecks in ' + verifier);
+    const samples = JSON.parse('[' + checks.replace(/,\s*$/, '') + ']');
+    requireFact(samples.length > 0 && new Set(samples.map(([name]) => name)).size === samples.length,
+      'Missing or duplicate installer test sample: ' + verifier);
+    for (const [name, segments] of samples) {
+      const source = segments[0];
+      const dir = byName.get(name)?.dir;
+      requireFact(dir === 'skills/third-party/' + segments.join('/'), 'Installer test path mismatch: ' + name);
+      add('test', verifier, source, [name], name === 'shadcn' ? [dir + '/agents/openai.yaml'] : name === 'ssh-easy-link' ? [dir + '/dist/ssh-easy-link.exe', dir + '/dist/ssh-easy-link-linux-x64', dir + '/dist/ssh-easy-link-darwin-arm64'] : []);
+    }
   }
   const shadcn = byName.get('shadcn')?.dir;
   requireFact(shadcn && text(apiTest).includes('skill-icon?name=shadcn'), 'Missing icon test: ' + apiTest);
@@ -171,8 +179,11 @@ export function buildDeclarations(read) {
     files: ['skills/engineering/tdd/SKILL.md', 'skills/productivity/teach/SKILL.md'],
     reason: '读取指定外部仓库的真实历史，在临时目录重建，不要求仓内副本。'
   }];
-  for (const entry of excluded) read(entry.path);
-  return { manifest: { schemaVersion: 1, sources, dependencies, external, excluded }, bundle };
+  const activeExcluded = isPublicBundle
+    ? excluded.filter(entry => !entry.path.startsWith('.agents/skills/'))
+    : excluded;
+  for (const entry of activeExcluded) read(entry.path);
+  return { manifest: { schemaVersion: 1, sources, dependencies, external, excluded: activeExcluded }, bundle };
 }
 
 const skip = new Set(['.git', '.upstream-sync', '.aes-workflow', 'third-party', 'node_modules', 'dist',

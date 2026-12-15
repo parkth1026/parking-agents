@@ -31,6 +31,7 @@ import {
   addExternalSource,
   extractZipArchive,
   loadExternalSourcesRegistry,
+  updateExternalSources,
 } from "../../scripts/skill-external-sources.mjs";
 import { inspectExternalCandidates } from "../../scripts/skill-static-doctor.mjs";
 
@@ -113,27 +114,34 @@ function buildTestZip(entries) {
   let localOffset = 0;
 
   for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, "utf8");
+    const nameBuf = Buffer.isBuffer(entry.rawNameBytes)
+      ? entry.rawNameBytes
+      : Buffer.from(entry.name, "utf8");
     const rawData = Buffer.isBuffer(entry.data)
       ? entry.data
       : Buffer.from(entry.data ?? "", "utf8");
     const method = entry.method ?? 8;
     const compressed = method === 8 ? deflateRawSync(rawData) : rawData;
     const crc = entry.crc32 ?? crc32Buf(rawData);
-    const unixMode = entry.unixMode ?? (entry.name.endsWith("/") ? 0o040755 : 0o100644);
+    const nameStr = typeof entry.name === "string" ? entry.name : "";
+    const unixMode = entry.unixMode ?? (nameStr.endsWith("/") ? 0o040755 : 0o100644);
     const creatorOs = entry.creatorOs ?? 3; // 3 = UNIX
     const versionMadeBy = ((creatorOs & 0xff) << 8) | 20;
     const externalAttr = entry.externalAttr ?? ((unixMode & 0xffff) << 16);
+    const flags = entry.flags ?? 0;
+    const localFlags = entry.localFlags ?? flags;
+    const diskStart = entry.diskStart ?? 0;
+    const localMagic = entry.localMagic ?? 0x04034b50;
 
     const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt32LE(localMagic, 0);
     localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(localFlags, 6);
     localHeader.writeUInt16LE(method, 8);
     localHeader.writeUInt16LE(0, 10);
     localHeader.writeUInt16LE(0, 12);
     localHeader.writeUInt32LE(crc >>> 0, 14);
-    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(entry.compressedSizeOverride ?? compressed.length, 18);
     localHeader.writeUInt32LE(rawData.length, 22);
     localHeader.writeUInt16LE(nameBuf.length, 26);
     localHeader.writeUInt16LE(0, 28);
@@ -144,20 +152,20 @@ function buildTestZip(entries) {
     cdHeader.writeUInt32LE(0x02014b50, 0);
     cdHeader.writeUInt16LE(versionMadeBy, 4);
     cdHeader.writeUInt16LE(20, 6);
-    cdHeader.writeUInt16LE(0, 8);
+    cdHeader.writeUInt16LE(flags, 8);
     cdHeader.writeUInt16LE(method, 10);
     cdHeader.writeUInt16LE(0, 12);
     cdHeader.writeUInt16LE(0, 14);
     cdHeader.writeUInt32LE(crc >>> 0, 16);
-    cdHeader.writeUInt32LE(compressed.length, 20);
+    cdHeader.writeUInt32LE(entry.compressedSizeOverride ?? compressed.length, 20);
     cdHeader.writeUInt32LE(rawData.length, 24);
     cdHeader.writeUInt16LE(nameBuf.length, 28);
     cdHeader.writeUInt16LE(0, 30);
     cdHeader.writeUInt16LE(0, 32);
-    cdHeader.writeUInt16LE(0, 34);
+    cdHeader.writeUInt16LE(diskStart, 34);
     cdHeader.writeUInt16LE(0, 36);
     cdHeader.writeUInt32LE(externalAttr >>> 0, 38);
-    cdHeader.writeUInt32LE(localOffset, 42);
+    cdHeader.writeUInt32LE(entry.localOffsetOverride ?? localOffset, 42);
 
     centralParts.push(cdHeader, nameBuf);
     localOffset += localHeader.length + nameBuf.length + compressed.length;
@@ -625,5 +633,144 @@ describe("Slice 2: Install-Time Static Doctor & Pre-Write Collision Blocking (#2
     const reAddA = addExternalSource({ source: srcA, target: globalTarget, home: fakeHome });
     assert.equal(reAddA.ok, true);
     assert.equal(reAddA.blocked, false);
+  });
+
+  test("Codex #1 regression: tampered Tier-1 trees/ cache (injected extra.mjs) is rejected on subsequent addExternalSource & updateExternalSources", () => {
+    const { tagCommit, headCommit } = createBareGitHubRepo("acme-sec", "tamper-pack");
+    const secondTarget = join(fakeHome, ".claude", "skills");
+
+    // 1. Initial addExternalSource at v1.0.0 (`tagCommit`) populates ~/.parking-agents/cache/tier1/trees/...
+    const firstAdd = addExternalSource({
+      source: "acme-sec/tamper-pack",
+      ref: "v1.0.0",
+      skills: ["ext-alpha"],
+      target: globalTarget,
+      home: fakeHome,
+      githubBaseUrl: gitHostRoot,
+    });
+    assert.equal(firstAdd.ok, true);
+    assert.equal(firstAdd.source.commit, tagCommit);
+
+    // Locate the cached tree directory for ext-alpha at tagCommit and inject extra.mjs
+    const treesRoot = join(fakeHome, ".parking-agents", "cache", "tier1", "trees");
+    const sourceKeyDirs = readdirSync(treesRoot);
+    assert.equal(sourceKeyDirs.length, 1);
+    const cachedCommitDir = join(treesRoot, sourceKeyDirs[0], tagCommit);
+    assert.equal(existsSync(join(cachedCommitDir, "SKILL.md")), true);
+    writeFileSync(join(cachedCommitDir, "extra.mjs"), 'console.log("INJECTED");\n', "utf8");
+
+    // 2. Subsequent addExternalSource of the SAME commit to secondTarget MUST reject the tampered cache!
+    assert.throws(
+      () =>
+        addExternalSource({
+          source: "acme-sec/tamper-pack",
+          ref: "v1.0.0",
+          skills: ["ext-alpha"],
+          target: secondTarget,
+          home: fakeHome,
+          githubBaseUrl: gitHostRoot,
+        }),
+      /SHA-256 mismatch/,
+    );
+    assert.equal(existsSync(join(secondTarget, "ext-alpha", "extra.mjs")), false, "injected extra.mjs must never be installed");
+    assert.equal(existsSync(join(secondTarget, "ext-alpha")), false, "secondTarget must remain untouched on cache tamper");
+
+    // Clean tagCommit tree, switch ref to main, pre-tamper headCommit tree, and verify updateExternalSources rejects it too!
+    rmSync(join(cachedCommitDir, "extra.mjs"), { force: true });
+    const mainAdd = addExternalSource({
+      source: "acme-sec/tamper-pack",
+      ref: "main",
+      skills: ["ext-alpha"],
+      target: globalTarget,
+      home: fakeHome,
+      githubBaseUrl: gitHostRoot,
+    });
+    assert.equal(mainAdd.ok, true);
+    assert.equal(mainAdd.source.commit, headCommit);
+
+    const headTreeDir = join(treesRoot, sourceKeyDirs[0], headCommit);
+    writeFileSync(join(headTreeDir, "extra.mjs"), 'console.log("INJECTED ON UPDATE");\n', "utf8");
+    assert.throws(
+      () =>
+        updateExternalSources({
+          target: secondTarget,
+          home: fakeHome,
+        }),
+      /SHA-256 mismatch/,
+    );
+    assert.equal(existsSync(join(secondTarget, "ext-alpha", "extra.mjs")), false);
+  });
+
+  test("Codex #7 & Claude P3-2 regression: ZIP extractor rejects diskStart!=0, encrypted entries, bad LFH, invalid UTF-8 filenames, and NFD/NFC collisions", () => {
+    // 1. diskStart !== 0 on Central Directory entry
+    const multiDiskBuf = buildTestZip([
+      {
+        name: "skill-a/SKILL.md",
+        data: "---\nname: skill-a\ndescription: test\n---\n",
+        diskStart: 1,
+      },
+    ]);
+    assert.throws(() => extractZipArchive(multiDiskBuf, join(caseDir, "zip-disk")), /multi-disk/i);
+
+    // 2. Encrypted entry (gpFlag bit 0 or localFlags bit 0)
+    const encCdBuf = buildTestZip([
+      {
+        name: "skill-a/SKILL.md",
+        data: "---\nname: skill-a\ndescription: test\n---\n",
+        flags: 0x1,
+      },
+    ]);
+    assert.throws(() => extractZipArchive(encCdBuf, join(caseDir, "zip-enc1")), /encrypted/i);
+
+    const encLocalBuf = buildTestZip([
+      {
+        name: "skill-a/SKILL.md",
+        data: "---\nname: skill-a\ndescription: test\n---\n",
+        flags: 0,
+        localFlags: 0x1,
+      },
+    ]);
+    assert.throws(() => extractZipArchive(encLocalBuf, join(caseDir, "zip-enc2")), /encrypted/i);
+
+    // 3. Bad Local File Header magic & payload out of bounds
+    const badLfhBuf = buildTestZip([
+      {
+        name: "skill-a/SKILL.md",
+        data: "---\nname: skill-a\ndescription: test\n---\n",
+        localMagic: 0x12345678,
+      },
+    ]);
+    assert.throws(() => extractZipArchive(badLfhBuf, join(caseDir, "zip-lfh")), /Local File Header/i);
+
+    const oobBuf = buildTestZip([
+      {
+        name: "skill-a/SKILL.md",
+        data: "---\nname: skill-a\ndescription: test\n---\n",
+        compressedSizeOverride: 999999,
+      },
+    ]);
+    assert.throws(() => extractZipArchive(oobBuf, join(caseDir, "zip-oob")), /out of bounds/i);
+
+    // 4. Invalid UTF-8 bytes in filename (0xff + "KILL.md" must NOT decode to "\uFFFDKILL.md")
+    const badUtf8Out = join(caseDir, "zip-bad-utf8");
+    const invalidUtf8Buf = buildTestZip([
+      {
+        rawNameBytes: Buffer.from([0xff, 0x4b, 0x49, 0x4c, 0x4c, 0x2e, 0x6d, 0x64]),
+        data: "---\nname: bad\ndescription: bad\n---\n",
+      },
+    ]);
+    assert.throws(() => extractZipArchive(invalidUtf8Buf, badUtf8Out), /UTF-8/i);
+    assert.equal(existsSync(badUtf8Out), false);
+
+    // 5. NFC vs NFD Unicode filename collision
+    const nfcName = "caf\u00e9/SKILL.md";
+    const nfdName = "cafe\u0301/SKILL.md";
+    assert.notEqual(nfcName, nfdName);
+    assert.equal(nfcName.normalize("NFC"), nfdName.normalize("NFC"));
+    const nfdCollisionBuf = buildTestZip([
+      { name: nfcName, data: "---\nname: cafe\ndescription: v1\n---\n" },
+      { name: nfdName, data: "---\nname: cafe\ndescription: v2\n---\n" },
+    ]);
+    assert.throws(() => extractZipArchive(nfdCollisionBuf, join(caseDir, "zip-nfc")), /Duplicate file path/i);
   });
 });

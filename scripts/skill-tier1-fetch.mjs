@@ -22,6 +22,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
@@ -88,11 +89,72 @@ export function resolveTier1CacheRoot({ cacheRoot, home } = {}) {
   return join(resolve(home ?? userHome()), ".parking-agents", "cache", "tier1");
 }
 
+const GIT_SAFE_CONFIG_ARGS = [
+  "-c",
+  "core.longpaths=true",
+  "-c",
+  "protocol.allow=never",
+  "-c",
+  "protocol.https.allow=always",
+  "-c",
+  "protocol.http.allow=always",
+  "-c",
+  "protocol.ssh.allow=always",
+  "-c",
+  "protocol.git.allow=always",
+  "-c",
+  "protocol.file.allow=always",
+];
+
 export function normalizeGitUrl(url) {
   if (typeof url !== "string") throw new Tier1SourceError("invalid Git repository URL");
   const trimmed = url.trim();
   if (!trimmed || trimmed.startsWith("-") || /[\0\r\n]/.test(trimmed)) {
     throw new Tier1SourceError(`invalid Git repository URL: ${String(url)}`);
+  }
+
+  // Reject Git remote helper transports (e.g. ext::, fd::, http::) immediately
+  if (/^[A-Za-z0-9+.-]+::/.test(trimmed)) {
+    throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`);
+  }
+
+  // Explicit URL scheme allowlist: https://, http://, ssh://, git://, file://
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed)) {
+    if (!/^(?:https?|ssh|git|file):\/\//i.test(trimmed)) {
+      throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`);
+    }
+    if (!/^file:\/\//i.test(trimmed) && /\s/.test(trimmed)) {
+      throw new Tier1SourceError(`invalid Git repository URL: ${trimmed}`);
+    }
+    try {
+      new URL(trimmed);
+    } catch {
+      throw new Tier1SourceError(`invalid Git repository URL: ${trimmed}`);
+    }
+    return trimmed;
+  }
+
+  // SCP-like SSH syntax: strictly git@<host>:<path> (no double colons, no whitespace)
+  if (/^git@[A-Za-z0-9._-]+:[^\s:][^\s]*$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Reject any non-Windows-drive scheme (`scheme:...` with 2+ char scheme) or non-git@ SCP syntax
+  const isWinDrivePath = /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!isWinDrivePath && (trimmed.includes(":") || /^[^/\\]+@[^/\\]+:/.test(trimmed))) {
+    throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`);
+  }
+
+  // Otherwise must be an existing local directory path
+  const absLocal = resolve(trimmed);
+  let st = null;
+  try {
+    st = statSync(absLocal);
+  } catch {
+    st = null;
+  }
+  if (!st || !st.isDirectory()) {
+    throw new Tier1SourceError(`local Git repository directory not found: ${trimmed}`);
   }
   return trimmed;
 }
@@ -123,7 +185,7 @@ function normalizeSubdir(subdir = ".") {
 }
 
 function runGit(cwd, args, options = {}) {
-  return execFileSync("git", ["-c", "core.longpaths=true", "-C", cwd, ...args], {
+  return execFileSync("git", [...GIT_SAFE_CONFIG_ARGS, "-C", cwd, ...args], {
     env: cleanGitEnv(),
     windowsHide: true,
     maxBuffer: 128 * 1024 * 1024,
@@ -184,7 +246,7 @@ export function ensureBareRepo(url, { cacheRoot, home } = {}) {
 
 function hasCommitLocally(bareDir, sha) {
   try {
-    execFileSync("git", ["--no-lazy-fetch", "-C", bareDir, "cat-file", "-e", `${sha}^{commit}`], {
+    execFileSync("git", ["--no-lazy-fetch", ...GIT_SAFE_CONFIG_ARGS, "-C", bareDir, "cat-file", "-e", `${sha}^{commit}`], {
       env: cleanGitEnv(),
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -334,14 +396,13 @@ export function verifyCachedSkillTree(
 }
 
 /**
- * Extract files for a commit directly from Git objects (`ls-tree` + `cat-file`) into `destDir`.
- * Preserves `100755` executable mode on POSIX, materializes safe in-scope symlinks, and rejects
- * `120000` symlinks escaping scope or `160000` submodules.
+ * Read and resolve files for a commit directly from Git objects (`ls-tree` + `cat-file`) in memory.
+ * Computes authoritative per-file SHA-256 digests and `artifactHash` directly from the bare Git commit.
+ * Materializes safe in-scope `120000` symlinks and rejects escaping symlinks or `160000` submodules.
  */
-export function extractTreeAtCommit({
+export function readTreeAtCommit({
   bareDir,
   commit,
-  destDir,
   subdir = ".",
   paths = null,
   exclude = [],
@@ -404,13 +465,17 @@ export function extractTreeAtCommit({
   // Prefetch missing blobs in one packfile when using a blobless bare cache
   const oidInput = rawEntries.map((e) => `${e.oid}\n`).join("");
   try {
-    const checkOut = execFileSync("git", ["--no-lazy-fetch", "-C", bareDir, "cat-file", "--batch-check"], {
-      env: cleanGitEnv(),
-      input: oidInput,
-      encoding: "utf8",
-      windowsHide: true,
-      maxBuffer: 128 * 1024 * 1024,
-    });
+    const checkOut = execFileSync(
+      "git",
+      ["--no-lazy-fetch", ...GIT_SAFE_CONFIG_ARGS, "-C", bareDir, "cat-file", "--batch-check"],
+      {
+        env: cleanGitEnv(),
+        input: oidInput,
+        encoding: "utf8",
+        windowsHide: true,
+        maxBuffer: 128 * 1024 * 1024,
+      },
+    );
     if (checkOut.includes(" missing")) {
       const archiveArgs = ["--literal-pathspecs", "archive", "--format=tar", commit];
       if (treeScopes.length > 0) archiveArgs.push("--", ...new Set(treeScopes));
@@ -438,7 +503,7 @@ export function extractTreeAtCommit({
       throw new Error(`Invalid git cat-file --batch response for ${entry.repoPath}`);
     }
     offset = nl + 1;
-    const bytes = batchBuf.subarray(offset, offset + size);
+    const bytes = Buffer.from(batchBuf.subarray(offset, offset + size));
     offset += size + 1;
     blobByRepoPath.set(entry.repoPath, { bytes, mode: entry.mode });
   }
@@ -494,16 +559,76 @@ export function extractTreeAtCommit({
     return resolveEntry(resolved, seen);
   };
 
-  mkdirSync(destDir, { recursive: true });
-  for (const relPath of [...destEntries.keys()].sort()) {
+  const entries = [];
+  const files = {};
+  const sortedPaths = [...destEntries.keys()].sort((a, b) =>
+    Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
+  );
+  for (const relPath of sortedPaths) {
     const resolvedItem = resolveEntry(relPath);
-    const outPath = join(destDir, ...relPath.split("/"));
+    const digest = sha256Hex(resolvedItem.bytes);
+    files[relPath] = digest;
+    entries.push({
+      path: relPath,
+      bytes: resolvedItem.bytes,
+      mode: resolvedItem.mode,
+      size: resolvedItem.bytes.length,
+      sha256: digest,
+    });
+  }
+
+  return {
+    entries,
+    files,
+    artifact: artifactHash(entries),
+  };
+}
+
+export function computeCommitTreeDigests(opts = {}) {
+  const { entries, files, artifact } = readTreeAtCommit(opts);
+  return {
+    files,
+    artifact,
+    manifest: entries.map((e) => e.path),
+  };
+}
+
+/**
+ * Extract files for a commit directly from Git objects (`ls-tree` + `cat-file`) into `destDir`.
+ * Preserves `100755` executable mode on POSIX, materializes safe in-scope symlinks, and rejects
+ * `120000` symlinks escaping scope or `160000` submodules.
+ */
+export function extractTreeAtCommit({
+  bareDir,
+  commit,
+  destDir,
+  subdir = ".",
+  paths = null,
+  exclude = [],
+  extraFiles = null,
+  normalizeOpenaiYaml = false,
+} = {}) {
+  const { entries, files, artifact } = readTreeAtCommit({
+    bareDir,
+    commit,
+    subdir,
+    paths,
+    exclude,
+    extraFiles,
+    normalizeOpenaiYaml,
+  });
+
+  mkdirSync(destDir, { recursive: true });
+  for (const entry of entries) {
+    const outPath = join(destDir, ...entry.path.split("/"));
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, resolvedItem.bytes);
-    if (process.platform !== "win32" && resolvedItem.mode === "100755") {
+    writeFileSync(outPath, entry.bytes);
+    if (process.platform !== "win32" && entry.mode === "100755") {
       chmodSync(outPath, 0o755);
     }
   }
+
+  return { files, artifact };
 }
 
 function buildSourceKey({ sourceKey, sourceId, normalizedUrl, subdir, paths, extraFiles }) {
@@ -573,11 +698,27 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
   const sourceParent = join(root, "trees", sourceKey);
   const cachedTreeDir = join(sourceParent, sha);
 
+  let authoritativeFiles = expectedFiles;
+  let authoritativeArtifact = expectedArtifact;
   let verified;
   if (existsSync(cachedTreeDir)) {
+    if (!authoritativeFiles || authoritativeArtifact === null || authoritativeArtifact === undefined) {
+      const { bareDir } = fetchCommit({ url: normalizedUrl, commit: sha, cacheRoot: root });
+      const gitDigests = computeCommitTreeDigests({
+        bareDir,
+        commit: sha,
+        subdir,
+        paths,
+        exclude,
+        extraFiles,
+        normalizeOpenaiYaml,
+      });
+      authoritativeFiles = authoritativeFiles ?? gitDigests.files;
+      authoritativeArtifact = authoritativeArtifact ?? gitDigests.artifact;
+    }
     verified = verifyCachedSkillTree(cachedTreeDir, {
-      files: expectedFiles,
-      artifact: expectedArtifact,
+      files: authoritativeFiles,
+      artifact: authoritativeArtifact,
       requireSkillMd,
     });
   } else {
@@ -585,7 +726,7 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
     mkdirSync(sourceParent, { recursive: true });
     const stagingDir = join(sourceParent, `.staging-${sha.slice(0, 12)}-${randomToken()}`);
     try {
-      extractTreeAtCommit({
+      const extractedDigests = extractTreeAtCommit({
         bareDir,
         commit: sha,
         destDir: stagingDir,
@@ -595,9 +736,11 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
         extraFiles,
         normalizeOpenaiYaml,
       });
+      authoritativeFiles = authoritativeFiles ?? extractedDigests.files;
+      authoritativeArtifact = authoritativeArtifact ?? extractedDigests.artifact;
       verified = verifyCachedSkillTree(stagingDir, {
-        files: expectedFiles,
-        artifact: expectedArtifact,
+        files: authoritativeFiles,
+        artifact: authoritativeArtifact,
         requireSkillMd,
       });
       try {
@@ -605,8 +748,8 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
       } catch (err) {
         if (!existsSync(cachedTreeDir)) throw err;
         verified = verifyCachedSkillTree(cachedTreeDir, {
-          files: expectedFiles,
-          artifact: expectedArtifact,
+          files: authoritativeFiles,
+          artifact: authoritativeArtifact,
           requireSkillMd,
         });
       }
@@ -617,10 +760,11 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
 
   const resolvedSource = source ?? `parking-agents:tier1/${sourceId}/${name}`;
   const lockedFileMap =
-    expectedFiles ?? Object.fromEntries(verified.files.map((f) => [f.path, f.sha256]));
+    authoritativeFiles ?? Object.fromEntries(verified.files.map((f) => [f.path, f.sha256]));
 
   return {
     name,
+    ...(spec.category ? { category: spec.category } : {}),
     tier: 1,
     source: resolvedSource,
     sourceRef: sha,
@@ -630,8 +774,106 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
     dir: cachedTreeDir,
     manifest: verified.files.map((f) => f.path),
     expectedFiles: lockedFileMap,
-    expectedArtifact: expectedArtifact ?? verified.artifact,
+    expectedArtifact: authoritativeArtifact ?? verified.artifact,
   };
+}
+
+/**
+ * Resolve a Tier-1 skill strictly from existing local disk cache (`trees/` or local `bareDir` objects),
+ * performing ZERO network fetches. Returns `null` if unavailable locally or corrupt.
+ */
+export function resolveLocalCachedTier1Skill(spec, { cacheRoot, home } = {}) {
+  try {
+    if (!spec || typeof spec !== "object") return null;
+    const {
+      name,
+      sourceId = name,
+      source,
+      url,
+      commit,
+      tag = null,
+      subdir = ".",
+      paths = null,
+      exclude = [],
+      extraFiles = null,
+      normalizeOpenaiYaml = false,
+      files: expectedFiles = null,
+      artifact: expectedArtifact = null,
+      rulesHash = null,
+      requireSkillMd = true,
+      sourceKey: explicitSourceKey = null,
+    } = spec;
+    if (typeof name !== "string" || !SAFE_KEY_RE.test(name) || name.endsWith(".")) return null;
+    if (typeof url !== "string" || !url.trim()) return null;
+    if (typeof commit !== "string" || !COMMIT_SHA_RE.test(commit.trim())) return null;
+    const sha = commit.trim().toLowerCase();
+    const trimmedUrl = url.trim();
+    const root = resolveTier1CacheRoot({ cacheRoot, home });
+    const sourceKey = buildSourceKey({
+      sourceKey: explicitSourceKey,
+      sourceId,
+      normalizedUrl: trimmedUrl,
+      subdir,
+      paths,
+      extraFiles,
+    });
+    const cachedTreeDir = join(root, "trees", sourceKey, sha);
+    if (!existsSync(cachedTreeDir)) {
+      const bareDir = join(root, "git", `${sha256Hex(trimmedUrl)}.git`);
+      if (!existsSync(join(bareDir, "HEAD")) || !hasCommitLocally(bareDir, sha)) {
+        return null;
+      }
+      return materializeTier1Skill(
+        {
+          ...spec,
+          allowUnlocked: !expectedFiles && !expectedArtifact,
+        },
+        { cacheRoot: root, home },
+      );
+    }
+
+    let authoritativeFiles = expectedFiles;
+    let authoritativeArtifact = expectedArtifact;
+    if (!authoritativeFiles || authoritativeArtifact === null || authoritativeArtifact === undefined) {
+      const bareDir = join(root, "git", `${sha256Hex(trimmedUrl)}.git`);
+      if (!existsSync(join(bareDir, "HEAD")) || !hasCommitLocally(bareDir, sha)) {
+        return null;
+      }
+      const gitDigests = computeCommitTreeDigests({
+        bareDir,
+        commit: sha,
+        subdir,
+        paths,
+        exclude,
+        extraFiles,
+        normalizeOpenaiYaml,
+      });
+      authoritativeFiles = authoritativeFiles ?? gitDigests.files;
+      authoritativeArtifact = authoritativeArtifact ?? gitDigests.artifact;
+    }
+
+    const verified = verifyCachedSkillTree(cachedTreeDir, {
+      files: authoritativeFiles,
+      artifact: authoritativeArtifact,
+      requireSkillMd,
+    });
+    return {
+      name,
+      ...(spec.category ? { category: spec.category } : {}),
+      tier: 1,
+      source: source ?? `parking-agents:tier1/${sourceId}/${name}`,
+      sourceRef: sha,
+      ...(tag ? { tag } : {}),
+      upstreamHash: sha,
+      rulesHash,
+      dir: cachedTreeDir,
+      manifest: verified.files.map((f) => f.path),
+      expectedFiles: authoritativeFiles,
+      expectedArtifact: authoritativeArtifact ?? verified.artifact,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -652,6 +894,7 @@ export function resolveTier1Skill(spec, { cacheRoot, home, allowUnreachable = fa
     const placeholderDir = join(root, "trees", `_unreachable-${sourceId}`, sha);
     return {
       name,
+      ...(spec?.category ? { category: spec.category } : {}),
       tier: 1,
       source: spec?.source ?? `parking-agents:tier1/${sourceId}/${name}`,
       sourceRef: sha,
@@ -664,19 +907,14 @@ export function resolveTier1Skill(spec, { cacheRoot, home, allowUnreachable = fa
 }
 
 /**
- * Discover and resolve Tier-1 skills declared in a repository workspace:
+ * Enumerate Tier-1 skill specs declared in a repository workspace without performing network fetches:
  *   1. Explicit `config/tier1-sources.json` (if present);
  *   2. Zero-modification sources in `config/upstream-skills.json` + `config/upstream-skills.lock.json`
  *      whose in-tree `skills/third-party/<id>/...` copy is absent/deleted from the workspace.
  */
-export function resolveTier1RepoSkills({
-  root = repoRoot,
-  cacheRoot,
-  home,
-  allowUnreachable = true,
-} = {}) {
-  const wsRoot = resolve(root);
-  const results = [];
+export function discoverTier1RepoSpecs({ root = repoRoot, repoRoot: aliasRepoRoot } = {}) {
+  const wsRoot = resolve(aliasRepoRoot ?? root);
+  const specs = [];
 
   // 1. Optional config/tier1-sources.json
   const tier1CfgPath = join(wsRoot, "config", "tier1-sources.json");
@@ -686,25 +924,21 @@ export function resolveTier1RepoSkills({
       for (const [sourceId, src] of Object.entries(raw.sources)) {
         const skillsObj = src?.skills ?? {};
         for (const [skillName, sk] of Object.entries(skillsObj)) {
-          results.push(
-            resolveTier1Skill(
-              {
-                name: skillName,
-                sourceId,
-                source: sk.source ?? `parking-agents:tier1/${sourceId}/${skillName}`,
-                url: src.url,
-                commit: sk.commit ?? src.commit,
-                tag: sk.tag ?? src.tag ?? null,
-                subdir: sk.subdir ?? src.subdir ?? ".",
-                paths: sk.paths ?? src.paths ?? null,
-                exclude: sk.exclude ?? src.exclude ?? [],
-                extraFiles: sk.extraFiles ?? null,
-                files: sk.files ?? null,
-                artifact: sk.artifact ?? null,
-              },
-              { cacheRoot, home, allowUnreachable },
-            ),
-          );
+          specs.push({
+            name: skillName,
+            category: sk.category ?? src.category ?? "third-party",
+            sourceId,
+            source: sk.source ?? `parking-agents:tier1/${sourceId}/${skillName}`,
+            url: src.url,
+            commit: sk.commit ?? src.commit,
+            tag: sk.tag ?? src.tag ?? null,
+            subdir: sk.subdir ?? src.subdir ?? ".",
+            paths: sk.paths ?? src.paths ?? null,
+            exclude: sk.exclude ?? src.exclude ?? [],
+            extraFiles: sk.extraFiles ?? null,
+            files: sk.files ?? null,
+            artifact: sk.artifact ?? null,
+          });
         }
       }
     }
@@ -769,30 +1003,48 @@ export function resolveTier1RepoSkills({
             ? sha256Hex(JSON.stringify([lockRec.adapterVersion, lockRec.generatorHash, lockRec.configHash]))
             : null;
 
-        results.push(
-          resolveTier1Skill(
-            {
-              name: skillName,
-              sourceId,
-              source: `parking-agents:${relSkillDir}`,
-              url: lockRec.source ?? srcCfg.url,
-              commit: lockRec.commit,
-              tag: lockRec.tag ?? null,
-              subdir: skillSubdir,
-              paths: scopedPaths,
-              exclude: srcCfg.exclude ?? [],
-              extraFiles: Object.keys(extraFiles).length > 0 ? extraFiles : null,
-              normalizeOpenaiYaml: true,
-              files: expectedFiles,
-              rulesHash,
-            },
-            { cacheRoot, home, allowUnreachable },
-          ),
-        );
+        specs.push({
+          name: skillName,
+          category: "third-party",
+          sourceId,
+          source: `parking-agents:${relSkillDir}`,
+          url: lockRec.source ?? srcCfg.url,
+          commit: lockRec.commit,
+          tag: lockRec.tag ?? null,
+          subdir: skillSubdir,
+          paths: scopedPaths,
+          exclude: srcCfg.exclude ?? [],
+          extraFiles: Object.keys(extraFiles).length > 0 ? extraFiles : null,
+          normalizeOpenaiYaml: true,
+          files: expectedFiles,
+          rulesHash,
+        });
       }
     }
   }
 
+  return specs;
+}
+
+/**
+ * Discover and resolve Tier-1 skills declared in a repository workspace.
+ */
+export function resolveTier1RepoSkills({
+  root = repoRoot,
+  repoRoot: aliasRepoRoot,
+  cacheRoot,
+  home,
+  allowUnreachable = true,
+  onlyNames = null,
+} = {}) {
+  const wsRoot = resolve(aliasRepoRoot ?? root);
+  const filterSet = onlyNames ? new Set(onlyNames) : null;
+  const specs = discoverTier1RepoSpecs({ root: wsRoot });
+  const results = [];
+  for (const spec of specs) {
+    if (filterSet && !filterSet.has(spec.name)) continue;
+    results.push(resolveTier1Skill(spec, { cacheRoot, home, allowUnreachable }));
+  }
   return results;
 }
 

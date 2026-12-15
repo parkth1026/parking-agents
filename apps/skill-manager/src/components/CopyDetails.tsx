@@ -12,7 +12,7 @@ const actions: Record<string, string> = {
   restore: "恢复安装目录",
   replace: "备份并替换",
   uninstall: "卸载退役副本",
-  archive: "备份并移除",
+  archive: "备份并移除副本",
 };
 const changes: Record<string, string> = { added: "新增", modified: "修改", missing: "缺失" };
 
@@ -56,24 +56,35 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
       {notice && <p role="status" className="break-all rounded-lg bg-amber-50 p-2">{notice}</p>}
       {copies.map(c => {
         const ref = { name: c.name, locationId: c.locationId, preview: c.preview };
-        const choices = c.allowedActions.filter(a => actions[a]);
+        const hasUpstreamSource = c.hasActiveSource ?? (!c.retired && !c.isLocalAdopted);
+        const choices = c.allowedActions.filter(
+          a => actions[a] && (hasUpstreamSource || !["update", "refresh", "repair", "restore"].includes(a)),
+        );
         const hasProtectedRetiredContent =
           c.retired &&
           !choices.includes("uninstall") &&
           (c.state === "local-changed" || (c.preservedUserFiles?.length ?? 0) > 0);
+        const isDrifted = ["both-changed", "local-changed"].includes(c.state);
         if (hasProtectedRetiredContent) {
           choices.push("archive");
-        } else if (!c.retired && !choices.includes("repair") && ["both-changed", "local-changed"].includes(c.state)) {
-          choices.push("replace");
+        } else if (!c.retired && isDrifted) {
+          if (hasUpstreamSource && !choices.includes("repair")) {
+            choices.push("replace");
+          }
+          if (c.isLocalAdopted || c.isExternalManaged || !hasUpstreamSource) {
+            choices.push("archive");
+          }
         }
+        const actionLabel = (a: string) =>
+          a === "archive" && c.retired ? "备份并移除退役副本" : actions[a];
         const change = async (action: string) => {
-          if (action === "replace" && !window.confirm(`先备份 ${c.installDir}，再用仓库副本替换此处全部本地改动？`)) return;
-          if (action === "archive" && !window.confirm(`先将已退役的 ${c.installDir} 备份至 ~/.parking-agents/backups，再从当前目录移除？`)) return;
+          if (action === "replace" && !window.confirm(`先备份 ${c.installDir}，再用最新源副本替换此处全部本地改动？`)) return;
+          if (action === "archive" && !window.confirm(`先将 ${c.installDir} 备份至 ~/.parking-agents/backups，再从当前目录移除？`)) return;
           const needsConfirm = action === "replace" || action === "archive";
           setBusy(true);
           try {
             const res = await api.changeCopy({ ...ref, action, confirm: needsConfirm ? c.name : undefined });
-            setNotice(res.backup ? `原副本保存在 ${res.backup}（可在「历史」页查看或恢复）` : `${actions[action]}完成`);
+            setNotice(res.backup ? `原副本保存在 ${res.backup}（可在「历史」页查看或恢复）` : `${actionLabel(action)}完成`);
             await refresh();
           } catch (err) { setNotice((err as Error).message); }
           finally { setBusy(false); }
@@ -105,7 +116,7 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
               </button>
             ))}
             {diff?.preview === c.preview && <Difference file={diff.file} />}
-            {choices.map(a => <Button key={a} size="xs" variant="outline" disabled={busy} onClick={() => void change(a)}>{actions[a]}</Button>)}
+            {choices.map(a => <Button key={a} size="xs" variant="outline" disabled={busy} onClick={() => void change(a)}>{actionLabel(a)}</Button>)}
           </div>
         );
       })}

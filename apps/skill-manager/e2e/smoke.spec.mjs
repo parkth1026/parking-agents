@@ -686,6 +686,22 @@ test("Issue #274 AC-2: 冲突与漂移精修中心准确聚合筛选五类异常
     expect(existsSync(join(shared, "ext-triage-demo", ".skill-receipt.json"))).toBe(true);
     expect(existsSync(join(extTargetDir, ".skill-receipt.json"))).toBe(false);
 
+    // 场景 D2 (Claude P1-2): 已接管的本地独立副本 (local:adopted) 发生本地改动时，不显示会 409 的「替换为新版」，提供「备份并移除副本」
+    writeFileSync(
+      join(shared, "ext-triage-demo", "SKILL.md"),
+      "---\nname: ext-triage-demo\n---\n# Locally edited adopted copy\n",
+    );
+    await page.getByRole("button", { name: "更多" }).click();
+    await page.getByRole("menuitem", { name: "重新扫描本机磁盘" }).click();
+    await filterGroup.getByRole("button", { name: "本地有改动 (2)" }).click();
+    const adoptedCard = page.locator("[data-triage-copy='shared:ext-triage-demo']");
+    await expect(adoptedCard).toBeVisible();
+    await expect(adoptedCard.getByRole("button", { name: "自动备份本地修改并替换为新版" })).toHaveCount(0);
+    await adoptedCard.getByRole("button", { name: "备份并移除副本" }).click();
+    await adoptedCard.getByRole("button", { name: "确认备份并移除" }).click();
+    await expect(filterGroup.getByRole("button", { name: "本地有改动 (1)" })).toBeVisible();
+    expect(existsSync(join(shared, "ext-triage-demo"))).toBe(false);
+
     // 场景 E: 已退役副本 (retired + local-changed) — 预览备份落点并备份移除退役副本
     await filterGroup.getByRole("button", { name: "已退役 (1)" }).click();
     const uuCard = page.locator("[data-triage-copy='shared:uu-cli']");

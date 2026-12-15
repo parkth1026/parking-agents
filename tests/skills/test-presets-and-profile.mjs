@@ -18,7 +18,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { addExternalSource } from "../../scripts/skill-external-sources.mjs";
+import {
+  addExternalSource,
+  loadExternalSourcesRegistry,
+  saveExternalSourcesRegistry,
+  updateExternalSources,
+} from "../../scripts/skill-external-sources.mjs";
 import { readReceipt, uninstallSkill } from "../../scripts/skill-install-copy.mjs";
 import { discoverRepoSkills } from "../../scripts/skill-links.mjs";
 import {
@@ -28,7 +33,11 @@ import {
   listPresets,
   saveCustomPreset,
 } from "../../scripts/skill-presets.mjs";
-import { exportProfile, importProfile } from "../../scripts/skill-profile.mjs";
+import {
+  assertSerializedProfilePrivacy,
+  exportProfile,
+  importProfile,
+} from "../../scripts/skill-profile.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -720,5 +729,255 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     );
     assertZeroTargetWrites("tampered SHA-256");
   });
+
+  test("Codex #2 regression: exportProfile excludes query/fragment Git URLs without leaking URL or CANARY token, and assertSerializedProfilePrivacy + importProfile block credential tokens", () => {
+    const { bareDir } = createBareGitRepo(caseDir, gitHostRoot, "acme", "query-pack", {
+      "skills/ext-query-skill/SKILL.md":
+        "---\nname: ext-query-skill\ndescription: Skill from query URL\n---\n# Query Skill\n",
+    });
+
+    // Install valid builtin `gh` + external Git skill, then simulate a registered Git URL carrying ?access_token=CANARY
+    applyPreset({ id: "fullstack-dev", agents: ["codex"], home: homeA, repoRoot });
+    const addRes = addExternalSource({
+      source: bareDir,
+      ref: "main",
+      agents: ["codex"],
+      home: fakeHomeOr(homeA),
+      repoRoot,
+    });
+    assert.equal(addRes.ok, true);
+
+    const reg = loadExternalSourcesRegistry({ home: homeA });
+    reg.sources[0].input = "https://git.example.com/acme/query-pack.git?access_token=CANARY_SECRET_TOKEN#frag_canary";
+    reg.sources[0].url = "https://git.example.com/acme/query-pack.git?access_token=CANARY_SECRET_TOKEN#frag_canary";
+    saveExternalSourcesRegistry(reg, { home: homeA });
+
+    const exported = exportProfile({ home: homeA, repoRoot });
+    assert.equal(exported.ok, true);
+    assert.equal(exported.profile.externalSources.length, 0, "query/fragment Git URL must be excluded from externalSources");
+    assert.equal(exported.json.includes("CANARY_SECRET_TOKEN"), false, "exported JSON must never leak query access_token");
+    assert.equal(exported.json.includes("frag_canary"), false, "exported JSON must never leak URL fragment");
+    assert.equal(exported.json.includes("git.example.com"), false, "excludedLocalItems must not include the excluded URL");
+
+    const excludedHit = exported.excludedLocalItems.find((i) => i.name === "ext-query-skill");
+    assert.ok(excludedHit, "ext-query-skill must be recorded in excludedLocalItems");
+    assert.equal(excludedHit.kind, "git");
+    assert.equal("url" in excludedHit, false);
+    assert.equal("source" in excludedHit, false);
+
+    // assertSerializedProfilePrivacy directly blocks ?, #, ://user@, and credential tokens anywhere in JSON
+    for (const badPayload of [
+      JSON.stringify({ externalSources: [{ source: "https://example.com/a/b.git?foo=1" }] }),
+      JSON.stringify({ externalSources: [{ source: "https://example.com/a/b.git#main" }] }),
+      JSON.stringify({ externalSources: [{ source: "ssh://git@example.com/a/b.git" }] }),
+      JSON.stringify({ note: "access_token=SECRET" }),
+      JSON.stringify({ note: ["ghp", "1234567890abcdefghij1234567890abcdef"].join("_") }),
+      JSON.stringify({ note: ["github_pat", "1234567890abcdefghij1234567890"].join("_") }),
+      JSON.stringify({ note: ["glpat", "1234567890abcdefghij"].join("-") }),
+    ]) {
+      assert.throws(() => assertSerializedProfilePrivacy(badPayload, homeA), /隐私安全门/);
+    }
+
+    // importProfile rejects query/fragment or credential-bearing URLs
+    const homeB = join(caseDir, "home-codex2-b");
+    mkdirSync(join(homeB, ".codex"), { recursive: true });
+    assert.throws(
+      () =>
+        importProfile({
+          profile: {
+            kind: "parking-skills-profile",
+            schemaVersion: 1,
+            builtinSkills: ["gh"],
+            externalSources: [
+              {
+                source: "https://example.com/acme/query-pack.git?access_token=CANARY",
+                ref: "main",
+                commit: "a".repeat(40),
+                skills: [{ name: "ext-query-skill", subdir: ".", artifact: `sha256:${"b".repeat(64)}` }],
+              },
+            ],
+          },
+          agents: ["codex"],
+          home: homeB,
+          repoRoot,
+        }),
+      /凭据|查询参数|不安全|非法/,
+    );
+  });
+
+  test("Codex #3 regression: partial skill update on multi-skill external Git source exports per-skill commits and imports cleanly byte-for-byte", () => {
+    const { workDir, commit: c1 } = createBareGitRepo(caseDir, gitHostRoot, "acme", "multi-pack", {
+      "skills/multi-a/SKILL.md": "---\nname: multi-a\ndescription: Multi A v1\n---\n# Multi A v1\n",
+      "skills/multi-b/SKILL.md": "---\nname: multi-b\ndescription: Multi B v1\n---\n# Multi B v1\n",
+    });
+
+    // Install both multi-a and multi-b at c1 in homeA
+    const addRes = addExternalSource({
+      source: "acme/multi-pack",
+      ref: "main",
+      agents: ["codex"],
+      home: homeA,
+      githubBaseUrl: gitHostRoot,
+      repoRoot,
+    });
+    assert.equal(addRes.ok, true);
+
+    // Advance remote to c2 modifying BOTH multi-a and multi-b
+    writeFiles(workDir, {
+      "skills/multi-a/SKILL.md": "---\nname: multi-a\ndescription: Multi A v2\n---\n# Multi A v2\n",
+      "skills/multi-b/SKILL.md": "---\nname: multi-b\ndescription: Multi B v2\n---\n# Multi B v2\n",
+    });
+    git(workDir, ["add", "."]);
+    git(workDir, ["commit", "-m", "v2"]);
+    const c2 = git(workDir, ["rev-parse", "HEAD"]).trim();
+    git(workDir, ["push", "origin", "HEAD:refs/heads/main"]);
+
+    // Partial update: ONLY update multi-a (`pskills update --skills multi-a`)
+    const updRes = updateExternalSources({
+      skills: ["multi-a"],
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(updRes.ok, true);
+
+    // Export both multi-a (at c2) and multi-b (still at c1)
+    const exported = exportProfile({
+      skills: ["multi-a", "multi-b"],
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(exported.ok, true);
+    assert.equal(exported.profile.externalSources.length, 2, "must split multi-a (c2) and multi-b (c1) into per-commit groups");
+    const groupA = exported.profile.externalSources.find((g) => g.skills.some((s) => s.name === "multi-a"));
+    const groupB = exported.profile.externalSources.find((g) => g.skills.some((s) => s.name === "multi-b"));
+    assert.equal(groupA?.commit, c2);
+    assert.equal(groupB?.commit, c1);
+
+    // Import into clean homeB -> must install multi-a at c2 and multi-b at c1 with zero SHA-256 mismatch!
+    const homeB = join(caseDir, "home-codex3-b");
+    mkdirSync(join(homeB, ".codex"), { recursive: true });
+    const imported = importProfile({
+      profile: exported.profile,
+      agents: ["codex"],
+      home: homeB,
+      githubBaseUrl: gitHostRoot,
+      repoRoot,
+    });
+    assert.equal(imported.ok, true);
+    const sharedB = join(homeB, ".agents", "skills");
+    assert.match(readFileSync(join(sharedB, "multi-a", "SKILL.md"), "utf8"), /Multi A v2/);
+    assert.match(readFileSync(join(sharedB, "multi-b", "SKILL.md"), "utf8"), /Multi B v1/);
+    assert.equal(readReceipt(join(sharedB, "multi-a"), sharedB, "multi-a")?.sourceRef, c2);
+    assert.equal(readReceipt(join(sharedB, "multi-b"), sharedB, "multi-b")?.sourceRef, c1);
+  });
+
+  test("Claude P2-1 regression: exportProfile redacts privateSkillNames, importProfile gracefully skips unknown builtins unless strict:true, and friends-starter uses slides", () => {
+    // 1. friends-starter preset is 100% self-contained in public share bundle (uses `slides`, no privateSkillNames, blurb has 图表幻灯片)
+    const publicRelease = JSON.parse(readFileSync(join(repoRoot, "config", "public-release.json"), "utf8"));
+    const privateSet = new Set(publicRelease.privateSkillNames);
+    const catalog = JSON.parse(readFileSync(join(repoRoot, "config", "catalog.json"), "utf8"));
+    const friendsStarter = catalog.presets.find((p) => p.id === "friends-starter");
+    assert.ok(friendsStarter);
+    assert.ok(friendsStarter.skills.includes("slides"), "friends-starter must include slides");
+    assert.equal(friendsStarter.skills.includes("guizang-ppt-skill"), false, "friends-starter must not include AGPL guizang-ppt-skill");
+    assert.match(friendsStarter.blurb, /图表幻灯片/);
+    for (const sk of friendsStarter.skills) {
+      assert.equal(privateSet.has(sk), false, `friends-starter must not reference private/excluded skill '${sk}'`);
+    }
+
+    // 2. exportProfile filters privateSkillNames (`aes-glab`, `guizang-ppt-skill`) without leaking their names in exported JSON
+    saveCustomPreset({
+      id: "mixed-private",
+      title: "含私有技能组合",
+      skills: ["gh", "aes-glab", "guizang-ppt-skill"],
+      home: homeA,
+      repoRoot,
+    });
+    applyPreset({ id: "mixed-private", agents: ["codex"], home: homeA, repoRoot });
+
+    const exported = exportProfile({ home: homeA, repoRoot });
+    assert.equal(exported.ok, true);
+    assert.deepEqual(exported.profile.builtinSkills, ["gh"]);
+    assert.equal(exported.json.includes("aes-glab"), false, "exported JSON must NEVER expose private skill name aes-glab");
+    assert.equal(exported.json.includes("guizang-ppt-skill"), false, "exported JSON must NEVER expose excluded skill name");
+    const redactedItem = exported.excludedLocalItems.find((i) => i.kind === "private-policy");
+    assert.ok(redactedItem, "excludedLocalItems must contain aggregate private-policy item");
+    assert.equal(redactedItem.name, "(private-skill)");
+    assert.equal(redactedItem.count, 2);
+
+    // 3. importProfile (default strict=false) skips unknown builtinSkills when at least 1 valid skill exists
+    const homeB = join(caseDir, "home-p2-1-b");
+    mkdirSync(join(homeB, ".codex"), { recursive: true });
+    const mixedImportDoc = {
+      kind: "parking-skills-profile",
+      schemaVersion: 1,
+      builtinSkills: ["gh", "sender-only-builtin"],
+      externalSources: [],
+      presets: [{ id: "friend-pack", title: "Friend Pack", skills: ["gh", "sender-only-builtin"] }],
+    };
+
+    const dryRes = importProfile({
+      profile: mixedImportDoc,
+      agents: ["codex"],
+      dryRun: true,
+      home: homeB,
+      repoRoot,
+    });
+    assert.equal(dryRes.ok, true);
+    assert.deepEqual(dryRes.builtinSkills, ["gh"]);
+    assert.deepEqual(dryRes.skippedBuiltins, [
+      { name: "sender-only-builtin", reason: "当前环境未收录此内置技能，已安全跳过" },
+    ]);
+
+    const realRes = importProfile({
+      profile: mixedImportDoc,
+      agents: ["codex"],
+      dryRun: false,
+      home: homeB,
+      repoRoot,
+    });
+    assert.equal(realRes.ok, true);
+    assert.deepEqual(realRes.skippedBuiltins, [
+      { name: "sender-only-builtin", reason: "当前环境未收录此内置技能，已安全跳过" },
+    ]);
+    assert.equal(existsSync(join(homeB, ".agents", "skills", "gh", ".skill-receipt.json")), true);
+
+    // strict: true still rejects unknown builtinSkills with 400 and zero writes
+    const homeStrict = join(caseDir, "home-p2-1-strict");
+    mkdirSync(join(homeStrict, ".codex"), { recursive: true });
+    assert.throws(
+      () =>
+        importProfile({
+          profile: mixedImportDoc,
+          agents: ["codex"],
+          strict: true,
+          home: homeStrict,
+          repoRoot,
+        }),
+      /未知内置技能/,
+    );
+    assert.equal(existsSync(join(homeStrict, ".agents", "skills")), false);
+
+    // If 0 valid skills remain after skipping unknown builtins, importProfile still aborts with 400
+    assert.throws(
+      () =>
+        importProfile({
+          profile: {
+            kind: "parking-skills-profile",
+            schemaVersion: 1,
+            builtinSkills: ["sender-only-builtin"],
+            externalSources: [],
+          },
+          agents: ["codex"],
+          home: homeStrict,
+          repoRoot,
+        }),
+      /未收录|未知/,
+    );
+  });
 });
+
+function fakeHomeOr(h) {
+  return h;
+}
 

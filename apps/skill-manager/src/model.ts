@@ -401,6 +401,17 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
 
       const isDupOfShared = Boolean(privHostNames && isValidSkill && sharedValidNames.has(entry.name));
       if (isDupOfShared) {
+        const sharedCopy = sharedLoc?.copies.find((c) => c.name === entry.name && c.state === "synced");
+        const ownCopy = loc.copies.find((c) => c.name === entry.name && c.state === "synced");
+        const canSafeRemoveDup = Boolean(
+          sharedCopy &&
+            ownCopy &&
+            (inRepo ||
+              (sharedCopy.installedSource &&
+                sharedCopy.installedSource === ownCopy.installedSource &&
+                sharedCopy.installedArtifact &&
+                sharedCopy.installedArtifact === ownCopy.installedArtifact)),
+        );
         pushIssue({
           id: `dup:${loc.id}:${entry.name}`,
           kind: "duplicate-remove",
@@ -410,9 +421,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
           locationId: loc.id,
           locationDisplay: loc.display,
           locationKey: loc.normalizedKey,
-          preview: sharedLoc?.copies.some(c => c.name === entry.name && c.state === "synced")
-            ? loc.copies.find(c => c.name === entry.name && c.state === "synced")?.preview
-            : undefined,
+          preview: canSafeRemoveDup ? ownCopy?.preview : undefined,
           fixLabel: "移除重复副本",
           detail: `${privHostNames!.join("、")} 同时读取私有目录与共享目录，会重复加载两份同名技能。`,
         });

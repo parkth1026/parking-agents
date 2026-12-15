@@ -33,13 +33,15 @@ import {
 } from "./agent-registry.mjs";
 import {
   classifyExternalSourceInput,
+  computeOperationPreviewDigest,
+  computeTargetSlotDigest,
   loadExternalSourcesRegistry,
   resolveExternalWriteTargets,
   saveExternalSourcesRegistry,
 } from "./skill-external-sources.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
-import { readReceipt, scanTree } from "./skill-install-copy.mjs";
-import { discoverRepoSkills, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
+import { inspect, readReceipt, scanTree } from "./skill-install-copy.mjs";
+import { SETS, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
   isSafePresetSlug,
   isSafeSkillSlug,
@@ -48,7 +50,15 @@ import {
   loadCustomPresetsStore,
   saveCustomPreset,
 } from "./skill-presets.mjs";
-import { isHostMetadata, loadCatalog, normalizePathForCompare } from "./skill-routing.mjs";
+import {
+  discoverAvailableRepoSkills,
+  effectiveRepoRoot,
+  isHostMetadata,
+  listAvailableRepoSkillMeta,
+  loadCatalog,
+  normalizePathForCompare,
+  toResolvedRepoSkill,
+} from "./skill-routing.mjs";
 import { inspectExternalCandidates } from "./skill-static-doctor.mjs";
 import {
   Tier1IntegrityError,
@@ -78,6 +88,11 @@ function writeTextAtomic(filePath, text) {
   renameSync(tmpPath, abs);
 }
 
+const CREDENTIAL_PARAM_RE =
+  /(?:^|[?&#\s"'`])(?:access_token|auth_token|private_token|refresh_token|id_token|api_key|apikey|client_secret|password|passwd|secret|token)\s*=/i;
+const CREDENTIAL_TOKEN_RE =
+  /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{15,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/;
+
 export function stripUrlCredentials(rawUrl) {
   const trimmed = String(rawUrl ?? "").trim();
   if (!trimmed) return trimmed;
@@ -85,28 +100,57 @@ export function stripUrlCredentials(rawUrl) {
   if (/^(?:https?|ssh|git|file):\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        parsed.username = "";
-        parsed.password = "";
-      } else {
-        parsed.password = "";
-        if (parsed.username && parsed.username.toLowerCase() !== "git") {
-          parsed.username = "";
+      parsed.search = "";
+      parsed.hash = "";
+      if (parsed.protocol === "ssh:" && !parsed.port && (!parsed.username || parsed.username.toLowerCase() === "git")) {
+        const cleanPath = parsed.pathname.replace(/^\/+/, "");
+        if (parsed.hostname && cleanPath) {
+          return `git@${parsed.hostname}:${cleanPath}`;
         }
       }
+      parsed.username = "";
+      parsed.password = "";
       return parsed.toString();
     } catch {
-      return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, "$1");
+      return trimmed
+        .replace(/[?#][\s\S]*$/, "")
+        .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, "$1");
     }
   }
 
   // SCP-like syntax: user:token@host:owner/repo.git -> git@host:owner/repo.git or host:owner/repo.git
-  if (/^[^/@\s]+:[^/@\s]+@[^:\s]+:.+/i.test(trimmed)) {
-    return trimmed.replace(/^([^:@/\s]+):[^@/\s]+@/, (_, user) =>
+  const noQueryOrFrag = trimmed.replace(/[?#][\s\S]*$/, "");
+  if (/^[^/@\s]+:[^/@\s]+@[^:\s]+:.+/i.test(noQueryOrFrag)) {
+    return noQueryOrFrag.replace(/^([^:@/\s]+):[^@/\s]+@/, (_, user) =>
       user.toLowerCase() === "git" ? "git@" : "",
     );
   }
-  return trimmed;
+  return noQueryOrFrag;
+}
+
+function hasUnsafePortableUrlTokens(rawUrl) {
+  const s = String(rawUrl ?? "").trim();
+  if (!s) return false;
+  if (/[?#]/.test(s)) return true;
+  if (/:\/\/[^/\s]+@/i.test(s)) return true;
+  if (/^[^/@\s]+:[^/@\s]+@[^:\s]+:.+/i.test(s)) return true;
+  if (CREDENTIAL_PARAM_RE.test(s) || CREDENTIAL_TOKEN_RE.test(s)) return true;
+  return false;
+}
+
+function loadPrivateSkillNameSet(wsRoot) {
+  const pubPath = join(resolve(wsRoot), "config", "public-release.json");
+  if (!existsSync(pubPath)) return new Set();
+  try {
+    const raw = JSON.parse(readFileSync(pubPath, "utf8"));
+    return new Set(
+      (Array.isArray(raw?.privateSkillNames) ? raw.privateSkillNames : [])
+        .map((n) => String(n ?? "").trim())
+        .filter(Boolean),
+    );
+  } catch {
+    return new Set();
+  }
 }
 
 function resolveLocalFilesystemGitPath(rawUrl) {
@@ -131,7 +175,7 @@ function isPathInsideHome(candidatePath, home) {
   return normCand === normHome || normCand.startsWith(`${normHome}/`);
 }
 
-export function assertSerializedProfilePrivacy(serializedJson, home) {
+export function assertSerializedProfilePrivacy(serializedJson, home, { forbiddenSkillNames = [] } = {}) {
   const absHome = resolve(home);
   const posixHome = absHome.replace(/\\/g, "/");
   const winHome = absHome.replace(/\//g, "\\");
@@ -158,15 +202,46 @@ export function assertSerializedProfilePrivacy(serializedJson, home) {
     }
   }
 
+  let parsedDoc = null;
+  try {
+    parsedDoc = JSON.parse(serializedJson);
+  } catch {
+    parsedDoc = null;
+  }
+  if (parsedDoc && Array.isArray(parsedDoc.externalSources)) {
+    for (const srcEntry of parsedDoc.externalSources) {
+      const srcStr = String(srcEntry?.source ?? "");
+      if (srcStr.includes("?") || srcStr.includes("#") || /:\/\/[^/\s]+@/i.test(srcStr)) {
+        throw profileError(
+          500,
+          "隐私安全门拦截：导出的外部源地址包含查询参数、片段或内嵌凭据，已中止导出",
+          "privacy_violation",
+        );
+      }
+    }
+  }
+
   if (
-    /(?:https?|ssh|git|file):\/\/[^/\s"']+:[^@\s"']+@/i.test(serializedJson) ||
-    /https?:\/\/[^/\s"'@]+@/i.test(serializedJson)
+    /:\/\/[^/\s"']+:[^@\s"']+@/i.test(serializedJson) ||
+    /:\/\/[^/\s"'@]+@/i.test(serializedJson) ||
+    CREDENTIAL_PARAM_RE.test(serializedJson) ||
+    CREDENTIAL_TOKEN_RE.test(serializedJson)
   ) {
     throw profileError(
       500,
-      "隐私安全门拦截：导出的配置清单检测到 URL 内嵌凭据，已中止导出",
+      "隐私安全门拦截：导出的配置清单检测到 URL 内嵌凭据或敏感访问令牌，已中止导出",
       "privacy_violation",
     );
+  }
+
+  for (const privName of forbiddenSkillNames) {
+    if (privName && serializedJson.includes(JSON.stringify(privName))) {
+      throw profileError(
+        500,
+        "隐私安全门拦截：导出的配置清单检测到未公开/私有技能名称，已中止导出",
+        "privacy_violation",
+      );
+    }
   }
 }
 
@@ -198,12 +273,17 @@ export function exportProfile({
   skills = null,
   presetIds = null,
   includeCustomPresets = true,
+  includePrivate = false,
   outputPath = null,
   home = userHome(),
   repoRoot = defaultRepoRoot,
 } = {}) {
-  const allRepoSkills = discoverRepoSkills();
-  const repoSkillSet = new Set(allRepoSkills.map((s) => s.name));
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
+  const allRepoSkills = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
+  const repoSkillByName = new Map(allRepoSkills.map((s) => [s.name, s]));
+  const repoSkillSet = new Set(repoSkillByName.keys());
+  const privateSkillSet = includePrivate ? new Set() : loadPrivateSkillNameSet(wsRoot);
+  const unpublishedCategories = new Set(SETS.default ?? ["deprecated", "in-progress"]);
   const extReg = loadExternalSourcesRegistry({ home });
   const extSkillToSource = new Map();
   for (const record of extReg.sources) {
@@ -236,7 +316,7 @@ export function exportProfile({
       if (!Array.isArray(presetIds)) {
         throw profileError(400, "presetIds 必须是字符串数组", "bad_request");
       }
-      const availablePresets = listPresets({ home, repoRoot });
+      const availablePresets = listPresets({ home, repoRoot: wsRoot });
       const presetById = new Map(availablePresets.map((p) => [p.id, p]));
       for (const pid of presetIds) {
         const hit = presetById.get(String(pid ?? "").trim());
@@ -270,9 +350,18 @@ export function exportProfile({
   };
 
   const selectedBySourceId = new Map();
+  let privateFilteredCount = 0;
+  const filteredPrivateNames = new Set(privateSkillSet);
 
   for (const name of [...selectedNames].sort((a, b) => a.localeCompare(b))) {
     if (repoSkillSet.has(name)) {
+      const repoMeta = repoSkillByName.get(name);
+      const isUnpublishedCat = Boolean(repoMeta?.category && unpublishedCategories.has(repoMeta.category));
+      if (!includePrivate && (privateSkillSet.has(name) || isUnpublishedCat)) {
+        privateFilteredCount += 1;
+        filteredPrivateNames.add(name);
+        continue;
+      }
       builtinSkills.push(name);
       continue;
     }
@@ -321,6 +410,18 @@ export function exportProfile({
 
     let portableSource = null;
     const trimmedInput = String(record.input ?? "").trim();
+    const candidateUrl = String(record.url ?? trimmedInput).trim();
+    if (/[?#]/.test(trimmedInput) || /[?#]/.test(candidateUrl)) {
+      for (const sk of chosenSkills) {
+        pushExcluded(
+          sk.name,
+          "git",
+          "外部 Git 地址包含查询参数或片段（可能携带访问令牌），已为保护凭据安全自动剔除",
+        );
+      }
+      continue;
+    }
+
     if (
       OWNER_REPO_RE.test(trimmedInput) &&
       !trimmedInput.startsWith("./") &&
@@ -329,7 +430,6 @@ export function exportProfile({
     ) {
       portableSource = trimmedInput.replace(/\.git$/i, "");
     } else {
-      const candidateUrl = String(record.url ?? trimmedInput).trim();
       const localFsPath = resolveLocalFilesystemGitPath(candidateUrl);
       if (localFsPath && isPathInsideHome(localFsPath, home)) {
         for (const sk of chosenSkills) {
@@ -338,49 +438,79 @@ export function exportProfile({
         continue;
       }
       portableSource = stripUrlCredentials(candidateUrl);
+      if (hasUnsafePortableUrlTokens(portableSource)) {
+        for (const sk of chosenSkills) {
+          pushExcluded(
+            sk.name,
+            "git",
+            "外部 Git 地址包含无法安全脱敏的认证信息，已为保护凭据安全自动剔除",
+          );
+        }
+        continue;
+      }
     }
 
-    const lockedSkills = chosenSkills
-      .map((sk) => {
-        let artifact = sk.artifact ?? null;
-        let files = sk.files ?? null;
-        if (!artifact || !files) {
-          const materialized = materializeTier1Skill(
-            {
-              name: sk.name,
-              sourceId: record.id,
-              source: `external:${record.id}/${sk.name}`,
-              url: record.url,
-              commit: record.commit,
-              subdir: sk.subdir ?? ".",
-              allowUnlocked: true,
-            },
-            { home },
-          );
-          artifact = materialized.expectedArtifact;
-          files = materialized.expectedFiles;
-        }
-        const sortedFiles = Object.fromEntries(
-          Object.entries(files).sort(([a], [b]) => a.localeCompare(b)),
+    const refValue = record.ref ?? "HEAD";
+    const skillsByCommit = new Map();
+    for (const sk of chosenSkills) {
+      const skillCommit = String(sk.commit || record.commit).trim().toLowerCase();
+      if (!COMMIT_SHA_RE.test(skillCommit)) {
+        pushExcluded(sk.name, "git", "缺少可锁定的 Git 提交版本");
+        continue;
+      }
+      let artifact = sk.artifact ?? null;
+      let files = sk.files ?? null;
+      if (!artifact || !files) {
+        const materialized = materializeTier1Skill(
+          {
+            name: sk.name,
+            sourceId: record.id,
+            source: `external:${record.id}/${sk.name}`,
+            url: record.url,
+            commit: skillCommit,
+            subdir: sk.subdir ?? ".",
+            allowUnlocked: true,
+          },
+          { home },
         );
-        return {
-          name: sk.name,
-          subdir: sk.subdir ?? ".",
-          artifact,
-          files: sortedFiles,
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
+        artifact = materialized.expectedArtifact;
+        files = materialized.expectedFiles;
+      }
+      const sortedFiles = Object.fromEntries(
+        Object.entries(files).sort(([a], [b]) => a.localeCompare(b)),
+      );
+      if (!skillsByCommit.has(skillCommit)) {
+        skillsByCommit.set(skillCommit, []);
+      }
+      skillsByCommit.get(skillCommit).push({
+        name: sk.name,
+        subdir: sk.subdir ?? ".",
+        artifact,
+        files: sortedFiles,
+      });
+    }
 
-    externalSources.push({
-      source: portableSource,
-      ref: record.ref ?? "HEAD",
-      commit: String(record.commit).toLowerCase(),
-      skills: lockedSkills,
+    for (const [skillCommit, lockedSkills] of skillsByCommit.entries()) {
+      lockedSkills.sort((a, b) => a.name.localeCompare(b.name));
+      externalSources.push({
+        source: portableSource,
+        ref: refValue,
+        commit: skillCommit,
+        skills: lockedSkills,
+      });
+    }
+  }
+
+  if (privateFilteredCount > 0) {
+    excludedLocalItems.push({
+      name: "(private-skill)",
+      count: privateFilteredCount,
+      kind: "private-policy",
+      reason: "已按公开分发策略过滤私有或未发布技能",
     });
   }
 
-  externalSources.sort((a, b) => a.source.localeCompare(b.source));
+  externalSources.sort((a, b) => a.source.localeCompare(b.source) || a.commit.localeCompare(b.commit));
   excludedLocalItems.sort((a, b) => a.name.localeCompare(b.name));
 
   const portableSkillSet = new Set([
@@ -422,7 +552,9 @@ export function exportProfile({
   };
 
   const json = `${JSON.stringify(profile, null, 2)}\n`;
-  assertSerializedProfilePrivacy(json, home);
+  assertSerializedProfilePrivacy(json, home, {
+    forbiddenSkillNames: includePrivate ? [] : [...filteredPrivateNames],
+  });
 
   let resolvedOut = null;
   if (outputPath !== null && outputPath !== undefined && String(outputPath).trim() !== "") {
@@ -513,6 +645,13 @@ function parseAndValidateProfileDocument(rawInput, { repoRoot }) {
         );
       }
       const source = entry.source.trim();
+      if (hasUnsafePortableUrlTokens(source)) {
+        throw profileError(
+          400,
+          `skills-lock 条目 '${skillName}' 地址包含不安全的查询参数、片段或内嵌凭据，已拒绝导入`,
+          "bad_request",
+        );
+      }
       const ref = entry.ref !== undefined && entry.ref !== null ? String(entry.ref).trim() : null;
       if (ref && (/[\0\r\n\s]/.test(ref) || ref.startsWith("-"))) {
         throw profileError(400, `skills-lock 条目 '${skillName}' 包含非法 ref: ${ref}`, "bad_request");
@@ -600,6 +739,13 @@ function parseAndValidateProfileDocument(rawInput, { repoRoot }) {
       rawSrc.source.trim().startsWith("-")
     ) {
       throw profileError(400, `externalSources[${srcIdx}] 缺少合法 source`, "bad_request");
+    }
+    if (hasUnsafePortableUrlTokens(rawSrc.source.trim())) {
+      throw profileError(
+        400,
+        `externalSources[${srcIdx}] 地址包含不安全的查询参数、片段或内嵌凭据，已拒绝导入`,
+        "bad_request",
+      );
     }
     const ref = rawSrc.ref !== undefined && rawSrc.ref !== null ? String(rawSrc.ref).trim() : "HEAD";
     if (!ref || /[\0\r\n\s]/.test(ref) || ref.startsWith("-")) {
@@ -850,6 +996,8 @@ export function importProfile({
   target = null,
   projectDir = null,
   dryRun = false,
+  strict = false,
+  expectedPreview = null,
   home = userHome(),
   cwd = process.cwd(),
   repoRoot = defaultRepoRoot,
@@ -858,6 +1006,9 @@ export function importProfile({
 } = {}) {
   if (typeof dryRun !== "boolean") {
     throw profileError(400, "dryRun 必须是布尔值", "bad_request");
+  }
+  if (typeof strict !== "boolean") {
+    throw profileError(400, "strict 必须是布尔值", "bad_request");
   }
 
   let rawInput = profile;
@@ -872,39 +1023,77 @@ export function importProfile({
     throw profileError(400, "缺少待导入的配置清单内容或文件路径", "bad_request");
   }
 
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   // Step 1 & 2: Parse JSON + validate schema & path traversal BEFORE any fetch or disk write
-  const parsed = parseAndValidateProfileDocument(rawInput, { repoRoot });
+  const parsed = parseAndValidateProfileDocument(rawInput, { repoRoot: wsRoot });
   const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
 
   // Step 3: Validate built-in skills against repository & delegated list BEFORE any fetch or disk write
-  const allRepoSkills = discoverRepoSkills();
-  const repoByName = new Map(allRepoSkills.map((s) => [s.name, s]));
-  const delegatedByName = new Map(loadCatalog().delegated.map((d) => [d.name, d]));
+  const allRepoMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
+  const repoMetaSet = new Set(allRepoMeta.map((s) => s.name));
+  const delegatedByName = new Map(loadCatalog({ repoRoot: wsRoot }).delegated.map((d) => [d.name, d]));
+
+  const activeBuiltinSkills = [];
+  const skippedBuiltins = [];
+  const skippedBuiltinSet = new Set();
 
   for (const bName of parsed.builtinSkills) {
     if (delegatedByName.has(bName)) {
       throw profileError(400, `配置清单包含不支持直接写入的委托技能: ${bName}`, "bad_request");
     }
-    if (!repoByName.has(bName)) {
-      throw profileError(400, `配置清单包含未知内置技能: ${bName}`, "bad_request");
+    if (!repoMetaSet.has(bName)) {
+      if (strict) {
+        throw profileError(400, `配置清单包含未知内置技能: ${bName}`, "bad_request");
+      }
+      skippedBuiltins.push({
+        name: bName,
+        reason: "当前环境未收录此内置技能，已安全跳过",
+      });
+      skippedBuiltinSet.add(bName);
+      continue;
     }
+    activeBuiltinSkills.push(bName);
   }
+
+  const totalExternalSkills = parsed.externalSources.reduce((acc, s) => acc + s.skills.length, 0);
+  if (skippedBuiltins.length > 0 && activeBuiltinSkills.length + totalExternalSkills === 0) {
+    throw profileError(
+      400,
+      `配置清单中的内置技能在当前环境均未收录: ${skippedBuiltins.map((s) => s.name).join(", ")}`,
+      "bad_request",
+    );
+  }
+
+  const resolvedBuiltins = discoverAvailableRepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable: true,
+    onlyNames: activeBuiltinSkills,
+  });
+  const repoByName = new Map(resolvedBuiltins.map((s) => [s.name, s]));
 
   // Validate preset skill references before any fetch/write
   const existingExtReg = loadExternalSourcesRegistry({ home });
   const knownSkillUniverse = new Set([
-    ...repoByName.keys(),
+    ...repoMetaSet,
     ...parsed.externalSources.flatMap((s) => s.skills.map((k) => k.name)),
     ...existingExtReg.sources.flatMap((s) => (s.skills ?? []).map((k) => k.name)),
   ]);
+  const effectivePresets = [];
   for (const preset of parsed.presets) {
-    const unknownInPreset = preset.skills.filter((n) => !knownSkillUniverse.has(n));
+    const unknownInPreset = preset.skills.filter(
+      (n) => !knownSkillUniverse.has(n) && !skippedBuiltinSet.has(n),
+    );
     if (unknownInPreset.length > 0) {
       throw profileError(
         400,
         `导入预设 '${preset.id}' 引用了未知技能: ${unknownInPreset.join(", ")}`,
         "bad_request",
       );
+    }
+    const filteredSkills = preset.skills.filter((n) => !skippedBuiltinSet.has(n));
+    if (filteredSkills.length > 0) {
+      effectivePresets.push({ ...preset, skills: filteredSkills });
     }
   }
 
@@ -913,7 +1102,7 @@ export function importProfile({
   const stagingCacheRoot = join(tempWorkRoot, "tier1-cache");
 
   try {
-    const builtInAndDelegatedNames = [...repoByName.keys(), ...delegatedByName.keys()];
+    const builtInAndDelegatedNames = [...repoMetaSet, ...delegatedByName.keys()];
     const stagedSources = [];
     const perSourceDoctorReports = [];
     const stagedExternalResolvedSkills = [];
@@ -998,6 +1187,7 @@ export function importProfile({
         verifiedSkillSpecs.push({
           name: sk.name,
           subdir: resolvedSubdir,
+          commit: fetched.commit,
           artifact: verified.artifact,
           files: lockedFiles,
         });
@@ -1044,6 +1234,55 @@ export function importProfile({
       skills: s.skills.map((k) => ({ name: k.name, subdir: k.subdir, artifact: k.artifact })),
     }));
 
+    const selectedBuiltinEntries = activeBuiltinSkills.map((n) => repoByName.get(n));
+    const allSelectedNames = [
+      ...activeBuiltinSkills,
+      ...stagedExternalResolvedSkills.map((s) => s.name),
+    ];
+
+    const pubCache = new Map();
+    const probeTarget = targetScope.targets[0]?.path ?? join(wsRoot, ".preview-probe");
+    const builtinDigests = selectedBuiltinEntries
+      .map((entry) => {
+        const resolved = toResolvedRepoSkill(entry, { repoRoot: wsRoot });
+        const st = inspect(probeTarget, entry.name, resolved, pubCache, { root: wsRoot });
+        return [entry.name, resolved.source, st.publication?.artifact ?? st.publication?.error ?? null];
+      })
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const externalDigests = stagedSources.map((s) => [
+      s.classified.sourceId,
+      s.commit,
+      s.skills.map((k) => [k.name, k.subdir, k.artifact, k.files]),
+    ]);
+    const targetDigests = [...targetScope.targets]
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((loc) => [
+        loc.key,
+        [...allSelectedNames].sort().map((n) => computeTargetSlotDigest(loc.path, n)),
+      ]);
+    const preview = computeOperationPreviewDigest([
+      "profile-import",
+      parsed.format,
+      activeBuiltinSkills,
+      skippedBuiltins,
+      effectivePresets,
+      builtinDigests,
+      externalDigests,
+      [
+        doctor.blocked,
+        doctor.status,
+        doctor.summary,
+        doctor.executables ?? [],
+        doctor.toolNameWarnings ?? [],
+        (doctor.collisions ?? []).map((c) => [c.kind, c.name, c.target ?? null, c.existingSource ?? null]),
+      ],
+      targetDigests,
+    ]);
+
+    if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
+      throw profileError(409, "预览已变化，请重新预检后再确认", "conflict", { preview });
+    }
+
     if (doctor.blocked) {
       if (dryRun) {
         return {
@@ -1051,11 +1290,13 @@ export function importProfile({
           ok: false,
           blocked: true,
           dryRun: true,
+          preview,
           command: "import",
           format: parsed.format,
-          builtinSkills: parsed.builtinSkills,
+          builtinSkills: activeBuiltinSkills,
+          skippedBuiltins,
           externalSources: previewSources,
-          presetsToImport: parsed.presets,
+          presetsToImport: effectivePresets,
           doctor,
           targets: [],
         };
@@ -1073,12 +1314,6 @@ export function importProfile({
       );
     }
 
-    const selectedBuiltinEntries = parsed.builtinSkills.map((n) => repoByName.get(n));
-    const allSelectedNames = [
-      ...parsed.builtinSkills,
-      ...stagedExternalResolvedSkills.map((s) => s.name),
-    ];
-
     // Step 5: dryRun preview — zero writes to ~/.parking-agents or host target directories
     if (dryRun) {
       const cache = new Map();
@@ -1094,7 +1329,7 @@ export function importProfile({
           verb: "install",
           dryRun: true,
           cache,
-          root: repoRoot,
+          root: wsRoot,
           sweepRetired: false,
           platform,
         });
@@ -1123,11 +1358,13 @@ export function importProfile({
         ok: !anyFailure,
         blocked: false,
         dryRun: true,
+        preview,
         command: "import",
         format: parsed.format,
-        builtinSkills: parsed.builtinSkills,
+        builtinSkills: activeBuiltinSkills,
+        skippedBuiltins,
         externalSources: previewSources,
-        presetsToImport: parsed.presets,
+        presetsToImport: effectivePresets,
         doctor,
         targets: targetResults,
       };
@@ -1232,20 +1469,20 @@ export function importProfile({
     }
 
     const presetsImported = [];
-    for (const preset of parsed.presets) {
+    for (const preset of effectivePresets) {
       const saved = saveCustomPreset({
         id: preset.id,
         title: preset.title,
         blurb: preset.blurb,
         skills: preset.skills,
         home,
-        repoRoot,
+        repoRoot: wsRoot,
       });
       presetsImported.push(saved);
     }
 
     if (!anyFailure) {
-      recordCliLocator({ repoRoot, home });
+      recordCliLocator({ repoRoot: wsRoot, home });
     }
 
     return {
@@ -1253,12 +1490,14 @@ export function importProfile({
       ok: !anyFailure,
       blocked: false,
       dryRun: false,
+      preview,
       command: "import",
       format: parsed.format,
-      builtinSkills: parsed.builtinSkills,
+      builtinSkills: activeBuiltinSkills,
+      skippedBuiltins,
       externalSources: previewSources,
       installedSkills: allSelectedNames,
-      presetsToImport: parsed.presets,
+      presetsToImport: effectivePresets,
       presetsImported,
       doctor,
       targets: targetResults,

@@ -174,9 +174,46 @@ function emitMissingCliError(resolution, wantJson) {
   return 1;
 }
 
-export function main(argv = process.argv.slice(2), { env = process.env, platform = process.platform } = {}) {
+const WIN_CMD_META_RE = /[&|<>^%\r\n\0]/;
+
+function unwrapCmdWrapperToMjs(cmdPath) {
+  if (!isRegularFile(cmdPath)) return null;
+  let text;
+  try {
+    text = readFileSync(cmdPath, "utf8");
+  } catch {
+    return null;
+  }
+  const wrapperDir = dirname(resolve(cmdPath));
+  const pattern = /"([^"\r\n]+?\.mjs)"|([^\s"\r\n]+?\.mjs)/gi;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const rawToken = match[1] ?? match[2];
+    if (!rawToken) continue;
+    const expanded = rawToken
+      .replace(/%~dp0/gi, `${wrapperDir}\\`)
+      .replace(/%dp0%/gi, wrapperDir);
+    const candidate = resolve(wrapperDir, expanded);
+    if (isRegularFile(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function quoteWinCmdToken(token) {
+  const s = String(token ?? "");
+  if (!s) return '""';
+  const escaped = s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return /[\s"]/u.test(s) ? `"${escaped}"` : escaped;
+}
+
+export function main(
+  argv = process.argv.slice(2),
+  { env = process.env, platform = process.platform, scriptDir = bridgeDir } = {},
+) {
   const wantJson = argv.includes("--json");
-  const resolved = resolvePskillsCli({ env, platform });
+  const resolved = resolvePskillsCli({ env, platform, scriptDir });
 
   if (!resolved.ok) {
     return emitMissingCliError(resolved, wantJson);
@@ -208,6 +245,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, platform
       stdio: "inherit",
       env,
       windowsHide: true,
+      shell: false,
     });
     if (res.error) {
       console.error(`ERROR: 调用 ${resolved.target} 失败: ${res.error.message}`);
@@ -216,13 +254,65 @@ export function main(argv = process.argv.slice(2), { env = process.env, platform
     return res.status ?? 1;
   }
 
-  const useWinShell = platform === "win32" && /\.(cmd|bat)$/i.test(resolved.target);
-  const cmd = useWinShell && resolved.target.includes(" ") ? `"${resolved.target}"` : resolved.target;
-  const res = spawnSync(cmd, argv, {
+  const isWinCmdWrapper = platform === "win32" && /\.(cmd|bat)$/i.test(resolved.target);
+  if (isWinCmdWrapper) {
+    if (WIN_CMD_META_RE.test(resolved.target) || argv.some((arg) => WIN_CMD_META_RE.test(String(arg)))) {
+      const msg = "拒绝向 Windows .cmd/.bat 包装脚本传递包含命令解释器元字符 (&|<>^% 或换行) 的不安全参数。";
+      if (wantJson) {
+        console.log(
+          JSON.stringify(
+            {
+              schemaVersion: 1,
+              ok: false,
+              code: "UNSAFE_SHELL_ARGS",
+              error: msg,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.error(`ERROR: ${msg}`);
+      }
+      return 2;
+    }
+
+    const unwrappedMjs = unwrapCmdWrapperToMjs(resolved.target);
+    if (unwrappedMjs) {
+      const res = spawnSync(process.execPath, [unwrappedMjs, ...argv], {
+        stdio: "inherit",
+        env,
+        windowsHide: true,
+        shell: false,
+      });
+      if (res.error) {
+        console.error(`ERROR: 调用 ${unwrappedMjs} 失败: ${res.error.message}`);
+        return 1;
+      }
+      return res.status ?? 1;
+    }
+
+    const comspec = env?.ComSpec?.trim() || process.env.ComSpec?.trim() || "cmd.exe";
+    const cmdLine = `"${quoteWinCmdToken(resolved.target)}${argv.map((a) => ` ${quoteWinCmdToken(a)}`).join("")}"`;
+    const res = spawnSync(comspec, ["/d", "/s", "/c", cmdLine], {
+      stdio: "inherit",
+      env,
+      windowsHide: true,
+      shell: false,
+      windowsVerbatimArguments: true,
+    });
+    if (res.error) {
+      console.error(`ERROR: 调用 ${resolved.target} 失败: ${res.error.message}`);
+      return 1;
+    }
+    return res.status ?? 1;
+  }
+
+  const res = spawnSync(resolved.target, argv, {
     stdio: "inherit",
     env,
     windowsHide: true,
-    shell: useWinShell,
+    shell: false,
   });
   if (res.error) {
     console.error(`ERROR: 调用 ${resolved.target} 失败: ${res.error.message}`);

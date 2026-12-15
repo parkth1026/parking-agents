@@ -418,7 +418,7 @@ test("Slice 2 (AC-2 & AC-3): Share bundle carries 0o755 .command bits, 0 leaks/A
       managerProc.child.kill();
       await new Promise((r) => managerProc.child.once("exit", r));
     }
-    rmSync(work, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -462,4 +462,325 @@ test("Slice 2: package.json, .version-bump.json, README.md quickstart, .githooks
   assert.match(ciText, /macos-latest/);
   assert.match(ciText, /node-version:\s*["']?22["']?/);
   assert.match(ciText, /test-public-release-bundle\.mjs/);
+});
+
+test("Codex #5 regression: check-public-sanitization.mjs --staged scans Git index blobs (preserving GIT_INDEX_FILE) even when working tree is clean", () => {
+  const preCommit = readFileSync(join(repoRoot, ".githooks", "pre-commit"), "utf8");
+  assert.match(preCommit, /check-public-sanitization\.mjs\s+--staged/);
+  for (const line of preCommit.split(/\r?\n/)) {
+    if (line.includes("check-public-sanitization.mjs")) {
+      assert.equal(
+        line.includes("unset"),
+        false,
+        "pre-commit must preserve GIT_INDEX_FILE when running check-public-sanitization.mjs --staged",
+      );
+    }
+  }
+
+  const tmpRepo = mkdtempSync(join(tmpdir(), "sanitize-staged-codex5-"));
+  try {
+    const git = (args, extraEnv = {}) =>
+      spawnSync("git", args, {
+        cwd: tmpRepo,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extraEnv },
+        encoding: "utf8",
+        windowsHide: true,
+      });
+    assert.equal(git(["init"]).status, 0);
+    assert.equal(git(["config", "core.autocrlf", "false"]).status, 0);
+    assert.equal(git(["config", "user.email", "codex5@example.com"]).status, 0);
+    assert.equal(git(["config", "user.name", "Codex 5"]).status, 0);
+
+    mkdirSync(join(tmpRepo, "config"), { recursive: true });
+    writeFileSync(
+      join(tmpRepo, "config", "public-release.json"),
+      readFileSync(join(repoRoot, "config", "public-release.json"), "utf8"),
+    );
+    mkdirSync(join(tmpRepo, "skills", "pub", "demo"), { recursive: true });
+    const skillMd = join(tmpRepo, "skills", "pub", "demo", "SKILL.md");
+    writeFileSync(skillMd, "---\nname: demo\ndescription: clean\n---\n# Clean base\n");
+    assert.equal(git(["add", "."]).status, 0);
+    assert.equal(git(["commit", "-m", "base"]).status, 0);
+
+    // Stage an internal URL, then overwrite working-tree file with clean text WITHOUT staging!
+    const internalUrl = ["https://project", "internal"].join(".");
+    writeFileSync(skillMd, `---\nname: demo\ndescription: leak\n---\nLeak: ${internalUrl}\n`);
+    assert.equal(git(["add", "skills/pub/demo/SKILL.md"]).status, 0);
+    writeFileSync(skillMd, "---\nname: demo\ndescription: clean\n---\n# Working tree looks clean!\n");
+
+    const stagedRes = spawnSync(process.execPath, [sanitizeScript, "--staged", "--json"], {
+      cwd: tmpRepo,
+      encoding: "utf8",
+    });
+    assert.equal(stagedRes.status, 1, `expected --staged exit 1:\n${stagedRes.stdout}\n${stagedRes.stderr}`);
+    const stagedReport = JSON.parse(stagedRes.stdout);
+    assert.equal(stagedReport.ok, false);
+    assert.equal(stagedReport.mode, "staged");
+    assert.ok(stagedReport.hits.some((h) => h.rule === "internal-domain" && h.file === "skills/pub/demo/SKILL.md"));
+
+    // Reset default index clean, then stage leak ONLY in a custom GIT_INDEX_FILE
+    assert.equal(git(["reset", "HEAD"]).status, 0);
+    const altIndex = join(tmpRepo, ".git", "alt-index");
+    writeFileSync(altIndex, readFileSync(join(tmpRepo, ".git", "index")));
+    writeFileSync(skillMd, `---\nname: demo\n---\nAlt index leak: ${internalUrl}\n`);
+    assert.equal(git(["add", "skills/pub/demo/SKILL.md"], { GIT_INDEX_FILE: altIndex }).status, 0);
+    writeFileSync(skillMd, "---\nname: demo\n---\n# Working tree clean again\n");
+
+    const altRes = spawnSync(process.execPath, [sanitizeScript, "--staged", "--json"], {
+      cwd: tmpRepo,
+      env: { ...process.env, GIT_INDEX_FILE: altIndex },
+      encoding: "utf8",
+    });
+    assert.equal(altRes.status, 1, "custom GIT_INDEX_FILE staged blob must be scanned");
+    assert.equal(JSON.parse(altRes.stdout).ok, false);
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test("Codex #6 + Claude P2-2 + Codex #8 regression: .git-less sanitization fallback, credential/token scanning across skills/third-party, and no mtime .build-stamp backfill", () => {
+  // 1. Codex #8: scripts/skill-manager.mjs must not backfill .build-stamp via mtime comparison
+  const managerSrc = readFileSync(join(repoRoot, "scripts", "skill-manager.mjs"), "utf8");
+  assert.equal(
+    managerSrc.includes("sourcesAt <= builtAt"),
+    false,
+    "skill-manager.mjs must only write .build-stamp immediately after npm run build",
+  );
+
+  // 2. Credential/token scanning across skills/third-party + .git-less repo fallback
+  const noGitRepo = mkdtempSync(join(tmpdir(), "sanitize-nogit-p2-2-"));
+  try {
+    mkdirSync(join(noGitRepo, "config"), { recursive: true });
+    writeFileSync(
+      join(noGitRepo, "config", "public-release.json"),
+      readFileSync(join(repoRoot, "config", "public-release.json"), "utf8"),
+    );
+    mkdirSync(join(noGitRepo, "skills", "pub", "clean-demo"), { recursive: true });
+    writeFileSync(
+      join(noGitRepo, "skills", "pub", "clean-demo", "SKILL.md"),
+      "---\nname: clean-demo\ndescription: clean\n---\n# Clean\n",
+    );
+
+    // Without .git, running check-public-sanitization.mjs in noGitRepo must walk filesystem and pass
+    const cleanNoGit = spawnSync(process.execPath, [sanitizeScript, "--repo-root", noGitRepo, "--json"], {
+      cwd: noGitRepo,
+      encoding: "utf8",
+    });
+    assert.equal(cleanNoGit.status, 0, `${cleanNoGit.stdout}\n${cleanNoGit.stderr}`);
+    assert.equal(JSON.parse(cleanNoGit.stdout).ok, true);
+
+    // Inject tokens & unapproved private IP inside skills/third-party/leaky-pack/SKILL.md
+    const tpDir = join(noGitRepo, "skills", "third-party", "leaky-pack");
+    mkdirSync(tpDir, { recursive: true });
+    const tokGhp = ["ghp", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("_");
+    const tokPat = ["github_pat", "11AABBCC0123456789abcdefghij0123456789"].join("_");
+    const tokGl = ["glpat", "AbCdEfGhIjKlMnOpQrStUv12"].join("-");
+    const tokSk = ["sk", "1234567890abcdefghijklmnopqrstuvwxyzABCD"].join("-");
+    const tokAws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const tokKey = ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].join("");
+    const tokBasic = ["https://deploy", "s3cr3tPass@github.com/org/repo.git"].join(":");
+    const badIp = ["10", "88", "77", "66"].join(".");
+    writeFileSync(
+      join(tpDir, "SKILL.md"),
+      [
+        "---",
+        "name: leaky-pack",
+        "description: third party leak test",
+        "---",
+        tokGhp,
+        tokPat,
+        tokGl,
+        tokSk,
+        tokAws,
+        tokKey,
+        tokBasic,
+        `LAN host: ${badIp}`,
+      ].join("\n"),
+    );
+
+    for (const extraArgs of [
+      ["--repo-root", noGitRepo, "--scope", "all", "--json"],
+      ["--repo-root", noGitRepo, "--scope", "public", "--json"],
+      ["--dir", noGitRepo, "--json"],
+    ]) {
+      const res = spawnSync(process.execPath, [sanitizeScript, ...extraArgs], {
+        cwd: noGitRepo,
+        encoding: "utf8",
+      });
+      assert.equal(res.status, 1, `expected exit 1 for ${extraArgs.join(" ")}:\n${res.stdout}`);
+      const rep = JSON.parse(res.stdout);
+      assert.equal(rep.ok, false);
+      assert.ok(rep.hitCount >= 8, `expected >= 8 hits in skills/third-party, got ${rep.hitCount}`);
+    }
+  } finally {
+    rmSync(noGitRepo, { recursive: true, force: true });
+  }
+});
+
+test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files from HEAD (ignoring dirty working tree) and npm test passes in both .git-less export and extracted share bundle", async () => {
+  const work = mkdtempSync(join(tmpdir(), "slice4-e2e-npm-test-"));
+  const tmpRepo = join(work, "git-checkout");
+  const archiveExportDir = join(work, "git-archive-export");
+  const bundleZip = join(work, "share.zip");
+  const bundleExtractedDir = join(work, "bundle-extracted");
+  const fakeHomeBundle = join(work, "fake-home-bundle");
+  const fakeHomeArchive = join(work, "fake-home-archive");
+
+  try {
+    mkdirSync(tmpRepo, { recursive: true });
+    mkdirSync(archiveExportDir, { recursive: true });
+    mkdirSync(fakeHomeBundle, { recursive: true });
+    mkdirSync(fakeHomeArchive, { recursive: true });
+
+    // Ensure prebuilt dist exists in live repo so we can include it without network npm install
+    const ensureBuild = spawnSync(
+      process.execPath,
+      [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    assert.equal(ensureBuild.status, 0, `${ensureBuild.stdout}\n${ensureBuild.stderr}`);
+
+    // Populate tmpRepo from tracked files in repoRoot (using HEAD bytes for dirty AGENTS.md / .agents/skills/parking-mode)
+    const lsOut = spawnSync("git", ["--no-optional-locks", "ls-files", "-s", "-z"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    assert.equal(lsOut.status, 0);
+    const execRelPaths = [];
+    for (const rec of lsOut.stdout.split("\0")) {
+      if (!rec) continue;
+      const tab = rec.indexOf("\t");
+      if (tab === -1) continue;
+      const mode = rec.slice(0, tab).trim().split(/\s+/)[0];
+      if (mode === "120000" || mode === "160000") continue;
+      const rel = rec.slice(tab + 1);
+      if (mode === "100755") execRelPaths.push(rel);
+      const dest = join(tmpRepo, ...rel.split("/"));
+      mkdirSync(dirname(dest), { recursive: true });
+      if (rel === "AGENTS.md" || rel.startsWith(".agents/skills/parking-mode/")) {
+        const headBlob = spawnSync("git", ["--no-optional-locks", "cat-file", "blob", `HEAD:${rel}`], {
+          cwd: repoRoot,
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        writeFileSync(dest, headBlob.stdout);
+      } else {
+        const srcPath = join(repoRoot, ...rel.split("/"));
+        if (existsSync(srcPath) && statSync(srcPath).isFile()) {
+          writeFileSync(dest, readFileSync(srcPath));
+        }
+      }
+    }
+
+    // Copy prebuilt apps/skill-manager/dist into tmpRepo
+    const copyDirRecursive = (srcDir, dstDir) => {
+      mkdirSync(dstDir, { recursive: true });
+      for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+        const s = join(srcDir, entry.name);
+        const d = join(dstDir, entry.name);
+        if (entry.isDirectory()) copyDirRecursive(s, d);
+        else if (entry.isFile()) writeFileSync(d, readFileSync(s));
+      }
+    };
+    copyDirRecursive(
+      join(repoRoot, "apps", "skill-manager", "dist"),
+      join(tmpRepo, "apps", "skill-manager", "dist"),
+    );
+
+    const git = (args) =>
+      spawnSync("git", args, {
+        cwd: tmpRepo,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        encoding: "utf8",
+        windowsHide: true,
+      });
+    assert.equal(git(["init"]).status, 0);
+    assert.equal(git(["config", "core.autocrlf", "false"]).status, 0);
+    assert.equal(git(["config", "user.email", "slice4@example.com"]).status, 0);
+    assert.equal(git(["config", "user.name", "Slice 4"]).status, 0);
+    assert.equal(git(["add", "."]).status, 0);
+    if (execRelPaths.length > 0) {
+      assert.equal(git(["update-index", "--chmod=+x", "--", ...execRelPaths]).status, 0);
+    }
+    assert.equal(git(["commit", "-m", "clean HEAD snapshot"]).status, 0);
+
+    // 1. Export a .git-less copy (equivalent to git archive HEAD + prebuilt dist) BEFORE dirtying working tree
+    copyDirRecursive(tmpRepo, archiveExportDir);
+    rmSync(join(archiveExportDir, ".git"), { recursive: true, force: true });
+    assert.equal(existsSync(join(archiveExportDir, ".git")), false);
+
+    // 2. Dirty AGENTS.md in tmpRepo working tree with uncommitted internal domain canary!
+    const dirtyCanary = `UNCOMMITTED_DIRTY_CANARY ${["https://dirty-working-tree", "internal"].join(".")}`;
+    writeFileSync(
+      join(tmpRepo, "AGENTS.md"),
+      `${readFileSync(join(tmpRepo, "AGENTS.md"), "utf8")}\n${dirtyCanary}\n`,
+      "utf8",
+    );
+
+    // 3. Pack share bundle from tmpRepo -> must read HEAD (ignoring dirty AGENTS.md!) and succeed
+    const packRes = spawnSync(
+      process.execPath,
+      [join(tmpRepo, "scripts", "build-share-bundle.mjs"), "--out", bundleZip, "--json"],
+      { cwd: tmpRepo, encoding: "utf8" },
+    );
+    assert.equal(packRes.status, 0, `build-share-bundle failed:\n${packRes.stdout}\n${packRes.stderr}`);
+    extractZipArchive(bundleZip, bundleExtractedDir);
+    const bundledAgentsMd = readFileSync(join(bundleExtractedDir, "AGENTS.md"), "utf8");
+    assert.equal(
+      bundledAgentsMd.includes("UNCOMMITTED_DIRTY_CANARY"),
+      false,
+      "Share bundle must read tracked files from HEAD, never leaking uncommitted working-tree edits",
+    );
+
+    const runNpmTestAsync = (cwd, homeDir) =>
+      new Promise((resolvePromise, reject) => {
+        const env = {
+          ...process.env,
+          PARKING_AGENTS_HOME: homeDir,
+          PARKING_AGENTS_BACKUP_DIR: join(homeDir, "backups"),
+          USERPROFILE: homeDir,
+          HOME: homeDir,
+        };
+        delete env.NODE_TEST_CONTEXT;
+        const cmd = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "npm";
+        const args = process.platform === "win32" ? ["/d", "/s", "/c", "npm test"] : ["test"];
+        const child = spawn(cmd, args, {
+          cwd,
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+          shell: false,
+          windowsHide: true,
+        });
+        const outChunks = [];
+        const errChunks = [];
+        child.stdout.on("data", (c) => outChunks.push(c));
+        child.stderr.on("data", (c) => errChunks.push(c));
+        child.on("error", reject);
+        child.on("close", (status) => {
+          resolvePromise({
+            status,
+            stdout: Buffer.concat(outChunks).toString("utf8"),
+            stderr: Buffer.concat(errChunks).toString("utf8"),
+          });
+        });
+      });
+
+    // 4 & 5. Run full `npm test` inside BOTH extracted public share bundle and .git-less archive export
+    const [bundleNpmTest, archiveNpmTest] = await Promise.all([
+      runNpmTestAsync(bundleExtractedDir, fakeHomeBundle),
+      runNpmTestAsync(archiveExportDir, fakeHomeArchive),
+    ]);
+    assert.equal(
+      bundleNpmTest.status,
+      0,
+      `npm test failed inside extracted public share bundle:\n${bundleNpmTest.stdout}\n${bundleNpmTest.stderr}`,
+    );
+    assert.equal(
+      archiveNpmTest.status,
+      0,
+      `npm test failed inside .git-less archive export:\n${archiveNpmTest.stdout}\n${archiveNpmTest.stderr}`,
+    );
+  } finally {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });

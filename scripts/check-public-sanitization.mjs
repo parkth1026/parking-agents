@@ -4,7 +4,8 @@
  * Zero external dependencies — pure Node built-in modules.
  *
  * Modes:
- *   node scripts/check-public-sanitization.mjs [--scope public] [--json]
+ *   node scripts/check-public-sanitization.mjs [--scope public|all] [--repo-root <dir>] [--json]
+ *   node scripts/check-public-sanitization.mjs --staged [--scope public|all] [--repo-root <dir>] [--json]
  *   node scripts/check-public-sanitization.mjs --paths <f1> <f2> ... [--json]
  *   node scripts/check-public-sanitization.mjs --dir <extractedBundleDir> [--check-license] [--json]
  */
@@ -33,6 +34,7 @@ export function loadPublicReleaseConfig(root = defaultRepoRoot) {
   }
   return {
     schemaVersion: 1,
+    publicBundle: Boolean(parsed.publicBundle),
     privatePaths: (parsed.privatePaths ?? []).map(normalizePrefix).filter(Boolean),
     excludedCopyleftPaths: (parsed.excludedCopyleftPaths ?? []).map(normalizePrefix).filter(Boolean),
     privateSkillNames: [...(parsed.privateSkillNames ?? [])],
@@ -65,17 +67,72 @@ const SANITIZATION_RULES = [
     id: "personal-path",
     re: /\bUsers(?:[\\/]|\\\\)+parking\b|[A-Za-z]:(?:[\\/]|\\\\)+GIT(?:[\\/]|\\\\)/gi,
   },
+  {
+    id: "credential-token",
+    re: /\bghp_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bsk-[A-Za-z0-9]{32,}\b|\bAKIA[0-9A-Z]{16}\b|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|https?:\/\/[^/\s:@]+:[^/\s@"'`<>]+@/g,
+  },
 ];
+
+// Explicit file-path + exact-value allowlist for verified benign upstream tutorial RFC1918 examples
+// and synthetic secret-redaction contract test vectors. Any other file or value triggers a violation.
+const ip = (...octets) => octets.join(".");
+const tp = (sub) => ["skills", "third-party", sub].join("/");
+const up = (sub) => ["third-party", "upstream", sub].join("/");
+const VERIFIED_BENIGN_ALLOWLIST = new Map([
+  [
+    tp("modern-web-guidance/modern-web-guidance/guides/security/local-network-access.md"),
+    { "private-ip": new Set([ip(10, 0, 0, 0), ip(172, 16, 0, 0), ip(192, 168, 0, 0), ip(192, 168, 1, 100)]) },
+  ],
+  [
+    up("modern-web-guidance/skills/modern-web-guidance/guides/security/local-network-access.md"),
+    { "private-ip": new Set([ip(10, 0, 0, 0), ip(172, 16, 0, 0), ip(192, 168, 0, 0), ip(192, 168, 1, 100)]) },
+  ],
+  [
+    tp("ssh-easy-link/ssh-easy-link/SKILL.md"),
+    { "private-ip": new Set([ip(192, 168, 1, 220)]) },
+  ],
+  [
+    tp("ssh-easy-link/ssh-easy-link/docs/real-machine-checklist.md"),
+    { "private-ip": new Set([ip(192, 168, 1, 27), ip(192, 168, 1, 220)]) },
+  ],
+  [
+    "skills/workflow/aes-qa/scripts/tests/companion-shots.contract.mjs",
+    { "credential-token": new Set([["ghp", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].join("_")]) },
+  ],
+  [
+    ".agents/skills/ai-env-check/run-tests.mjs",
+    {
+      "credential-token": new Set([
+        ["http://alice", "s3cret@"].join(":"),
+        ["http://u", "${PROXY_SECRET}@"].join(":"),
+      ]),
+    },
+  ],
+]);
+
+function isAllowlistedHit(relPosix, ruleId, matchValue) {
+  const entry = VERIFIED_BENIGN_ALLOWLIST.get(relPosix);
+  if (!entry) return false;
+  const set = entry[ruleId];
+  return Boolean(set && set.has(matchValue));
+}
 
 const COPYLEFT_FILE_RE = /^(?:LICENSE(?:\..+)?|COPYING(?:\..+)?|SKILL\.md|UPSTREAM\.md)$/i;
 const COPYLEFT_TEXT_RE = /GNU AFFERO GENERAL PUBLIC LICENSE|\bAGPL(?:-3\.0(?:-only|-or-later)?)?\b/i;
 
-function gitTrackedFiles(root) {
+function buildGitEnv({ preserveIndex = false } = {}) {
   const env = { ...process.env };
   delete env.GIT_PREFIX;
+  if (!preserveIndex) {
+    delete env.GIT_INDEX_FILE;
+  }
+  return env;
+}
+
+function gitTrackedFiles(root) {
   const out = execFileSync("git", ["--no-optional-locks", "ls-files", "-z"], {
     cwd: root,
-    env,
+    env: buildGitEnv({ preserveIndex: false }),
     encoding: "utf8",
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -84,19 +141,50 @@ function gitTrackedFiles(root) {
   return out.split("\0").map((s) => s.trim()).filter(Boolean);
 }
 
-function walkDirectoryFiles(baseDir) {
+function gitStagedLiveFiles(root) {
+  const env = buildGitEnv({ preserveIndex: true });
+  const out = execFileSync(
+    "git",
+    ["--no-optional-locks", "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=ACMR"],
+    {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 32 * 1024 * 1024,
+    },
+  );
+  return out.split("\0").map((s) => toPosix(s.trim())).filter(Boolean);
+}
+
+function gitReadStagedBlob(root, relPosix) {
+  const env = buildGitEnv({ preserveIndex: true });
+  return execFileSync("git", ["--no-optional-locks", "cat-file", "blob", `:${relPosix}`], {
+    cwd: root,
+    env,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+function walkDirectoryFiles(baseDir, { skipRelPrefixes = [] } = {}) {
   const results = [];
-  const skipDirs = new Set([".git", "node_modules"]);
+  const skipDirs = new Set([".git", "node_modules", ".parking-agents", ".upstream-sync"]);
+  const normalizedSkips = skipRelPrefixes.map(normalizePrefix).filter(Boolean);
   const walk = (cur) => {
     for (const entry of readdirSync(cur, { withFileTypes: true })) {
       if (skipDirs.has(entry.name)) continue;
       const abs = join(cur, entry.name);
       const lst = lstatSync(abs, { throwIfNoEntry: false });
       if (!lst || lst.isSymbolicLink()) continue;
+      const rel = toPosix(relative(baseDir, abs));
+      if (normalizedSkips.length > 0 && matchesExcludedPath(rel, normalizedSkips)) continue;
       if (lst.isDirectory()) {
         walk(abs);
       } else if (lst.isFile()) {
-        results.push(toPosix(relative(baseDir, abs)));
+        results.push(rel);
       }
     }
   };
@@ -104,20 +192,14 @@ function walkDirectoryFiles(baseDir) {
   return results.sort();
 }
 
-function scanSingleFile(absPath, relPosix, { isThirdParty = false, checkLicense = false } = {}) {
-  let buf;
-  try {
-    buf = readFileSync(absPath);
-  } catch {
-    return [];
-  }
-  if (buf.includes(0)) return [];
+function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens = false } = {}) {
+  if (!Buffer.isBuffer(buf) || buf.includes(0)) return [];
 
   const text = buf.toString("utf8");
   const lines = text.split(/\r?\n/);
   const hits = [];
 
-  if (checkLicense && relPosix.startsWith("skills/")) {
+  if (checkLicense && !onlyCredentialTokens && relPosix.startsWith("skills/")) {
     const baseName = relPosix.split("/").pop() ?? "";
     if (COPYLEFT_FILE_RE.test(baseName)) {
       for (let i = 0; i < lines.length; i += 1) {
@@ -139,9 +221,10 @@ function scanSingleFile(absPath, relPosix, { isThirdParty = false, checkLicense 
     if (!lineText) continue;
     const seenSpanOnLine = new Set();
     for (const rule of SANITIZATION_RULES) {
-      if (isThirdParty && rule.id === "private-ip") continue;
+      if (onlyCredentialTokens && rule.id !== "credential-token") continue;
       const matches = lineText.matchAll(rule.re);
       for (const m of matches) {
+        if (isAllowlistedHit(relPosix, rule.id, m[0])) continue;
         const spanKey = `${rule.id}@${m.index}:${m[0].length}`;
         if (seenSpanOnLine.has(spanKey)) continue;
         seenSpanOnLine.add(spanKey);
@@ -159,10 +242,21 @@ function scanSingleFile(absPath, relPosix, { isThirdParty = false, checkLicense 
   return hits;
 }
 
+function scanSingleFile(absPath, relPosix, opts = {}) {
+  let buf;
+  try {
+    buf = readFileSync(absPath);
+  } catch {
+    return [];
+  }
+  return scanBuffer(buf, relPosix, opts);
+}
+
 export function runSanitizationCheck({
   repoRoot = defaultRepoRoot,
   dir = null,
   paths = null,
+  staged = false,
   scope = "public",
   checkLicense = false,
 } = {}) {
@@ -174,10 +268,8 @@ export function runSanitizationCheck({
     const relFiles = walkDirectoryFiles(absDir);
     const hits = [];
     for (const rel of relFiles) {
-      const isThirdParty = rel.startsWith("skills/third-party/");
       hits.push(
         ...scanSingleFile(join(absDir, ...rel.split("/")), rel, {
-          isThirdParty,
           checkLicense,
         }),
       );
@@ -194,7 +286,37 @@ export function runSanitizationCheck({
   const cfg = loadPublicReleaseConfig(repoRoot);
   const excludedPrefixes = [...cfg.privatePaths, ...cfg.excludedCopyleftPaths];
 
+  if (staged) {
+    const stagedPaths = gitStagedLiveFiles(repoRoot);
+    const hits = [];
+    let scannedCount = 0;
+    for (const rel of stagedPaths) {
+      const isExcludedInPublic = scope === "public" && matchesExcludedPath(rel, excludedPrefixes);
+      let buf;
+      try {
+        buf = gitReadStagedBlob(repoRoot, rel);
+      } catch {
+        continue;
+      }
+      if (!isExcludedInPublic) scannedCount += 1;
+      hits.push(
+        ...scanBuffer(buf, rel, {
+          checkLicense,
+          onlyCredentialTokens: isExcludedInPublic,
+        }),
+      );
+    }
+    return {
+      ok: hits.length === 0,
+      mode: "staged",
+      scannedFiles: scannedCount,
+      hitCount: hits.length,
+      hits,
+    };
+  }
+
   let candidateRelPaths;
+  let usedFilesystemFallback = false;
   if (Array.isArray(paths)) {
     candidateRelPaths = paths
       .map((p) => {
@@ -202,33 +324,39 @@ export function runSanitizationCheck({
         return toPosix(relative(repoRoot, abs));
       })
       .filter((rel) => rel && !rel.startsWith("..") && existsSync(join(repoRoot, ...rel.split("/"))));
-  } else {
+  } else if (existsSync(join(repoRoot, ".git"))) {
     candidateRelPaths = gitTrackedFiles(repoRoot).map(toPosix);
+  } else {
+    usedFilesystemFallback = true;
+    candidateRelPaths = walkDirectoryFiles(repoRoot, {
+      skipRelPrefixes: ["apps/skill-manager/dist", "artifacts", ".parking-agents", ".upstream-sync"],
+    });
   }
 
-  const filtered = candidateRelPaths.filter((rel) => {
-    if (rel.startsWith("skills/third-party/")) return false;
-    if (scope === "public" && matchesExcludedPath(rel, excludedPrefixes)) return false;
-    return true;
-  });
-
   const hits = [];
-  for (const rel of filtered) {
+  let scannedCount = 0;
+  for (const rel of candidateRelPaths) {
+    const isExcludedInPublic = scope === "public" && matchesExcludedPath(rel, excludedPrefixes);
     const abs = join(repoRoot, ...rel.split("/"));
     const lst = lstatSync(abs, { throwIfNoEntry: false });
     if (!lst || !lst.isFile()) continue;
+    if (!isExcludedInPublic) scannedCount += 1;
     hits.push(
       ...scanSingleFile(abs, rel, {
-        isThirdParty: false,
         checkLicense,
+        onlyCredentialTokens: isExcludedInPublic,
       }),
     );
   }
 
   return {
     ok: hits.length === 0,
-    mode: Array.isArray(paths) ? "paths" : `repo-${scope}`,
-    scannedFiles: filtered.length,
+    mode: Array.isArray(paths)
+      ? "paths"
+      : usedFilesystemFallback
+        ? `fs-${scope}`
+        : `repo-${scope}`,
+    scannedFiles: scannedCount,
     hitCount: hits.length,
     hits,
   };
@@ -236,9 +364,11 @@ export function runSanitizationCheck({
 
 function parseCli(argv) {
   const opts = {
+    repoRoot: null,
     scope: "public",
     dir: null,
     paths: null,
+    staged: false,
     checkLicense: false,
     json: false,
     help: false,
@@ -249,8 +379,14 @@ function parseCli(argv) {
       opts.help = true;
     } else if (a === "--json") {
       opts.json = true;
+    } else if (a === "--staged") {
+      opts.staged = true;
     } else if (a === "--check-license") {
       opts.checkLicense = true;
+    } else if (a === "--repo-root") {
+      const val = argv[++i];
+      if (!val) throw new Error("--repo-root requires a directory path");
+      opts.repoRoot = val;
     } else if (a === "--scope") {
       const val = argv[++i];
       if (val !== "public" && val !== "all") {
@@ -283,14 +419,22 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (opts.help) {
     console.log(
-      "Usage: node scripts/check-public-sanitization.mjs [--scope public] [--paths <f1> <f2> ...] [--dir <bundleDir> [--check-license]] [--json]",
+      "Usage: node scripts/check-public-sanitization.mjs [--scope public|all] [--staged] [--repo-root <dir>] [--paths <f1> <f2> ...] [--dir <bundleDir> [--check-license]] [--json]",
     );
     return 0;
   }
 
+  const effectiveRoot = opts.repoRoot
+    ? resolve(opts.repoRoot)
+    : opts.staged || existsSync(join(process.cwd(), "config", "public-release.json"))
+      ? resolve(process.cwd())
+      : defaultRepoRoot;
+
   const report = runSanitizationCheck({
+    repoRoot: effectiveRoot,
     dir: opts.dir,
     paths: opts.paths,
+    staged: opts.staged,
     scope: opts.scope,
     checkLicense: opts.checkLicense,
   });

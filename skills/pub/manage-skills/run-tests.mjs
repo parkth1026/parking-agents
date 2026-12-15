@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENTS, SKILL_LOCATIONS } from "../../../scripts/agent-registry.mjs";
 import { EVAL_GATE_FILES } from "../../../scripts/run-evals.mjs";
 import { validateSkill } from "../../workflow/parking-skill-creator/scripts/quick-validate.mjs";
@@ -78,7 +78,7 @@ function runNode(scriptPath, args, { env, cwd = repoRoot, timeout = 20000 } = {}
   });
 }
 
-function testBridgeResolutionAndFourWorkflows() {
+async function testBridgeResolutionAndFourWorkflows() {
   const sandbox = mkdtempSync(join(tmpdir(), "manage-skills-slice1-"));
   try {
     // 1. Repo-tree invocation resolves `../../../../scripts/pskills.mjs` with zero locator and no PATH `pskills`
@@ -143,6 +143,41 @@ function testBridgeResolutionAndFourWorkflows() {
     });
     assert.equal(pathFallbackRes.status, 0, pathFallbackRes.stderr || pathFallbackRes.stdout);
     assert.equal(JSON.parse(pathFallbackRes.stdout).name, "parking-skills");
+
+    // 4b. Claude P3-4 regression: .cmd wrapper on Windows MUST reject shell metacharacters (/[&|<>^%\r\n\0]/)
+    //     and NEVER pass unescaped user args to cmd.exe via shell:true!
+    const winCmdBinDir = join(sandbox, "win-cmd-only-bin");
+    mkdirSync(winCmdBinDir, { recursive: true });
+    writeFileSync(join(winCmdBinDir, "pskills.cmd"), "@echo off\r\necho OK\r\n", "utf8");
+    const canaryFile = join(sandbox, "cmd-injection-canary.txt");
+    const { main: bridgeMain } = await import(pathToFileURL(unlinkedBridge).href);
+    for (const payload of [
+      `foo&echo PWNED>"${canaryFile}"`,
+      "foo|calc",
+      "foo>out",
+      "foo<in",
+      "foo^bar",
+      "foo%PATH%",
+      "foo\nbar",
+    ]) {
+      const code = bridgeMain(["install", "--skills", payload, "--json"], {
+        env: makeIsolatedEnv(noLocatorHome, { PATH: winCmdBinDir, Path: winCmdBinDir }),
+        platform: "win32",
+      });
+      assert.notEqual(code, 0, `bridge must reject Windows cmd metacharacter payload: ${JSON.stringify(payload)}`);
+    }
+    if (process.platform === "win32") {
+      const subRes = runNode(
+        unlinkedBridge,
+        ["install", "--skills", `foo&echo PWNED>"${canaryFile}"`, "--json"],
+        {
+          env: makeIsolatedEnv(noLocatorHome, { PATH: winCmdBinDir, Path: winCmdBinDir }),
+          cwd: noLocatorHome,
+        },
+      );
+      assert.notEqual(subRes.status, 0);
+    }
+    assert.equal(existsSync(canaryFile), false, "Windows .cmd metacharacter payload must never execute in cmd.exe");
 
     // 5. Real copy-install of `manage-skills` via `install-skills.mjs` into isolatedHome writes
     //    `~/.agents/skills/manage-skills/` + `~/.parking-agents/cli-locator.json` (Priority 3)!
@@ -477,8 +512,8 @@ function testSkillAssetsQualityGatesAndCatalog() {
   );
 }
 
-function main() {
-  testBridgeResolutionAndFourWorkflows();
+async function main() {
+  await testBridgeResolutionAndFourWorkflows();
   testSkillAssetsQualityGatesAndCatalog();
   console.log(
     JSON.stringify(

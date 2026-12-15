@@ -124,7 +124,7 @@ export const api = {
     ),
   adoptForeign: (body: { locationId: string; name: string; preview: string }) =>
     call<ForeignAdoptResponse>("POST", "/api/foreign/adopt", body),
-  removeForeign: (body: { locationId: string; name: string; preview?: string }) =>
+  removeForeign: (body: { locationId: string; name: string; preview: string }) =>
     call<ForeignRemoveResponse>("POST", "/api/foreign/remove", body),
   restoreHistory: (historyId: string) =>
     call<RestoreHistoryResponse>("POST", "/api/history/restore", { historyId }),
@@ -149,6 +149,7 @@ export const api = {
     skills?: string[];
     agentIds?: string[];
     projectDir?: string;
+    preview: string;
   }) => call<ExternalSourceAddResponse>("POST", "/api/sources/add", body),
   updateExternalSources: (body: {
     sourceId?: string;
@@ -174,16 +175,20 @@ export const api = {
     projectDir?: string;
     sync?: boolean;
     dryRun?: boolean;
+    preview?: string;
   }) => call<PresetApplyResponse>("POST", "/api/presets/apply", body),
   exportProfile: (body?: {
     skills?: string[];
     presetIds?: string[];
     includeCustomPresets?: boolean;
+    includePrivate?: boolean;
   }) => call<ProfileExportResponse>("POST", "/api/profile/export", body ?? {}),
   importProfile: (body: {
     profile: unknown;
     agentIds?: string[];
     projectDir?: string;
     dryRun?: boolean;
+    strict?: boolean;
+    preview?: string;
   }) => call<ProfileImportResponse>("POST", "/api/profile/import", body),
 };

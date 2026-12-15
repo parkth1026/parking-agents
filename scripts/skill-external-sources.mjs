@@ -16,6 +16,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -38,16 +39,22 @@ import {
 } from "./agent-registry.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
 import { RECEIPT_FILE, inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
-import { discoverRepoSkills, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
-import { loadCatalog } from "./skill-routing.mjs";
+import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
+import { effectiveRepoRoot, listAvailableRepoSkillMeta, loadCatalog } from "./skill-routing.mjs";
 import { inspectExternalCandidates } from "./skill-static-doctor.mjs";
 import {
+  computeCommitTreeDigests,
   diffTier1Commits,
   extractTreeAtCommit,
   fetchRef,
   materializeTier1Skill,
+  normalizeGitUrl,
+  resolveLocalCachedTier1Skill,
   resolveTier1CacheRoot,
+  verifyCachedSkillTree,
 } from "./skill-tier1-fetch.mjs";
+
+const STRICT_UTF8_DECODER = new TextDecoder("utf8", { fatal: true });
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -110,20 +117,26 @@ function validateZipEntryRelPath(rawName) {
   if (typeof rawName !== "string" || !rawName) {
     throw new Error("Unsafe ZIP archive: empty entry path");
   }
-  if (
-    rawName.startsWith("/") ||
-    rawName.startsWith("\\") ||
-    rawName.includes(":") ||
-    rawName.includes("\0") ||
-    /[\x00-\x1f<>"|?*]/.test(rawName)
-  ) {
-    throw new Error(`Unsafe ZIP archive (Zip-Slip / illegal characters): ${rawName}`);
-  }
-  const trimmed = rawName.replace(/[\\/]+$/, "");
+  const checkStr = (str) => {
+    if (
+      str.startsWith("/") ||
+      str.startsWith("\\") ||
+      str.includes(":") ||
+      str.includes("\0") ||
+      /[\x00-\x1f<>"|?*]/.test(str)
+    ) {
+      throw new Error(`Unsafe ZIP archive (Zip-Slip / illegal characters): ${rawName}`);
+    }
+  };
+  checkStr(rawName);
+  const nfcRaw = rawName.normalize("NFC");
+  checkStr(nfcRaw);
+
+  const trimmed = nfcRaw.replace(/[\\/]+$/, "");
   if (!trimmed) {
     throw new Error(`Unsafe ZIP archive: root slash entry '${rawName}'`);
   }
-  const segments = trimmed.split(/[\\/]/);
+  const segments = trimmed.split(/[\\/]/).map((s) => s.normalize("NFC"));
   for (const seg of segments) {
     if (
       !seg ||
@@ -136,7 +149,7 @@ function validateZipEntryRelPath(rawName) {
       throw new Error(`Unsafe ZIP archive (Zip-Slip path traversal or reserved name): ${rawName}`);
     }
   }
-  return segments.join("/");
+  return segments.join("/").normalize("NFC");
 }
 
 /**
@@ -209,6 +222,7 @@ export function extractZipArchive(
     const fileNameLen = buf.readUInt16LE(cdPos + 28);
     const extraLen = buf.readUInt16LE(cdPos + 30);
     const commentLen = buf.readUInt16LE(cdPos + 32);
+    const diskStart = buf.readUInt16LE(cdPos + 34);
     const externalAttr = buf.readUInt32LE(cdPos + 38) >>> 0;
     const localHeaderOffset = buf.readUInt32LE(cdPos + 42);
 
@@ -217,7 +231,19 @@ export function extractZipArchive(
       throw new Error(`Invalid ZIP archive: truncated Central Directory entry #${idx}`);
     }
 
-    const rawName = buf.subarray(cdPos + 46, cdPos + 46 + fileNameLen).toString("utf8");
+    if (diskStart === 0xffff || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+      throw new Error("Unsupported ZIP64 archive");
+    }
+    if (diskStart !== 0) {
+      throw new Error(`Unsupported multi-disk ZIP archive (entry #${idx} on disk ${diskStart})`);
+    }
+
+    let rawName;
+    try {
+      rawName = STRICT_UTF8_DECODER.decode(buf.subarray(cdPos + 46, cdPos + 46 + fileNameLen));
+    } catch {
+      throw new Error(`Invalid ZIP archive: entry #${idx} filename is not valid UTF-8`);
+    }
     cdPos = headerEnd;
 
     if ((flags & 0x1) !== 0) {
@@ -243,6 +269,26 @@ export function extractZipArchive(
       unixFileType === 0o040000 ||
       (unixFileType === 0 && (externalAttr & 0x10) !== 0 && uncompressedSize === 0);
 
+    // Always validate Local File Header magic, bounds, and encryption bit for EVERY entry
+    if (localHeaderOffset + 30 > cdOffset || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`Invalid ZIP archive: corrupt Local File Header for '${relPath}'`);
+    }
+    const localFlags = buf.readUInt16LE(localHeaderOffset + 6);
+    if ((localFlags & 0x1) !== 0) {
+      throw new Error(`Unsupported encrypted ZIP entry: ${relPath}`);
+    }
+    const localMethod = buf.readUInt16LE(localHeaderOffset + 8);
+    if (localMethod !== method) {
+      throw new Error(`Invalid ZIP archive: Local File Header method mismatch for '${relPath}'`);
+    }
+    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataStart > cdOffset || dataEnd > cdOffset) {
+      throw new Error(`Invalid ZIP archive: compressed payload out of bounds for '${relPath}'`);
+    }
+
     const topSeg = relPath.split("/")[0];
     if (topSeg === "__MACOSX" || basename(relPath) === ".DS_Store") {
       continue;
@@ -259,22 +305,15 @@ export function extractZipArchive(
       throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxBytes} bytes)`);
     }
 
-    const foldKey = process.platform === "win32" || process.platform === "darwin" ? relPath.toLowerCase() : relPath;
+    const nfcRelPath = relPath.normalize("NFC");
+    const foldKey =
+      process.platform === "win32" || process.platform === "darwin"
+        ? nfcRelPath.toLowerCase()
+        : nfcRelPath;
     if (seenPaths.has(foldKey)) {
-      throw new Error(`Duplicate file path in ZIP archive: ${relPath}`);
+      throw new Error(`Duplicate file path in ZIP archive: ${nfcRelPath}`);
     }
     seenPaths.add(foldKey);
-
-    if (localHeaderOffset + 30 > cdOffset || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
-      throw new Error(`Invalid ZIP archive: corrupt Local File Header for '${relPath}'`);
-    }
-    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
-    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > cdOffset) {
-      throw new Error(`Invalid ZIP archive: compressed payload out of bounds for '${relPath}'`);
-    }
 
     const compressedSlice = buf.subarray(dataStart, dataEnd);
     let bytes;
@@ -357,7 +396,14 @@ export function classifyExternalSourceInput(
     throw new Error(`非法外部技能源参数: ${trimmed}`);
   }
 
-  const isRemoteScheme = /^(?:https?|ssh|git|file):\/\//i.test(trimmed) || /^git@[^:]+:.+/i.test(trimmed);
+  if (/^[A-Za-z0-9+.-]+::/.test(trimmed)) {
+    throw new Error(`不支持的 Git 传输协议: ${trimmed}`);
+  }
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) && !/^(?:https?|ssh|git|file):\/\//i.test(trimmed)) {
+    throw new Error(`不支持的外部技能源协议: ${trimmed}`);
+  }
+
+  const isRemoteScheme = /^(?:https?|ssh|git|file):\/\//i.test(trimmed) || /^git@[A-Za-z0-9._-]+:[^\s:][^\s]*$/i.test(trimmed);
   const lowerExt = extname(trimmed).toLowerCase();
 
   // 1. .zip / .skill archive path
@@ -448,7 +494,8 @@ export function classifyExternalSourceInput(
   }
 
   // 4. Full Git URL
-  if (isRemoteScheme || /\.git$/i.test(trimmed)) {
+  if (isRemoteScheme) {
+    normalizeGitUrl(trimmed);
     const slug = deriveRepoSlugFromUrl(trimmed);
     const sourceId = `git-${slug}-${sha256Hex(trimmed).slice(0, 8)}`.toLowerCase();
     return {
@@ -767,6 +814,84 @@ export function resolveExternalWriteTargets({
   };
 }
 
+export function computeTargetSlotDigest(targetRoot, skillName) {
+  const absRoot = resolve(targetRoot);
+  const entryPath = join(absRoot, skillName);
+  const lst = lstatSync(entryPath, { throwIfNoEntry: false });
+  if (!lst) return [absRoot, skillName, "absent"];
+  if (lst.isSymbolicLink()) {
+    let linkTarget = null;
+    try {
+      linkTarget = readlinkSync(entryPath);
+    } catch {
+      linkTarget = "symlink";
+    }
+    return [absRoot, skillName, "link", linkTarget];
+  }
+  if (!lst.isDirectory()) return [absRoot, skillName, "file", lst.size];
+  const receipt = readReceipt(entryPath, absRoot, skillName);
+  const tree = scanTree(entryPath, { strict: false });
+  return [absRoot, skillName, "dir", receipt, tree.artifact, tree.irregular, tree.busy];
+}
+
+export function computeOperationPreviewDigest(payload) {
+  return `sha256:${sha256Hex(JSON.stringify(payload))}`;
+}
+
+export function resolveRegisteredExternalSkill(
+  skillName,
+  expectedReceiptSource = null,
+  { home = userHome() } = {},
+) {
+  if (!skillName || typeof skillName !== "string") return null;
+  const reg = loadExternalSourcesRegistry({ home });
+  for (const record of reg.sources) {
+    for (const sk of record.skills ?? []) {
+      if (sk?.name !== skillName) continue;
+      const extSourceTag = `external:${record.id}/${sk.name}`;
+      if (expectedReceiptSource && expectedReceiptSource !== extSourceTag) continue;
+      if (record.kind === "git") {
+        const resolved = resolveLocalCachedTier1Skill(
+          {
+            name: sk.name,
+            sourceId: record.id,
+            source: extSourceTag,
+            url: record.url,
+            commit: sk.commit ?? record.commit,
+            subdir: sk.subdir ?? ".",
+            files: sk.files ?? null,
+            artifact: sk.artifact ?? null,
+          },
+          { home },
+        );
+        if (resolved) return resolved;
+      } else {
+        const snapDir = join(externalLibraryRoot(home), record.id, sk.name);
+        if (!existsSync(join(snapDir, "SKILL.md"))) continue;
+        try {
+          const scanned = scanTree(snapDir, { strict: true });
+          const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
+          return {
+            name: sk.name,
+            tier: 1,
+            source: extSourceTag,
+            sourceRef: scanned.artifact,
+            upstreamHash: scanned.artifact,
+            rulesHash: null,
+            dir: snapDir,
+            manifest: scanned.files.map((f) => f.path),
+            expectedFiles: fileMap,
+            expectedArtifact: scanned.artifact,
+          };
+        } catch {
+          continue;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function persistLibrarySkillSnapshot(candidateDir, { home, sourceId, skillName }) {
   const libSkillDir = join(externalLibraryRoot(home), sourceId, skillName);
   const parentDir = dirname(libSkillDir);
@@ -797,6 +922,7 @@ export function addExternalSource({
   target = null,
   projectDir = null,
   dryRun = false,
+  expectedPreview = null,
   home = userHome(),
   cwd = process.cwd(),
   githubBaseUrl = undefined,
@@ -804,6 +930,7 @@ export function addExternalSource({
   platform = process.platform,
   doctorInspector = inspectExternalCandidates,
 } = {}) {
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   const classified = classifyExternalSourceInput(source, { cwd, githubBaseUrl, ref });
   const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
 
@@ -812,6 +939,7 @@ export function addExternalSource({
     let gitCommit = null;
     let gitRef = null;
     let normalizedGitUrl = null;
+    let fetchedBareDir = null;
     const inspectRoot = join(tempWorkRoot, "extracted");
 
     if (classified.kind === "git") {
@@ -820,6 +948,7 @@ export function addExternalSource({
       const fetched = fetchRef({ url: classified.url, ref: gitRef, cacheRoot, home });
       gitCommit = fetched.commit;
       normalizedGitUrl = fetched.normalizedUrl;
+      fetchedBareDir = fetched.bareDir;
       extractTreeAtCommit({
         bareDir: fetched.bareDir,
         commit: gitCommit,
@@ -837,11 +966,32 @@ export function addExternalSource({
       requestedSkills: skills,
     });
 
+    // For Git sources, compute authoritative per-candidate SHA-256 digests directly from bareDir
+    // and verify the extracted candidate tree before running Static Doctor or materializing.
+    const gitDigestsBySubdir = new Map();
+    if (classified.kind === "git" && fetchedBareDir && gitCommit) {
+      for (const cand of candidates) {
+        const digests = computeCommitTreeDigests({
+          bareDir: fetchedBareDir,
+          commit: gitCommit,
+          subdir: cand.subdir,
+        });
+        if (existsSync(join(cand.dir, "SKILL.md"))) {
+          verifyCachedSkillTree(cand.dir, {
+            files: digests.files,
+            artifact: digests.artifact,
+            requireSkillMd: true,
+          });
+        }
+        gitDigestsBySubdir.set(cand.subdir, digests);
+      }
+    }
+
     let doctor = { ok: true, blocked: false, status: "ok", summary: { status: "ok", blockers: 0, warnings: 0 }, skills: [] };
     if (typeof doctorInspector === "function") {
       const builtInNames = [
-        ...discoverRepoSkills().map((s) => s.name),
-        ...loadCatalog().delegated.map((d) => d.name),
+        ...listAvailableRepoSkillMeta({ repoRoot: wsRoot }).map((s) => s.name),
+        ...loadCatalog({ repoRoot: wsRoot }).delegated.map((d) => d.name),
       ];
       doctor = doctorInspector({
         candidates,
@@ -864,12 +1014,71 @@ export function addExternalSource({
       projectDir: targetScope.projectDir,
     };
 
+    // Compute deterministic preview digest over candidate contents, doctor findings, and pre-install target slots
+    const candidatePreviewRows = candidates
+      .map((cand) => {
+        const extSourceTag = `external:${classified.sourceId}/${cand.name}`;
+        let artifact = null;
+        let filePairs = [];
+        if (classified.kind === "git" && gitDigestsBySubdir.has(cand.subdir)) {
+          const d = gitDigestsBySubdir.get(cand.subdir);
+          artifact = d.artifact;
+          filePairs = Object.entries(d.files).sort(([a], [b]) => a.localeCompare(b));
+        } else if (existsSync(cand.dir)) {
+          try {
+            const scanned = scanTree(cand.dir, { strict: true });
+            artifact = scanned.artifact;
+            filePairs = scanned.files.map((f) => [f.path, f.sha256]);
+          } catch {
+            artifact = "invalid";
+          }
+        }
+        return [cand.name, cand.subdir, extSourceTag, gitCommit ?? artifact, artifact, filePairs];
+      })
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+    const targetPreviewRows = [...targetScope.targets]
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((loc) => [
+        loc.key,
+        candidates
+          .map((c) => c.name)
+          .sort()
+          .map((name) => computeTargetSlotDigest(loc.path, name)),
+      ]);
+
+    const preview = computeOperationPreviewDigest([
+      "external-add",
+      classified.sourceId,
+      classified.kind,
+      gitCommit,
+      candidatePreviewRows,
+      [
+        doctor.blocked,
+        doctor.status,
+        doctor.summary,
+        doctor.executables ?? [],
+        doctor.toolNameWarnings ?? [],
+        (doctor.collisions ?? []).map((c) => [c.kind, c.name, c.target ?? null, c.existingSource ?? null]),
+      ],
+      targetPreviewRows,
+    ]);
+
+    if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
+      throw Object.assign(new Error("预览已变化，请重新预检后再确认"), {
+        status: 409,
+        code: "conflict",
+        preview,
+      });
+    }
+
     if (doctor.blocked) {
       return {
         schemaVersion: 1,
         ok: false,
         blocked: true,
         dryRun,
+        preview,
         source: sourceSummary,
         installedSkills: [],
         candidates: candidates.map((c) => ({ name: c.name, subdir: c.subdir })),
@@ -907,6 +1116,7 @@ export function addExternalSource({
           files: fileMap,
         });
       } else if (classified.kind === "git") {
+        const expectedDigests = gitDigestsBySubdir.get(cand.subdir);
         const materialized = materializeTier1Skill(
           {
             name: cand.name,
@@ -915,7 +1125,9 @@ export function addExternalSource({
             url: normalizedGitUrl,
             commit: gitCommit,
             subdir: cand.subdir,
-            allowUnlocked: true,
+            files: expectedDigests.files,
+            artifact: expectedDigests.artifact,
+            allowUnlocked: false,
           },
           { home },
         );
@@ -923,6 +1135,7 @@ export function addExternalSource({
         registeredSkills.push({
           name: cand.name,
           subdir: cand.subdir,
+          commit: gitCommit,
           artifact: materialized.expectedArtifact,
           files: materialized.expectedFiles,
         });
@@ -966,7 +1179,7 @@ export function addExternalSource({
         verb: "install",
         dryRun,
         cache,
-        root: repoRoot,
+        root: wsRoot,
         sweepRetired: false,
         platform,
       });
@@ -1033,6 +1246,7 @@ export function addExternalSource({
       ok: !anyFailure,
       blocked: false,
       dryRun,
+      preview,
       source: sourceSummary,
       installedSkills: selectedNames,
       candidates: candidates.map((c) => ({ name: c.name, subdir: c.subdir })),
@@ -1137,11 +1351,14 @@ export function updateExternalSources({
   target = null,
   projectDir = null,
   dryRun = false,
+  expectedPreview = null,
   home = userHome(),
   cwd = process.cwd(),
   repoRoot = defaultRepoRoot,
   platform = process.platform,
+  doctorInspector = inspectExternalCandidates,
 } = {}) {
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   const reg = loadExternalSourcesRegistry({ home });
   let selectedRecords = [];
   if (sourceId !== null && sourceId !== undefined && String(sourceId).trim() !== "") {
@@ -1286,21 +1503,58 @@ export function updateExternalSources({
         }
 
         const inspectDir = join(tempWorkRoot, `tree-${record.id}`);
-        if (dryRun) {
-          extractTreeAtCommit({
+        extractTreeAtCommit({
+          bareDir: fetched.bareDir,
+          commit: newCommit,
+          destDir: inspectDir,
+          subdir: ".",
+        });
+
+        const updateCandidates = [];
+        const digestsBySkill = new Map();
+        for (const sk of activeSkills) {
+          const subdir = sk.subdir ?? ".";
+          const candDir = subdir !== "." ? join(inspectDir, ...subdir.split("/")) : inspectDir;
+          const digests = computeCommitTreeDigests({
             bareDir: fetched.bareDir,
             commit: newCommit,
-            destDir: inspectDir,
-            subdir: ".",
+            subdir,
           });
+          verifyCachedSkillTree(candDir, {
+            files: digests.files,
+            artifact: digests.artifact,
+            requireSkillMd: true,
+          });
+          digestsBySkill.set(sk.name, { subdir, candDir, digests });
+          updateCandidates.push({
+            name: sk.name,
+            folderName: sk.name,
+            subdir,
+            dir: candDir,
+          });
+        }
+
+        if (typeof doctorInspector === "function") {
+          const builtInNames = [
+            ...listAvailableRepoSkillMeta({ repoRoot: wsRoot }).map((s) => s.name),
+            ...loadCatalog({ repoRoot: wsRoot }).delegated.map((d) => d.name),
+          ];
+          const doc = doctorInspector({
+            candidates: updateCandidates,
+            builtInNames,
+            targets: explicitTargets ?? [],
+            sourceId: record.id,
+            platform,
+          });
+          if (doc.blocked) {
+            throw new Error(`更新前静态体检未通过 (${record.label}): 存在重名冲突或无效 SKILL.md`);
+          }
         }
 
         for (const sk of activeSkills) {
           const extSourceTag = `external:${record.id}/${sk.name}`;
+          const { subdir, candDir, digests } = digestsBySkill.get(sk.name);
           if (dryRun) {
-            const candDir = sk.subdir && sk.subdir !== "." ? join(inspectDir, ...sk.subdir.split("/")) : inspectDir;
-            const scanned = scanTree(candDir, { strict: true });
-            const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
             resolvedSkills.push({
               name: sk.name,
               tier: 1,
@@ -1309,9 +1563,9 @@ export function updateExternalSources({
               upstreamHash: newCommit,
               rulesHash: null,
               dir: candDir,
-              manifest: scanned.files.map((f) => f.path),
-              expectedFiles: fileMap,
-              expectedArtifact: scanned.artifact,
+              manifest: digests.manifest,
+              expectedFiles: digests.files,
+              expectedArtifact: digests.artifact,
             });
           } else {
             const materialized = materializeTier1Skill(
@@ -1321,15 +1575,18 @@ export function updateExternalSources({
                 source: extSourceTag,
                 url: record.url,
                 commit: newCommit,
-                subdir: sk.subdir ?? ".",
-                allowUnlocked: true,
+                subdir,
+                files: digests.files,
+                artifact: digests.artifact,
+                allowUnlocked: false,
               },
               { home },
             );
             resolvedSkills.push(materialized);
             nextSkillRecordsMap.set(sk.name, {
               name: sk.name,
-              subdir: sk.subdir ?? ".",
+              subdir,
+              commit: newCommit,
               artifact: materialized.expectedArtifact,
               files: materialized.expectedFiles,
             });
@@ -1437,6 +1694,7 @@ export function removeExternalSource({
   target = null,
   projectDir = null,
   dryRun = false,
+  expectedPreview = null,
   home = userHome(),
   cwd = process.cwd(),
   repoRoot = defaultRepoRoot,

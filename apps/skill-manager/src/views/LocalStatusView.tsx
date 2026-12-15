@@ -54,7 +54,8 @@ type TriageFilterId =
   | "source-changed"
   | "duplicate"
   | "foreign"
-  | "retired";
+  | "retired"
+  | "other-drift";
 
 const CHANGE_KIND_LABELS: Record<string, string> = {
   added: "新增",
@@ -262,8 +263,13 @@ function DriftedCopiesTriageCard({
           res.backup ?? null,
         );
       } else if (action === "archive") {
+        const archiveKindLabel = item.copy.isExternalManaged
+          ? "外部源副本"
+          : item.copy.isLocalAdopted
+            ? "本地接管副本"
+            : "退役副本";
         onActionSuccess(
-          `已安全备份并从 ${item.locationDisplay}/${item.copy.name} 移除退役副本。`,
+          `已安全备份并从 ${item.locationDisplay}/${item.copy.name} 移除${archiveKindLabel}。`,
           res.backup ?? null,
         );
       } else if (action === "uninstall") {
@@ -311,6 +317,7 @@ function DriftedCopiesTriageCard({
             const hasRetiredLocalChanges =
               Boolean(copy.retired) &&
               (copy.state === "local-changed" || (copy.preservedUserFiles?.length ?? 0) > 0);
+            const hasUpstreamSource = copy.hasActiveSource ?? (!copy.retired && !copy.isLocalAdopted);
             const canKeepLocal =
               copy.state === "local-changed" ||
               copy.state === "both-changed" ||
@@ -318,20 +325,29 @@ function DriftedCopiesTriageCard({
             const canRefreshReceipt = copy.allowedActions.includes("refresh");
             const showRefreshButton =
               !copy.retired &&
+              hasUpstreamSource &&
               ["receipt-pending", "version-changed", "local-changed", "both-changed"].includes(
                 copy.state,
               );
             const canUpdateRepo =
               !copy.retired &&
+              hasUpstreamSource &&
               copy.state === "source-changed" &&
               copy.allowedActions.includes("update");
-            const canRepairMissing = !copy.retired && copy.allowedActions.includes("repair");
+            const canRepairMissing =
+              !copy.retired && hasUpstreamSource && copy.allowedActions.includes("repair");
             const canReplaceWithBackup =
-              !copy.retired && (copy.state === "local-changed" || copy.state === "both-changed");
+              !copy.retired &&
+              hasUpstreamSource &&
+              (copy.state === "local-changed" || copy.state === "both-changed");
             const canUninstallRetired =
               Boolean(copy.retired) && copy.allowedActions.includes("uninstall");
             const canArchiveRetired =
               Boolean(copy.retired) && !canUninstallRetired && hasRetiredLocalChanges;
+            const canArchiveStandalone =
+              !copy.retired &&
+              Boolean(copy.isLocalAdopted || copy.isExternalManaged || !hasUpstreamSource) &&
+              (copy.state === "local-changed" || copy.state === "both-changed");
 
             const backupPreviewPath = `${backupBaseDisplay}/skills/${item.locationId}/<时间戳>-${copy.name}`;
 
@@ -529,7 +545,7 @@ function DriftedCopiesTriageCard({
                     </Button>
                   )}
 
-                  {canArchiveRetired && (
+                  {(canArchiveRetired || canArchiveStandalone) && (
                     <Button
                       size="xs"
                       variant="outline"
@@ -542,7 +558,7 @@ function DriftedCopiesTriageCard({
                       }
                     >
                       <ArchiveIcon className="size-3" />
-                      备份并移除退役副本
+                      {canArchiveRetired ? "备份并移除退役副本" : "备份并移除副本"}
                     </Button>
                   )}
                 </div>
@@ -1435,6 +1451,9 @@ export function LocalStatusView({
     { id: "duplicate", label: "重复读取风险", count: counts.duplicate },
     { id: "foreign", label: "未接管外来项", count: counts.foreign },
     { id: "retired", label: "已退役", count: counts.retired },
+    ...(counts.otherDrift > 0
+      ? [{ id: "other-drift" as const, label: "其他异常", count: counts.otherDrift }]
+      : []),
   ];
 
   const filteredTriageCopies = useMemo(() => {
@@ -1448,6 +1467,7 @@ export function LocalStatusView({
     triageFilter === "local-changed" ||
     triageFilter === "source-changed" ||
     triageFilter === "retired" ||
+    triageFilter === "other-drift" ||
     (triageFilter === "all" && model.triageCopies.length > 0);
 
   const showDuplicateCard = triageFilter === "all" || triageFilter === "duplicate";

@@ -7,16 +7,18 @@ import {
   normalizeLocationKey,
   resolveLocationPath,
   resolveLocationReaders,
+  userHome,
 } from "../../../scripts/agent-registry.mjs";
-import { discoverRepoSkills } from "../../../scripts/skill-links.mjs";
+import { discoverAvailableRepoSkills, toResolvedRepoSkill } from "../../../scripts/skill-routing.mjs";
+import { resolveRegisteredExternalSkill } from "../../../scripts/skill-external-sources.mjs";
 import {
   RECEIPT_FILE,
   STATE_DIR,
   archiveSkill,
   inspect,
   installSkill,
+  readReceipt,
   relocateBackupDir,
-  resolveSkillDir,
   retiredRecord,
   uninstallSkill,
 } from "../../../scripts/skill-install-copy.mjs";
@@ -54,7 +56,8 @@ export function scanCopies(targetRoot, entries, skills, cache) {
   const history = existsSync(join(targetRoot, STATE_DIR, "log.jsonl"));
   const copies = [];
   const readers = resolveLocationReaders(normalizeLocationKey(targetRoot)).map((r) => r.agentName);
-  const sources = new Map(skills.map((s) => [s.name, resolveSkillDir(s.dir, { name: s.name })]));
+  const home = userHome();
+  const sources = new Map(skills.map((s) => [s.name, toResolvedRepoSkill(s)]));
   for (const e of entries) {
     if (
       !sources.has(e.name) &&
@@ -63,7 +66,11 @@ export function scanCopies(targetRoot, entries, skills, cache) {
       !e.linkTarget &&
       existsSync(join(e.path, RECEIPT_FILE))
     ) {
-      sources.set(e.name, null);
+      const rec = readReceipt(e.path, targetRoot, e.name);
+      const extSkill = rec?.source?.startsWith("external:")
+        ? resolveRegisteredExternalSkill(e.name, rec.source, { home })
+        : null;
+      sources.set(e.name, extSkill);
     }
   }
   for (const [name, skill] of sources) {
@@ -91,6 +98,9 @@ export function scanCopies(targetRoot, entries, skills, cache) {
       retired: Boolean(retired),
       isLocalAdopted,
       isExternalManaged,
+      hasActiveSource: Boolean(skill && !publication?.error),
+      installedSource: receipt?.source ?? null,
+      installedArtifact: receipt?.hashes?.artifact ?? null,
       renamedTo: retRec?.renamedTo ?? null,
       isOwn,
       preservedUserFiles: st.preservedUserFiles ?? [],
@@ -126,23 +136,32 @@ function current(
   { locationId, name, preview },
   { allowRetired = false, allowLocalAdopted = false, allowExternalManaged = false } = {},
 ) {
+  const home = userHome();
   const location = findSkillLocation(locationId);
   if (!location) throw conflict("来源或目录未登记");
-  const repo = discoverRepoSkills().find((s) => s.name === name);
-  if (!repo && !allowRetired && !allowLocalAdopted && !allowExternalManaged) throw conflict("来源或目录未登记");
   const targetRoot = resolveLocationPath(location);
-  const skill = repo ? resolveSkillDir(repo.dir, { name }) : null;
+  const repo = discoverAvailableRepoSkills({ home, onlyNames: [name] }).find((s) => s.name === name);
+  const existingReceipt = !repo ? readReceipt(join(targetRoot, name), targetRoot, name) : null;
+  const extSkill =
+    !repo && allowExternalManaged && existingReceipt?.source?.startsWith("external:")
+      ? resolveRegisteredExternalSkill(name, existingReceipt.source, { home })
+      : null;
+  if (!repo && !extSkill && !allowRetired && !allowLocalAdopted && !allowExternalManaged) {
+    throw conflict("来源或目录未登记");
+  }
+  const skill = repo ? toResolvedRepoSkill(repo) : extSkill;
   const st = inspect(targetRoot, name, skill);
   if (!preview || st.preview !== preview) throw conflict("预览已变化，请刷新后重试");
+  const isExternalCopy = Boolean(st.externalManaged || st.receipt?.source?.startsWith("external:"));
   if (
     !repo &&
     !(allowRetired && st.retired) &&
     !(allowLocalAdopted && st.localAdopted) &&
-    !(allowExternalManaged && st.externalManaged)
+    !(allowExternalManaged && isExternalCopy)
   ) {
     throw conflict("来源或目录未登记");
   }
-  return { location, targetRoot, skill, st };
+  return { location, targetRoot, skill, st, isExternalCopy };
 }
 
 export function readCopyDiff(input) {
@@ -177,20 +196,20 @@ export function readCopyDiff(input) {
 export function applyCopyAction(input) {
   const action = input.action;
   const allowStandalone = action === "uninstall" || action === "archive";
-  const { location, targetRoot, skill, st } = current(input, {
+  const { location, targetRoot, skill, st, isExternalCopy } = current(input, {
     allowRetired: allowStandalone,
     allowLocalAdopted: allowStandalone,
-    allowExternalManaged: allowStandalone,
+    allowExternalManaged: true,
   });
   const locDisplay = displayHomePath(targetRoot);
 
   if (action === "uninstall") {
-    if ((!st.retired && !st.localAdopted && !st.externalManaged) || !st.allowedActions.includes("uninstall")) {
+    if ((!st.retired && !st.localAdopted && !isExternalCopy) || !st.allowedActions.includes("uninstall")) {
       throw conflict("当前状态不允许此操作");
     }
-    const result = uninstallSkill({ targetRoot, name: st.name, expectedPreview: st.preview });
+    const result = uninstallSkill({ targetRoot, skill, name: st.name, expectedPreview: st.preview });
     if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
-    const kindTag = st.externalManaged ? "外部源" : st.localAdopted ? "本地接管" : "已退役";
+    const kindTag = isExternalCopy ? "外部源" : st.localAdopted ? "本地接管" : "已退役";
     const historyEntry = appendHistoryEntry({
       verb: "uninstall",
       summary: `卸载${kindTag}技能 ${st.name} · ${locDisplay}`,
@@ -201,7 +220,7 @@ export function applyCopyAction(input) {
 
   if (action === "archive") {
     if (
-      (!st.retired && !st.localAdopted && !st.externalManaged) ||
+      (!st.retired && !st.localAdopted && !isExternalCopy) ||
       (!st.localChanged && !st.preservedUserFiles?.length) ||
       st.busy.length > 0 ||
       input.confirm !== st.name
@@ -216,6 +235,7 @@ export function applyCopyAction(input) {
     }
     const archived = archiveSkill({
       targetRoot,
+      skill,
       name: st.name,
       backupDest: desiredDest,
       expectedPreview: st.preview,
@@ -223,9 +243,11 @@ export function applyCopyAction(input) {
     if (archived.action !== "archived") {
       throw conflict(archived.reasons?.join(", ") || "预览已变化，请刷新后重试");
     }
+    const copyKindLabel = isExternalCopy ? "外部源副本" : st.localAdopted ? "本地接管副本" : "已退役副本";
+    const archiveVerb = isExternalCopy ? "archive-external" : st.localAdopted ? "archive-adopted" : "archive-retired";
     const historyEntry = appendHistoryEntry({
-      verb: "archive-retired",
-      summary: `备份并移除已退役副本 ${st.name} · ${locDisplay}（已备份至 ${displayHomePath(archived.backup)}）`,
+      verb: archiveVerb,
+      summary: `备份并移除${copyKindLabel} ${st.name} · ${locDisplay}（已备份至 ${displayHomePath(archived.backup)}）`,
       restorable: true,
       restorePayload: {
         type: "restore-backup-dir",
@@ -244,7 +266,7 @@ export function applyCopyAction(input) {
   if (
     force
       ? !skill || input.confirm !== skill.name || !["local-changed", "both-changed"].includes(st.state)
-      : !["repair", "refresh", "restore", "update"].includes(mode) || !st.allowedActions.includes(mode)
+      : !skill || !["repair", "refresh", "restore", "update"].includes(mode) || !st.allowedActions.includes(mode)
   ) {
     throw conflict("当前状态不允许此操作");
   }

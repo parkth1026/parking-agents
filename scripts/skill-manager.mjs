@@ -14,7 +14,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { recordCliLocator } from "./agent-registry.mjs";
 import { repoRoot } from "./skill-links.mjs";
@@ -110,15 +110,6 @@ export function computeFrontendSourceHash(targetAppDir = appDir) {
   return outer.digest("hex");
 }
 
-function newestMtime(path) {
-  if (!existsSync(path)) return 0;
-  const st = statSync(path);
-  if (!st.isDirectory()) return st.mtimeMs;
-  let newest = 0;
-  for (const name of readdirSync(path)) newest = Math.max(newest, newestMtime(join(path, name)));
-  return newest;
-}
-
 function readBuildStamp() {
   if (!existsSync(buildStampPath)) return null;
   try {
@@ -135,82 +126,83 @@ function writeBuildStamp(hash) {
 
 function npm(...npmArgs) {
   console.log(`> npm ${npmArgs.join(" ")}  (apps/skill-manager)`);
-  // Windows 上 npm 是 .cmd，Node ≥ 20 起必须经 shell 启动。
-  const result = spawnSync("npm", npmArgs, { cwd: appDir, stdio: "inherit", shell: process.platform === "win32" });
+  const result =
+    process.platform === "win32"
+      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `npm ${npmArgs.join(" ")}`], {
+          cwd: appDir,
+          stdio: "inherit",
+          shell: false,
+        })
+      : spawnSync("npm", npmArgs, { cwd: appDir, stdio: "inherit", shell: false });
   if (result.status !== 0) {
     console.error(`ERROR: npm ${npmArgs.join(" ")} 失败（退出码 ${result.status ?? result.error?.message}）`);
     process.exit(1);
   }
 }
 
-let cli;
-try {
-  cli = parseCliArgs(process.argv.slice(2));
-} catch (err) {
-  console.error(`ERROR: ${err.message}`);
-  process.exit(2);
-}
-
-if (cli.help) {
-  usage();
-  process.exit(0);
-}
-
-const hasDist = existsSync(distIndexPath);
-const currentSourceHash = computeFrontendSourceHash(appDir);
-let recordedStamp = hasDist ? readBuildStamp() : null;
-
-if (hasDist && !recordedStamp && currentSourceHash !== null && !cli.rebuild) {
-  const builtAt = newestMtime(distIndexPath);
-  const sourcesAt = Math.max(
-    ...["src", "index.html", "package.json", "vite.config.ts"].map((p) => newestMtime(join(appDir, p))),
-  );
-  if (builtAt > 0 && sourcesAt <= builtAt) {
-    writeBuildStamp(currentSourceHash);
-    recordedStamp = currentSourceHash;
+export async function main(argv = process.argv.slice(2)) {
+  let cli;
+  try {
+    cli = parseCliArgs(argv);
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(2);
   }
-}
 
-const needBuild =
-  cli.rebuild ||
-  !hasDist ||
-  (currentSourceHash !== null && recordedStamp !== currentSourceHash);
-
-if (needBuild) {
-  if (!existsSync(join(appDir, "node_modules"))) {
-    npm("install", "--no-audit", "--no-fund");
+  if (cli.help) {
+    usage();
+    process.exit(0);
   }
-  npm("run", "build");
-  writeBuildStamp(computeFrontendSourceHash(appDir));
-}
 
-if (cli.buildOnly) {
-  process.exit(0);
-}
+  const hasDist = existsSync(distIndexPath);
+  const currentSourceHash = computeFrontendSourceHash(appDir);
+  const recordedStamp = hasDist ? readBuildStamp() : null;
 
-recordCliLocator({ repoRoot });
+  const needBuild =
+    cli.rebuild ||
+    !hasDist ||
+    (currentSourceHash !== null && recordedStamp !== currentSourceHash);
 
-const { DEFAULT_MANAGER_PORT, openBrowser, probeLiveManagerInstance, startServer } = await import(
-  pathToFileURL(join(appDir, "server", "server.mjs")).href
-);
-const opts = {
-  port: cli.explicitPort ? cli.port : DEFAULT_MANAGER_PORT,
-  fallbackOnBusy: !cli.explicitPort,
-  open: cli.open,
-  trackRuntime: true,
-};
-
-try {
-  if (!cli.explicitPort) {
-    const live = await probeLiveManagerInstance();
-    if (live) {
-      console.log(`复用已运行的技能管理器: ${live.url} (PID ${live.pid})`);
-      if (opts.open) openBrowser(live.url);
-      process.exit(0);
+  if (needBuild) {
+    if (!existsSync(join(appDir, "node_modules"))) {
+      npm("install", "--no-audit", "--no-fund");
     }
+    npm("run", "build");
+    writeBuildStamp(computeFrontendSourceHash(appDir));
   }
-  await startServer(opts);
-} catch (err) {
-  console.error(`ERROR: ${err.message}`);
-  process.exit(1);
+
+  if (cli.buildOnly) {
+    process.exit(0);
+  }
+
+  recordCliLocator({ repoRoot });
+
+  const { DEFAULT_MANAGER_PORT, openBrowser, probeLiveManagerInstance, startServer } = await import(
+    pathToFileURL(join(appDir, "server", "server.mjs")).href
+  );
+  const opts = {
+    port: cli.explicitPort ? cli.port : DEFAULT_MANAGER_PORT,
+    fallbackOnBusy: !cli.explicitPort,
+    open: cli.open,
+    trackRuntime: true,
+  };
+
+  try {
+    if (!cli.explicitPort) {
+      const live = await probeLiveManagerInstance();
+      if (live) {
+        console.log(`复用已运行的技能管理器: ${live.url} (PID ${live.pid})`);
+        if (opts.open) openBrowser(live.url);
+        process.exit(0);
+      }
+    }
+    await startServer(opts);
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
 }

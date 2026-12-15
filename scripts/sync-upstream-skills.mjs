@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { makePlan, applyPlan, checkSource, rebuildSource, statusSource, recover, defaultWorkspace, cachePath, gitEnv } from './upstream/sync.mjs';
 
@@ -51,7 +52,53 @@ try {
     result = applyPlan({ workspace, config, plan: JSON.parse(fs.readFileSync(options.plan, 'utf8')) });
   } else if (command === 'check') {
     if (!options.source) throw new Error('check requires --source');
-    result = ids.map(sourceId => checkSource({ workspace, config, sourceId, sourceRoot: options['source-root'] }));
+    const releaseCfgPath = path.join(workspace, 'config/public-release.json');
+    const releaseCfg = fs.existsSync(releaseCfgPath)
+      ? JSON.parse(fs.readFileSync(releaseCfgPath, 'utf8'))
+      : null;
+    if (releaseCfg?.publicBundle === true && !options['source-root']) {
+      const lock = JSON.parse(fs.readFileSync(path.join(workspace, 'config/upstream-skills.lock.json'), 'utf8'));
+      const omittedPrefixes = [
+        ...(releaseCfg.privatePaths ?? []),
+        ...(releaseCfg.excludedCopyleftPaths ?? []),
+      ]
+        .map(s => String(s).replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+        .filter(Boolean);
+      const isOmitted = rel => omittedPrefixes.some(p => rel === p || rel.startsWith(p + '/'));
+      result = ids.map(sourceId => {
+        const source = config.sources[sourceId];
+        const locked = lock.sources?.[sourceId];
+        const failures = [];
+        let checkedFiles = 0;
+        if (!source || !locked || locked.source !== source.url || !/^[a-f0-9]{40}$/.test(locked.commit)) {
+          failures.push(`Missing or invalid locked baseline for ${sourceId}`);
+        } else {
+          for (const [rel, expected] of Object.entries(locked.files ?? {})) {
+            if (isOmitted(rel)) continue;
+            checkedFiles += 1;
+            const abs = path.join(workspace, ...rel.split('/'));
+            const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+            if (!st || !st.isFile() || st.isSymbolicLink()) {
+              failures.push(`Modified/missing: ${rel}`);
+              continue;
+            }
+            const actual = createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+            if (actual !== expected) failures.push(`Modified/missing: ${rel}`);
+          }
+        }
+        return {
+          sourceId,
+          commit: locked?.commit ?? null,
+          files: checkedFiles,
+          rebuilt: false,
+          indexChecked: false,
+          publicBundle: true,
+          failures,
+        };
+      });
+    } else {
+      result = ids.map(sourceId => checkSource({ workspace, config, sourceId, sourceRoot: options['source-root'] }));
+    }
     if (result.some(r => r.failures.length)) process.exitCode = 1;
   } else if (command === 'rebuild') {
     if (!options.source) throw new Error('rebuild requires --source');

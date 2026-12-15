@@ -1436,15 +1436,16 @@ function verifyBackupLineage(backupSrc, allowedBases = []) {
   return { ok: true, absSrc };
 }
 
-/** Archive a retired managed copy with local changes or preserved customization files. */
-export function archiveSkill({ targetRoot, hosts, host, name, backupDest = null, expectedPreview, root = repoRoot }) {
+/** Archive a retired, local-adopted, or external managed copy with local changes or preserved customization files. */
+export function archiveSkill({ targetRoot, hosts, host, name, skill = null, backupDest = null, expectedPreview, root = repoRoot }) {
   validateName(name);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (!existsSync(targetRoot)) return expectedPreview === undefined ? { name, action: "absent", reasons: [] } : stale(name);
   return withLock(targetRoot, name, () => {
-    const st = inspect(targetRoot, name, null, undefined, { root });
+    const st = inspect(targetRoot, name, skill, undefined, { root });
     if (expectedPreview !== undefined && st.preview !== expectedPreview) return stale(name);
-    if (st.kind !== "managed" || (!st.retired && !st.localAdopted && !st.externalManaged)) {
+    const isExt = Boolean(st.externalManaged || isExternalManaged(st.receipt));
+    if (st.kind !== "managed" || (!st.retired && !st.localAdopted && !isExt)) {
       return { name, action: "blocked", reasons: ["仅已退役、本地接管或外部源受管副本可执行备份归档"] };
     }
     if (!st.localChanged && !st.preservedUserFiles?.length) {

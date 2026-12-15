@@ -16,13 +16,16 @@ import {
   resolveLocationInfo,
   userHome,
 } from "./agent-registry.mjs";
-import { RECEIPT_FILE, STATE_DIR, inspect, readReceipt, resolveSkillDir, retiredRecord } from "./skill-install-copy.mjs";
-import { discoverRepoSkills, repoSources } from "./skill-links.mjs";
+import { RECEIPT_FILE, STATE_DIR, inspect, readReceipt, retiredRecord } from "./skill-install-copy.mjs";
+import { repoSources } from "./skill-links.mjs";
 import {
+  discoverAvailableRepoSkills,
+  effectiveRepoRoot,
   expectedRepoInstallName,
   isHostMetadata,
   isPathUnderRepoSources,
   resolveStoredLinkTarget,
+  toResolvedRepoSkill,
 } from "./skill-routing.mjs";
 
 function withOptionalEnv(env, fn) {
@@ -92,8 +95,9 @@ export function runDoctor(options = {}) {
   const regOpts = { platform, env, appDirs };
 
   return withOptionalEnv(env, () => {
-    const repoSkills = discoverRepoSkills();
-    const repoSkillByName = new Map(repoSkills.map((s) => [s.name, resolveSkillDir(s.dir, { name: s.name })]));
+    const wsRoot = effectiveRepoRoot(options.repoRoot);
+    const repoSkills = discoverAvailableRepoSkills({ repoRoot: wsRoot, home, allowUnreachable: true });
+    const repoSkillByName = new Map(repoSkills.map((s) => [s.name, toResolvedRepoSkill(s, { repoRoot: wsRoot })]));
     const cache = new Map();
 
     const detectionById = new Map(AGENTS.map((a) => [a.id, detectAgent(a, home, regOpts)]));
@@ -235,11 +239,11 @@ export function runDoctor(options = {}) {
         // Valid managed copy on disk
         readableNames.set(nameFold(entry.name), entry.name);
         const repoSkill = repoSkillByName.get(entry.name) ?? null;
-        const st = inspect(loc.path, entry.name, repoSkill, cache);
+        const st = inspect(loc.path, entry.name, repoSkill, cache, { root: wsRoot });
 
         if (st.retired) {
           retired += 1;
-          const retRec = retiredRecord(receipt.source, entry.name);
+          const retRec = retiredRecord(receipt.source, entry.name, wsRoot);
           retiredCopies.push({
             locationId: primaryLocId,
             locationIds: loc.locationIds,
@@ -287,7 +291,7 @@ export function runDoctor(options = {}) {
       if (existsSync(join(loc.path, STATE_DIR, "log.jsonl"))) {
         for (const [name, repoSkill] of repoSkillByName.entries()) {
           if (seenNames.has(name)) continue;
-          const st = inspect(loc.path, name, repoSkill, cache);
+          const st = inspect(loc.path, name, repoSkill, cache, { root: wsRoot });
           if (st.state === "install-missing") {
             drifted += 1;
             driftedCopies.push({

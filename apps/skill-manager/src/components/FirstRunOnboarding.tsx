@@ -159,20 +159,23 @@ export function FirstRunOnboarding({
     setErrorMsg(null);
     try {
       if (mode === "preset") {
-        if (!selectedPreset) return;
+        if (!selectedPreset || !presetPreview?.preview) return;
         const res = await api.applyPreset({
           id: selectedPreset.id,
           agentIds: selectedAgents,
           dryRun: false,
+          preview: presetPreview.preview,
         });
         await onCompleted(
           `已按预设「${selectedPreset.title}」将 ${res.skills.length} 个技能安装至 ${res.targets.length} 处去重目录。`,
         );
       } else {
+        if (!profilePreview?.preview) return;
         const res = await api.importProfile({
           profile: profileText.trim(),
           agentIds: selectedAgents,
           dryRun: false,
+          preview: profilePreview.preview,
         });
         const count = (res.installedSkills ?? res.builtinSkills).length;
         await onCompleted(
@@ -704,6 +707,22 @@ export function FirstRunOnboarding({
                     ))}
                   </div>
                 </div>
+              )}
+
+              {(profilePreview.skippedBuiltins?.length ?? 0) > 0 && (
+                <Alert variant="warning">
+                  <AlertTriangleIcon className="size-4" />
+                  <AlertTitle>
+                    已跳过 {profilePreview.skippedBuiltins!.length} 个当前环境未收录的内置技能
+                  </AlertTitle>
+                  <AlertDescription>
+                    {profilePreview.skippedBuiltins!.map((sk) => (
+                      <div key={sk.name}>
+                        <code className="path">{sk.name}</code>：{sk.reason}
+                      </div>
+                    ))}
+                  </AlertDescription>
+                </Alert>
               )}
 
               {profilePreview.externalSources.length > 0 && (

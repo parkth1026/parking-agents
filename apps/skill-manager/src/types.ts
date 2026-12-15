@@ -38,6 +38,9 @@ export interface SkillCopy {
   retired?: boolean;
   isLocalAdopted?: boolean;
   isExternalManaged?: boolean;
+  hasActiveSource?: boolean;
+  installedSource?: string | null;
+  installedArtifact?: string | null;
   renamedTo?: string | null;
   isOwn?: boolean;
   preservedUserFiles?: string[];
@@ -508,6 +511,7 @@ export interface ExternalSourcePreviewResponse {
   ok: boolean;
   blocked: boolean;
   dryRun: boolean;
+  preview: string;
   source: ExternalSourceSummary;
   candidates: { name: string; subdir: string }[];
   doctor: ExternalDoctorReport;
@@ -569,6 +573,7 @@ export interface PresetApplyResponse {
   ok: boolean;
   dryRun: boolean;
   sync: boolean;
+  preview?: string;
   preset: {
     id: string;
     title: string;
@@ -585,6 +590,7 @@ export interface PresetApplyResponse {
 
 export interface ExcludedLocalItem {
   name: string;
+  count?: number;
   kind: string;
   reason: string;
 }
@@ -625,8 +631,10 @@ export interface ProfileImportResponse {
   ok: boolean;
   blocked: boolean;
   dryRun: boolean;
+  preview?: string;
   format: "parking-skills-profile" | "skills-lock";
   builtinSkills: string[];
+  skippedBuiltins?: { name: string; reason: string }[];
   externalSources: {
     id: string;
     source: string;

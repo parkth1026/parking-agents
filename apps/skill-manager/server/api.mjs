@@ -5,6 +5,7 @@ import {
   inspectForeign,
   installSkill,
   planInstall,
+  readReceipt,
   resolveSkillDir,
   restoreBackupSkill,
   uninstallSkill,
@@ -34,7 +35,6 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   SETS,
-  discoverRepoSkills,
   installSkills,
   repoRoot,
   repoSources,
@@ -59,6 +59,7 @@ import {
   addExternalSource,
   listExternalSources,
   removeExternalSource,
+  resolveRegisteredExternalSkill,
   updateExternalSources,
 } from "../../../scripts/skill-external-sources.mjs";
 import {
@@ -70,12 +71,15 @@ import {
 import { exportProfile, importProfile } from "../../../scripts/skill-profile.mjs";
 import {
   buildEnrichedCatalogAndSkills,
+  discoverAvailableRepoSkills,
+  effectiveRepoRoot,
   executeRoutedSkillPlan,
   isHostMetadata,
   isValidSkillEntryName,
   loadCatalog,
   normalizePathForCompare,
   resolveSingleSkillIconFile,
+  toResolvedRepoSkill,
 } from "../../../scripts/skill-routing.mjs";
 import { movePathSafe, removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
 
@@ -153,7 +157,7 @@ export function buildSnapshot() {
   cachedSkillDirByName = new Map(skills.map((s) => [s.name, s.dir]));
 
   const metaCache = new Map();
-  const repoSkills = skills.map(({ _iconFile: _omitIcon, _declared, ...rest }) => {
+  const repoSkills = skills.map(({ _iconFile: _omitIcon, _declared, _resolvedSkill: _omitResolved, ...rest }) => {
     metaCache.set(normalizePathForCompare(rest.dir), {
       hasSkillMd: true,
       declared: _declared ?? rest.name,
@@ -257,7 +261,9 @@ export function buildSnapshot() {
 
 function resolveRepoSkillDir(skillName) {
   if (!cachedSkillDirByName?.has(skillName)) {
-    cachedSkillDirByName = new Map(discoverRepoSkills().map((s) => [s.name, s.dir]));
+    const discovered = discoverAvailableRepoSkills({ home: userHome(), onlyNames: [skillName] });
+    if (!cachedSkillDirByName) cachedSkillDirByName = new Map();
+    for (const s of discovered) cachedSkillDirByName.set(s.name, s.dir);
   }
   return cachedSkillDirByName.get(skillName) ?? null;
 }
@@ -281,7 +287,10 @@ export function readSkillDoc(skillName) {
   if (!skillName || typeof skillName !== "string") {
     throw httpError(400, "缺少技能名称参数 name", "bad_request");
   }
-  const skillDir = resolveRepoSkillDir(skillName);
+  const entry = discoverAvailableRepoSkills({ home: userHome(), onlyNames: [skillName] }).find(
+    (s) => s.name === skillName,
+  );
+  const skillDir = entry?.dir ?? resolveRepoSkillDir(skillName);
   if (!skillDir) {
     throw httpError(404, `未找到技能: ${skillName}`, "not_found");
   }
@@ -289,9 +298,13 @@ export function readSkillDoc(skillName) {
   if (!existsSync(mdPath)) {
     throw httpError(404, `技能 ${skillName} 缺少 SKILL.md`, "not_found");
   }
+  const sourcePath =
+    entry?.tier === 1 && typeof entry.source === "string" && entry.source.startsWith("parking-agents:")
+      ? `${entry.source.slice("parking-agents:".length)}/SKILL.md`
+      : relative(effectiveRepoRoot(), mdPath).replace(/\\/g, "/");
   return {
     name: skillName,
-    source: relative(repoRoot, mdPath).replace(/\\/g, "/"),
+    source: sourcePath,
     content: readFileSync(mdPath, "utf8"),
   };
 }
@@ -389,22 +402,87 @@ function validateSkillEntryName(skillName) {
 
 export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {}) {
   validateSkillEntryName(skillName);
-  const loc = resolveLocationInfo(locationById(locationId), userHome());
+  const home = userHome();
+  const loc = resolveLocationInfo(locationById(locationId), home);
   const owner = AGENTS.find(a => a.ownLocationId === loc.id);
-  const repo = discoverRepoSkills().find(s => s.name === skillName);
-  if (kind !== "duplicate-remove" || loc.shared || owner?.writeMode !== "shared" || !repo)
+  if (kind !== "duplicate-remove" || loc.shared || owner?.writeMode !== "shared") {
     throw httpError(400, "仅可移除与共享副本一致的受管重复安装，其他条目请先核对路径", "bad_request");
-  const skill = resolveSkillDir(repo.dir, { name: skillName });
+  }
   const shared = resolveLocationPath("shared");
-  const cache = new Map();
-  const st = inspect(loc.path, skillName, skill, cache);
-  if (normalizePathForCompare(shared) === normalizePathForCompare(loc.path) ||
-      st.state !== "synced" || st.preview !== preview || inspect(shared, skillName, skill, cache).state !== "synced")
+  if (normalizePathForCompare(shared) === normalizePathForCompare(loc.path)) {
     throw httpError(409, "预览已变化或两处副本未同步", "conflict");
-  const result = applyAgentSkills({ verb: "uninstall", agents: [], skills: [skillName], onlyKeys: [loc.normalizedKey],
-    previews: { [loc.normalizedKey]: { [skillName]: `uninstall/${preview}` } } });
-  if (!result.targets[0]?.removed.length) throw httpError(409, "副本受保护", "conflict");
-  return { ok: true, kind, locationId, skillName, historyEntry: result.historyEntry };
+  }
+
+  const repo = discoverAvailableRepoSkills({ home, onlyNames: [skillName] }).find(s => s.name === skillName);
+  const cache = new Map();
+  if (repo) {
+    const skill = toResolvedRepoSkill(repo);
+    const st = inspect(loc.path, skillName, skill, cache);
+    if (st.state !== "synced" || st.preview !== preview || inspect(shared, skillName, skill, cache).state !== "synced") {
+      throw httpError(409, "预览已变化或两处副本未同步", "conflict");
+    }
+    const result = applyAgentSkills({
+      verb: "uninstall",
+      agents: [],
+      skills: [skillName],
+      onlyKeys: [loc.normalizedKey],
+      previews: { [loc.normalizedKey]: { [skillName]: `uninstall/${preview}` } },
+    });
+    if (!result.targets[0]?.removed.length) throw httpError(409, "副本受保护", "conflict");
+    return { ok: true, kind, locationId, skillName, historyEntry: result.historyEntry };
+  }
+
+  // Standalone (`external:*` or `local:adopted`) duplicate removal when both shared & private copies carry identical clean receipts
+  const ownReceipt = readReceipt(join(loc.path, skillName), loc.path, skillName);
+  const sharedReceipt = readReceipt(join(shared, skillName), shared, skillName);
+  const isStandaloneReceipt = (r) =>
+    Boolean(
+      r &&
+        typeof r.source === "string" &&
+        (r.source.startsWith("external:") || (r.source.startsWith("local:") && r.sourceRef === "adopted")),
+    );
+  if (!isStandaloneReceipt(ownReceipt) || !isStandaloneReceipt(sharedReceipt)) {
+    throw httpError(400, "仅可移除与共享副本一致的受管重复安装，其他条目请先核对路径", "bad_request");
+  }
+  if (
+    ownReceipt.source !== sharedReceipt.source ||
+    ownReceipt.hashes?.artifact !== sharedReceipt.hashes?.artifact
+  ) {
+    throw httpError(409, "预览已变化或两处副本未同步", "conflict");
+  }
+
+  const extSkill = ownReceipt.source.startsWith("external:")
+    ? resolveRegisteredExternalSkill(skillName, ownReceipt.source, { home })
+    : null;
+  let matchedSkill = extSkill;
+  let stOwn = inspect(loc.path, skillName, matchedSkill, cache);
+  if (matchedSkill && stOwn.preview !== preview) {
+    const stNull = inspect(loc.path, skillName, null, cache);
+    if (stNull.preview === preview) {
+      matchedSkill = null;
+      stOwn = stNull;
+    }
+  }
+  const stShared = inspect(shared, skillName, matchedSkill, cache);
+  if (stOwn.state !== "synced" || stOwn.preview !== preview || stShared.state !== "synced") {
+    throw httpError(409, "预览已变化或两处副本未同步", "conflict");
+  }
+  const un = uninstallSkill({
+    targetRoot: loc.path,
+    skill: matchedSkill,
+    name: skillName,
+    expectedPreview: preview,
+  });
+  if (un.action !== "uninstalled") {
+    throw httpError(409, un.reasons?.join(", ") || "副本受保护", "conflict");
+  }
+  const kindTag = ownReceipt.source.startsWith("external:") ? "外部源" : "本地接管";
+  const historyEntry = appendHistoryEntry({
+    verb: "uninstall",
+    summary: `移除重复${kindTag}副本 ${skillName} · ${loc.display}（保留共享目录副本）`,
+    restorable: false,
+  });
+  return { ok: true, kind, locationId, skillName, historyEntry };
 }
 
 export function inspectForeignEntry({ locationId, name } = {}) {
@@ -465,9 +543,12 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
     throw httpError(400, "缺少目录标识 locationId", "bad_request");
   }
   validateSkillEntryName(name);
+  if (!preview || typeof preview !== "string" || !preview.trim()) {
+    throw httpError(400, "缺少预览摘要 preview，请先检查外来条目", "bad_request");
+  }
   const loc = resolveLocationInfo(locationById(locationId), userHome());
   const info = inspectForeign(loc.path, name);
-  if (preview !== undefined && preview !== null && info.preview !== preview) {
+  if (info.preview !== preview.trim()) {
     throw httpError(409, "预览已变化，请刷新后重试", "conflict");
   }
   if (info.kind === "absent") {
@@ -539,14 +620,17 @@ export function restoreHistoryEntry({ historyId } = {}) {
   let detail = "";
 
   if (payload.type === "uninstall-copies") {
-    const repo = discoverRepoSkills();
+    const wantedNames = [...new Set(payload.copies.map((c) => c.skillName))];
+    const repo = discoverAvailableRepoSkills({ home: userHome(), onlyNames: wantedNames });
     const cache = new Map();
     const jobs = payload.copies.map(item => {
       const targetRoot = resolveLocationPath(locationById(item.locationId));
       const src = repo.find(s => s.name === item.skillName);
       if (!src || targetRoot !== item.locationPath || src.dir !== item.targetDir)
         throw httpError(409, "安装位置或来源已变化", "restore_conflict");
-      const skill = resolveSkillDir(src.dir, { name: src.name, includeUntracked: item.included, excludeUntracked: item.excluded });
+      const skill = src.tier === 1
+        ? toResolvedRepoSkill(src)
+        : resolveSkillDir(src.dir, { name: src.name, includeUntracked: item.included, excludeUntracked: item.excluded });
       const plan = planInstall({ targetRoot, skill, cache });
       if (plan.action !== "install" || plan.artifact !== item.artifact)
         throw httpError(409, "来源已变化或安装位置已被占用", "restore_conflict");
@@ -575,8 +659,16 @@ export function restoreHistoryEntry({ historyId } = {}) {
       { baseRoot: root, parentDir: join(root, STATE_DIR, "backup") },
     ];
     const isReplaceRestore = payload.type === "restore-replaced-dir";
-    const repo = isReplaceRestore ? discoverRepoSkills().find((s) => s.name === payload.skillName) : null;
-    const skill = repo ? resolveSkillDir(repo.dir, { name: payload.skillName }) : null;
+    const repo = isReplaceRestore
+      ? discoverAvailableRepoSkills({ home: userHome(), onlyNames: [payload.skillName] }).find(
+          (s) => s.name === payload.skillName,
+        )
+      : null;
+    const skill = repo
+      ? toResolvedRepoSkill(repo)
+      : isReplaceRestore
+        ? resolveRegisteredExternalSkill(payload.skillName, null, { home: userHome() })
+        : null;
     const restored = restoreBackupSkill({
       targetRoot: root,
       name: payload.skillName,
@@ -1042,6 +1134,7 @@ export function previewExternalSourceApi(payload = {}) {
       ok: Boolean(!res.blocked && res.ok),
       blocked: Boolean(res.blocked),
       dryRun: true,
+      preview: res.preview,
       source: res.source,
       candidates: res.candidates,
       doctor: res.doctor,
@@ -1056,6 +1149,9 @@ export function addExternalSourceApi(payload = {}) {
   if (!payload || typeof payload.source !== "string" || !payload.source.trim()) {
     throw httpError(400, "缺少外部技能源地址或路径 source", "bad_request");
   }
+  if (!payload.preview || typeof payload.preview !== "string" || !payload.preview.trim()) {
+    throw httpError(400, "缺少预览摘要 preview，请先执行体检预览", "bad_request");
+  }
   const { agents, skills, projectDir, ref } = normalizeExternalApiScope(payload);
   let res;
   try {
@@ -1066,6 +1162,7 @@ export function addExternalSourceApi(payload = {}) {
       agents,
       projectDir,
       dryRun: false,
+      expectedPreview: payload.preview.trim(),
       home: userHome(),
     });
   } catch (err) {
@@ -1259,6 +1356,9 @@ export function applyPresetApi(payload = {}) {
   const { agents, projectDir } = normalizeExternalApiScope(payload ?? {});
   const dryRun = Boolean(payload?.dryRun);
   const sync = Boolean(payload?.sync);
+  if (!dryRun && (!payload?.preview || typeof payload.preview !== "string" || !payload.preview.trim())) {
+    throw httpError(400, "缺少预览摘要 preview，请先生成预设安装预览", "bad_request");
+  }
   const home = userHome();
 
   let res;
@@ -1269,6 +1369,7 @@ export function applyPresetApi(payload = {}) {
       projectDir,
       sync,
       dryRun,
+      expectedPreview: !dryRun ? payload.preview.trim() : null,
       home,
     });
   } catch (err) {
@@ -1314,12 +1415,15 @@ export function exportProfileApi(payload = {}) {
   }
   const includeCustomPresets =
     payload?.includeCustomPresets !== undefined ? Boolean(payload.includeCustomPresets) : true;
+  const includePrivate =
+    payload?.includePrivate !== undefined ? Boolean(payload.includePrivate) : false;
 
   try {
     const res = exportProfile({
       skills,
       presetIds,
       includeCustomPresets,
+      includePrivate,
       home,
     });
     return {
@@ -1340,8 +1444,15 @@ export function importProfileApi(payload = {}) {
   if (payload?.profile === undefined || payload?.profile === null || payload?.profile === "") {
     throw httpError(400, "缺少待导入的配置清单内容 profile", "bad_request");
   }
+  if (payload?.strict !== undefined && typeof payload.strict !== "boolean") {
+    throw httpError(400, "strict 必须是布尔值", "bad_request");
+  }
   const { agents, projectDir } = normalizeExternalApiScope(payload ?? {});
   const dryRun = Boolean(payload?.dryRun);
+  const strict = Boolean(payload?.strict);
+  if (!dryRun && (!payload?.preview || typeof payload.preview !== "string" || !payload.preview.trim())) {
+    throw httpError(400, "缺少预览摘要 preview，请先执行清单预检预览", "bad_request");
+  }
   const home = userHome();
 
   let res;
@@ -1351,6 +1462,8 @@ export function importProfileApi(payload = {}) {
       agents,
       projectDir,
       dryRun,
+      strict,
+      expectedPreview: !dryRun ? payload.preview.trim() : null,
       home,
     });
   } catch (err) {

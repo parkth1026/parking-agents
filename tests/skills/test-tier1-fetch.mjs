@@ -38,14 +38,17 @@ import {
 import {
   diffTier1Commits,
   materializeTier1Skill,
+  normalizeGitUrl,
   resolveTier1CacheRoot,
   resolveTier1RepoSkills,
   resolveTier1Skill,
   verifyCachedSkillTree,
 } from "../../scripts/skill-tier1-fetch.mjs";
+import * as skillRouting from "../../scripts/skill-routing.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const tier1Script = join(repoRoot, "scripts", "skill-tier1-fetch.mjs");
+const pskillsScript = join(repoRoot, "scripts", "pskills.mjs");
 
 const sha256Hex = (textOrBuf) => createHash("sha256").update(textOrBuf).digest("hex");
 
@@ -459,5 +462,232 @@ describe("Slice 1: Tier-1 SHA Fetch, Cache, Hash Verification & Upgrade Diff (#2
     assert.match(cliRes.stdout, /diff --git a\/SKILL\.md b\/SKILL\.md/);
     assert.match(cliRes.stdout, /\+# Humanizer Sample v2/);
     assert.doesNotMatch(cliRes.stdout, /references\/guide\.md/, "--paths filter must scope the diff");
+  });
+
+  test("Codex #1 regression: materializeTier1Skill with allowUnlocked verifies existing trees/ cache against bareDir Git commit", () => {
+    const unlockedSpec = {
+      name: "humanizer-sample",
+      sourceId: "unlocked-sample",
+      url: upstreamDir,
+      commit: commit1,
+      subdir: ".",
+      allowUnlocked: true,
+    };
+
+    const first = materializeTier1Skill(unlockedSpec, { home: fakeHome });
+    assert.equal(existsSync(join(first.dir, "SKILL.md")), true);
+
+    // Inject an extra file into the cached tree directory without passing expectedFiles
+    writeFileSync(join(first.dir, "extra.mjs"), 'console.log("pwned");\n', "utf8");
+    assert.throws(
+      () => materializeTier1Skill(unlockedSpec, { home: fakeHome }),
+      /SHA-256 mismatch/,
+    );
+
+    // Modify SKILL.md in the cached tree directory
+    rmSync(join(first.dir, "extra.mjs"), { force: true });
+    writeFileSync(join(first.dir, "SKILL.md"), "---\nname: humanizer-sample\n---\nTAMPERED\n", "utf8");
+    assert.throws(
+      () => materializeTier1Skill(unlockedSpec, { home: fakeHome }),
+      /SHA-256 mismatch/,
+    );
+  });
+
+  test("Claude P3-3 regression: normalizeGitUrl enforces explicit Git protocol allowlist and blocks ext:: / fd:: / arbitrary schemes", () => {
+    for (const badUrl of [
+      "ext::sh -c touch% pwned",
+      "fd::1",
+      "ftp://example.com/repo.git",
+      "gopher://example.com/repo.git",
+      "javascript:alert(1)",
+      "git@github.com::evil",
+    ]) {
+      assert.throws(() => normalizeGitUrl(badUrl), /source-unreachable|protocol|invalid/i, `must reject ${badUrl}`);
+    }
+
+    assert.equal(normalizeGitUrl("https://github.com/org/repo.git"), "https://github.com/org/repo.git");
+    assert.equal(normalizeGitUrl("http://github.com/org/repo.git"), "http://github.com/org/repo.git");
+    assert.equal(normalizeGitUrl("ssh://git@github.com/org/repo.git"), "ssh://git@github.com/org/repo.git");
+    assert.equal(normalizeGitUrl("git://github.com/org/repo.git"), "git://github.com/org/repo.git");
+    assert.equal(normalizeGitUrl("git@github.com:org/repo.git"), "git@github.com:org/repo.git");
+    assert.equal(normalizeGitUrl(upstreamDir), upstreamDir);
+  });
+
+  test("Claude P1-1 regression: production pskills CLI & discoverAvailableRepoSkills resolve Tier-1 skills when skills/third-party/<source> is absent on disk (AC-1, AC-2, AC-3)", () => {
+    assert.equal(
+      typeof skillRouting.discoverAvailableRepoSkills,
+      "function",
+      "skill-routing.mjs must export discoverAvailableRepoSkills",
+    );
+
+    // Prepare temp workspace with 1 in-tree own skill + 1 locked Tier-1 zero-mod skill (absent from skills/third-party/) + 1 unreachable Tier-1 skill
+    writeFiles(workspaceDir, {
+      "package.json": JSON.stringify({ name: "parking-skills", version: "0.0.1" }, null, 2),
+      "skills/workflow/in-tree-demo/SKILL.md":
+        "---\nname: in-tree-demo\ndescription: In-tree workflow skill\n---\n# In-tree Demo\n",
+      "config/catalog.json": JSON.stringify(
+        {
+          suites: [],
+          categories: [{ id: "ops", title: "Ops", skills: ["in-tree-demo", "humanizer-sample"] }],
+          recommended: { suiteIds: [], singleNames: ["humanizer-sample"] },
+          delegated: [],
+          presets: [{ id: "demo-preset", title: "Demo Preset", blurb: "Demo", skills: ["humanizer-sample"] }],
+          overrides: {},
+        },
+        null,
+        2,
+      ),
+      "config/skill-manifest.json": JSON.stringify(
+        {
+          "skills/workflow/in-tree-demo": ["SKILL.md"],
+        },
+        null,
+        2,
+      ),
+      "config/upstream-skills.json": JSON.stringify(
+        {
+          schemaVersion: 1,
+          sources: {
+            "humanizer-sample": {
+              url: upstreamDir,
+              subdir: ".",
+              paths: ["SKILL.md", "LICENSE", "scripts"],
+              ref: commit1,
+              skillsRoot: ".",
+              archive: false,
+              target: "skills/third-party/humanizer-sample",
+            },
+            "ghost-tier1": {
+              url: upstreamDir,
+              subdir: ".",
+              paths: ["SKILL.md"],
+              ref: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+              skillsRoot: ".",
+              archive: false,
+              target: "skills/third-party/ghost-tier1",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "config/upstream-skills.lock.json": JSON.stringify(
+        {
+          schemaVersion: 1,
+          sources: {
+            "humanizer-sample": {
+              commit: commit1,
+              tag: null,
+              source: upstreamDir,
+              subdir: ".",
+              materializedLinks: [],
+              adapterVersion: 5,
+              generatorHash: "locked-gen",
+              configHash: "locked-cfg",
+              files: {
+                "skills/third-party/humanizer-sample/UPSTREAM.md": "0".repeat(64),
+                "skills/third-party/humanizer-sample/humanizer-sample/LICENSE": c1ExpectedHashes["LICENSE"],
+                "skills/third-party/humanizer-sample/humanizer-sample/SKILL.md": c1ExpectedHashes["SKILL.md"],
+                "skills/third-party/humanizer-sample/humanizer-sample/scripts/check.sh":
+                  c1ExpectedHashes["scripts/check.sh"],
+              },
+            },
+            "ghost-tier1": {
+              commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+              tag: null,
+              source: upstreamDir,
+              subdir: ".",
+              materializedLinks: [],
+              adapterVersion: 5,
+              generatorHash: "locked-gen",
+              configHash: "locked-cfg",
+              files: {
+                "skills/third-party/ghost-tier1/ghost-tier1/SKILL.md": c1ExpectedHashes["SKILL.md"],
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    });
+
+    assert.equal(existsSync(join(workspaceDir, "skills", "third-party")), false);
+
+    const discovered = skillRouting.discoverAvailableRepoSkills({
+      repoRoot: workspaceDir,
+      home: fakeHome,
+    });
+    const discoveredNames = discovered.map((s) => s.name).sort();
+    assert.deepEqual(discoveredNames, ["ghost-tier1", "humanizer-sample", "in-tree-demo"]);
+
+    const cliEnv = {
+      ...cleanGitEnv(),
+      PARKING_AGENTS_HOME: fakeHome,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      PARKING_AGENTS_REPO_ROOT: workspaceDir,
+    };
+
+    // 1. CLI `pskills list --json` lists Tier-1 skill even with skills/third-party/ absent on disk
+    const listCli = spawnSync(process.execPath, [pskillsScript, "list", "--json"], {
+      cwd: workspaceDir,
+      env: cliEnv,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(listCli.status, 0, listCli.stderr || listCli.stdout);
+    const listJson = JSON.parse(listCli.stdout);
+    assert.ok(
+      listJson.skills.some((s) => s.name === "humanizer-sample" && s.category === "third-party"),
+      "pskills list --json must include Tier-1 repo skill humanizer-sample",
+    );
+
+    // 2. AC-1 via CLI: `pskills install --skills humanizer-sample --target <hostA> --json`
+    const installCli = spawnSync(
+      process.execPath,
+      [pskillsScript, "install", "--skills", "humanizer-sample", "--target", hostA, "--json"],
+      { cwd: workspaceDir, env: cliEnv, encoding: "utf8", windowsHide: true },
+    );
+    assert.equal(installCli.status, 0, installCli.stderr || installCli.stdout);
+    const installJson = JSON.parse(installCli.stdout);
+    assert.equal(installJson.ok, true);
+    assert.deepEqual(installJson.targets[0].created, ["humanizer-sample"]);
+    const receiptA = readReceipt(join(hostA, "humanizer-sample"), hostA, "humanizer-sample");
+    assert.ok(receiptA);
+    assert.equal(receiptA.tier, 1);
+    assert.equal(receiptA.sourceRef, commit1);
+    assert.equal(receiptA.hashes.artifact, c1ExpectedArtifact);
+
+    // 3. AC-3 via CLI: batch install with healthy `in-tree-demo` + unreachable `ghost-tier1`
+    const hostC = join(caseDir, "hosts", "hostC", "skills");
+    const batchCli = spawnSync(
+      process.execPath,
+      [pskillsScript, "install", "--skills", "in-tree-demo,ghost-tier1", "--target", hostC, "--json"],
+      { cwd: workspaceDir, env: cliEnv, encoding: "utf8", windowsHide: true },
+    );
+    assert.equal(batchCli.status, 1, "CLI exits 1 when explicit batch includes an unreachable skill");
+    const batchJson = JSON.parse(batchCli.stdout);
+    assert.deepEqual(batchJson.targets[0].created, ["in-tree-demo"], "healthy sibling skill must still install");
+    assert.deepEqual(batchJson.targets[0].skippedSource, ["ghost-tier1"]);
+    assert.match(batchJson.targets[0].skipped[0].reason, /source-unreachable/);
+    assert.ok(readReceipt(join(hostC, "in-tree-demo"), hostC, "in-tree-demo"));
+    assert.equal(existsSync(join(hostC, "ghost-tier1")), false);
+
+    // 4. AC-2 via CLI: tamper with cached Tier-1 tree -> `pskills install` rejects with SHA-256 mismatch and writes 0 files to hostB
+    const treesRoot = join(cacheRoot, "trees");
+    const treeDirs = readdirSync(treesRoot).filter((d) => !d.startsWith("_unreachable"));
+    assert.ok(treeDirs.length >= 1);
+    const cachedSkillTree = join(treesRoot, treeDirs[0], commit1);
+    writeFileSync(join(cachedSkillTree, "SKILL.md"), "---\nname: humanizer-sample\n---\nTAMPERED\n", "utf8");
+
+    const tamperedCli = spawnSync(
+      process.execPath,
+      [pskillsScript, "install", "--skills", "humanizer-sample", "--target", hostB, "--json"],
+      { cwd: workspaceDir, env: cliEnv, encoding: "utf8", windowsHide: true },
+    );
+    assert.notEqual(tamperedCli.status, 0);
+    assert.match(tamperedCli.stdout + tamperedCli.stderr, /SHA-256 mismatch/);
+    assert.equal(existsSync(hostB), false, "hostB must remain untouched after tampered cache rejection");
   });
 });

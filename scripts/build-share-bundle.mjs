@@ -11,7 +11,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -21,6 +21,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +33,9 @@ import {
   matchesExcludedPath,
   runSanitizationCheck,
 } from "./check-public-sanitization.mjs";
+import { buildDeclarations } from "./check-third-party-deps.mjs";
 import { extractZipArchive } from "./skill-external-sources.mjs";
+import { computeFrontendSourceHash } from "./skill-manager.mjs";
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const byUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
@@ -94,10 +97,13 @@ function isUnixExecutableEntry(relPosix, bytes, gitExecSet) {
   return hasBinaryExecMagic(bytes);
 }
 
-function listGitTrackedWithModes(root) {
+function readGitHeadSnapshot(root) {
   const env = { ...process.env };
   delete env.GIT_PREFIX;
-  const out = execFileSync("git", ["--no-optional-locks", "ls-files", "-s", "-z"], {
+  for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) {
+    delete env[key];
+  }
+  const out = execFileSync("git", ["--no-optional-locks", "ls-tree", "-r", "-z", "HEAD"], {
     cwd: root,
     env,
     encoding: "utf8",
@@ -107,17 +113,58 @@ function listGitTrackedWithModes(root) {
   });
   const trackedPaths = [];
   const execSet = new Set();
+  const oidByPath = new Map();
   for (const rec of out.split("\0")) {
     if (!rec) continue;
     const tab = rec.indexOf("\t");
     if (tab === -1) continue;
-    const mode = rec.slice(0, tab).trim().split(/\s+/)[0];
+    const [mode, objType, oid] = rec.slice(0, tab).trim().split(/\s+/);
     const rel = toPosix(rec.slice(tab + 1));
-    if (mode === "120000" || mode === "160000") continue;
+    if (objType !== "blob" || mode === "120000" || mode === "160000") continue;
     trackedPaths.push(rel);
+    oidByPath.set(rel, oid);
     if (mode === "100755") execSet.add(rel);
   }
-  return { trackedPaths, execSet };
+
+  const uniqueOids = [...new Set(oidByPath.values())];
+  const blobByOid = new Map();
+  if (uniqueOids.length > 0) {
+    const batchRes = spawnSync("git", ["--no-optional-locks", "cat-file", "--batch"], {
+      cwd: root,
+      env,
+      input: Buffer.from(`${uniqueOids.join("\n")}\n`, "utf8"),
+      windowsHide: true,
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    if (batchRes.status !== 0) {
+      throw new Error(`git cat-file --batch HEAD failed: ${(batchRes.stderr || "").toString("utf8")}`);
+    }
+    const buf = batchRes.stdout;
+    let offset = 0;
+    while (offset < buf.length) {
+      const nl = buf.indexOf(0x0a, offset);
+      if (nl === -1) break;
+      const header = buf.subarray(offset, nl).toString("utf8");
+      const [oid, type, sizeStr] = header.split(" ");
+      if (type !== "blob") {
+        throw new Error(`Unexpected git cat-file header: ${header}`);
+      }
+      const size = Number(sizeStr);
+      const bodyStart = nl + 1;
+      const bodyEnd = bodyStart + size;
+      blobByOid.set(oid, Buffer.from(buf.subarray(bodyStart, bodyEnd)));
+      offset = bodyEnd + 1; // trailing LF after blob bytes
+    }
+  }
+
+  return {
+    trackedPaths,
+    execSet,
+    readTrackedBlob: (rel) => {
+      const oid = oidByPath.get(rel);
+      return oid ? (blobByOid.get(oid) ?? null) : null;
+    },
+  };
 }
 
 function walkRegularFiles(baseDir, relPrefix) {
@@ -193,14 +240,11 @@ function buildPrunedCatalogBuffer(rawCatalogJson, privateSkillNames) {
   return Buffer.from(`${JSON.stringify(catalog, null, 2)}\n`, "utf8");
 }
 
-function buildPrunedUpstreamJsonBuffers(root, excludedCopyleftPaths) {
-  const cfgPath = join(root, "config", "upstream-skills.json");
-  const lockPath = join(root, "config", "upstream-skills.lock.json");
-  const depsPath = join(root, "config", "third-party-dependencies.json");
+function buildPrunedUpstreamJsonBuffers(readSourceText, excludedCopyleftPaths) {
   const overrides = new Map();
-
-  if (!existsSync(cfgPath)) return overrides;
-  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  const rawCfg = readSourceText("config/upstream-skills.json");
+  if (!rawCfg) return overrides;
+  const cfg = JSON.parse(rawCfg);
   const excludedSourceIds = new Set();
 
   for (const [id, src] of Object.entries(cfg.sources ?? {})) {
@@ -213,26 +257,13 @@ function buildPrunedUpstreamJsonBuffers(root, excludedCopyleftPaths) {
 
   overrides.set("config/upstream-skills.json", Buffer.from(`${JSON.stringify(cfg, null, 2)}\n`, "utf8"));
 
-  if (existsSync(lockPath)) {
-    const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+  const rawLock = readSourceText("config/upstream-skills.lock.json");
+  if (rawLock) {
+    const lock = JSON.parse(rawLock);
     for (const id of excludedSourceIds) {
       if (lock.sources) delete lock.sources[id];
     }
     overrides.set("config/upstream-skills.lock.json", Buffer.from(`${JSON.stringify(lock, null, 2)}\n`, "utf8"));
-  }
-
-  if (existsSync(depsPath)) {
-    const deps = JSON.parse(readFileSync(depsPath, "utf8"));
-    for (const id of excludedSourceIds) {
-      if (deps.sources) delete deps.sources[id];
-    }
-    if (Array.isArray(deps.dependencies)) {
-      deps.dependencies = deps.dependencies.filter((d) => !excludedSourceIds.has(d.source));
-    }
-    overrides.set(
-      "config/third-party-dependencies.json",
-      Buffer.from(`${JSON.stringify(deps, null, 2)}\n`, "utf8"),
-    );
   }
 
   return overrides;
@@ -347,33 +378,160 @@ function encodeZipArchive(entries) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
+function computeSnapshotFrontendHash(trackedPaths, readFileBytes) {
+  const prefix = "apps/skill-manager/";
+  const appRelFiles = trackedPaths
+    .filter((p) => {
+      if (!p.startsWith(prefix)) return false;
+      const sub = p.slice(prefix.length);
+      return (
+        sub === "index.html" ||
+        sub === "package.json" ||
+        sub === "vite.config.ts" ||
+        sub.startsWith("src/")
+      );
+    })
+    .map((p) => p.slice(prefix.length))
+    .sort(byUtf8);
+  if (!appRelFiles.some((sub) => sub.startsWith("src/"))) return null;
+  const outer = createHash("sha256");
+  for (const relPosix of appRelFiles) {
+    const raw = readFileBytes(`${prefix}${relPosix}`);
+    if (!raw) continue;
+    const payload = raw.includes(0)
+      ? raw
+      : Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+    const digest = createHash("sha256").update(payload).digest("hex");
+    outer.update(`${relPosix}\0${digest}\n`);
+  }
+  return outer.digest("hex");
+}
+
 export function buildShareBundle({
   repoRoot = defaultRepoRoot,
   outFile = null,
 } = {}) {
   const destPath = resolve(repoRoot, outFile ?? join("artifacts", "parking-skills-share.zip"));
 
-  // 1. Ensure prebuilt frontend dist & .build-stamp are up to date
-  const buildRes = spawnSync(
-    process.execPath,
-    [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  if (buildRes.status !== 0) {
-    throw new Error(
-      `Failed to build apps/skill-manager/dist before packaging:\n${buildRes.stdout ?? ""}\n${buildRes.stderr ?? ""}`,
-    );
-  }
+  // 1. Collect clean public tracked files from HEAD (when in a Git checkout)
+  const hasGit = existsSync(join(repoRoot, ".git"));
+  const headSnap = hasGit ? readGitHeadSnapshot(repoRoot) : null;
+  const trackedPaths = headSnap
+    ? headSnap.trackedPaths
+    : walkRegularFiles(repoRoot, "").filter(
+        (p) =>
+          !p.startsWith("apps/skill-manager/dist/") &&
+          !p.startsWith("artifacts/") &&
+          !p.startsWith(".parking-agents/"),
+      );
+  const execSet = headSnap ? headSnap.execSet : new Set();
 
-  const distDir = join(repoRoot, "apps", "skill-manager", "dist");
-  if (!existsSync(join(distDir, "index.html")) || !existsSync(join(distDir, ".build-stamp"))) {
-    throw new Error("apps/skill-manager/dist/index.html or .build-stamp is missing after --build-only");
-  }
+  // 2. Build or reuse prebuilt frontend dist matching the EXACT snapshot frontend source hash (HEAD)
+  const appDir = join(repoRoot, "apps", "skill-manager");
+  let activeDistDir = join(appDir, "dist");
+  let tempFrontendWorkspace = null;
 
-  // 2. Collect clean public tracked files + required public release artifacts + prebuilt dist
-  const cfg = loadPublicReleaseConfig(repoRoot);
+  try {
+    const snapshotFrontendHash = headSnap
+      ? computeSnapshotFrontendHash(trackedPaths, (rel) => headSnap.readTrackedBlob(rel))
+      : computeFrontendSourceHash(appDir);
+    const worktreeFrontendHash = computeFrontendSourceHash(appDir);
+
+    if (headSnap && snapshotFrontendHash && snapshotFrontendHash !== worktreeFrontendHash) {
+      // Working-tree frontend has uncommitted edits: build clean dist from HEAD snapshot in temp workspace!
+      if (!existsSync(join(appDir, "node_modules"))) {
+        const ensureDeps = spawnSync(
+          process.execPath,
+          [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
+          { cwd: repoRoot, encoding: "utf8" },
+        );
+        if (ensureDeps.status !== 0) {
+          throw new Error(
+            `Failed to prepare apps/skill-manager dependencies:\n${ensureDeps.stdout ?? ""}\n${ensureDeps.stderr ?? ""}`,
+          );
+        }
+      }
+      tempFrontendWorkspace = mkdtempSync(join(tmpdir(), "share-bundle-head-ui-"));
+      const tempAppDir = join(tempFrontendWorkspace, "apps", "skill-manager");
+      for (const rel of trackedPaths) {
+        if (!rel.startsWith("apps/skill-manager/")) continue;
+        const blob = headSnap.readTrackedBlob(rel);
+        if (!blob) continue;
+        const dst = join(tempFrontendWorkspace, ...rel.split("/"));
+        mkdirSync(dirname(dst), { recursive: true });
+        writeFileSync(dst, blob);
+      }
+      symlinkSync(
+        join(appDir, "node_modules"),
+        join(tempAppDir, "node_modules"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const runBuild =
+        process.platform === "win32"
+          ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm run build"], {
+              cwd: tempAppDir,
+              encoding: "utf8",
+              shell: false,
+            })
+          : spawnSync("npm", ["run", "build"], { cwd: tempAppDir, encoding: "utf8", shell: false });
+      if (runBuild.status !== 0) {
+        throw new Error(
+          `Failed to build clean HEAD apps/skill-manager/dist:\n${runBuild.stdout ?? ""}\n${runBuild.stderr ?? ""}`,
+        );
+      }
+      activeDistDir = join(tempAppDir, "dist");
+      writeFileSync(join(activeDistDir, ".build-stamp"), `${computeFrontendSourceHash(tempAppDir)}\n`, "utf8");
+    } else {
+      const buildRes = spawnSync(
+        process.execPath,
+        [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
+        { cwd: repoRoot, encoding: "utf8" },
+      );
+      if (buildRes.status !== 0) {
+        throw new Error(
+          `Failed to build apps/skill-manager/dist before packaging:\n${buildRes.stdout ?? ""}\n${buildRes.stderr ?? ""}`,
+        );
+      }
+    }
+
+    if (!existsSync(join(activeDistDir, "index.html")) || !existsSync(join(activeDistDir, ".build-stamp"))) {
+      throw new Error("apps/skill-manager/dist/index.html or .build-stamp is missing after build");
+    }
+
+  const readBaseFileBytes = (rel) => {
+    if (rel.startsWith("apps/skill-manager/dist/")) {
+      const sub = rel.slice("apps/skill-manager/dist/".length);
+      const absDist = join(activeDistDir, ...sub.split("/"));
+      return existsSync(absDist) ? readFileSync(absDist) : null;
+    }
+    if (headSnap) {
+      return headSnap.readTrackedBlob(rel);
+    }
+    const abs = join(repoRoot, ...rel.split("/"));
+    const lst = lstatSync(abs, { throwIfNoEntry: false });
+    if (!lst || !lst.isFile() || lst.isSymbolicLink()) return null;
+    return readFileSync(abs);
+  };
+  const readBaseFileText = (rel) => {
+    const b = readBaseFileBytes(rel);
+    return b ? b.toString("utf8") : null;
+  };
+
+  const rawReleaseCfgText = readBaseFileText("config/public-release.json");
+  const rawReleaseCfg = rawReleaseCfgText
+    ? JSON.parse(rawReleaseCfgText)
+    : loadPublicReleaseConfig(repoRoot);
+  const cfg = {
+    schemaVersion: 1,
+    privatePaths: (rawReleaseCfg.privatePaths ?? []).map((s) =>
+      String(s).trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""),
+    ),
+    excludedCopyleftPaths: (rawReleaseCfg.excludedCopyleftPaths ?? []).map((s) =>
+      String(s).trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""),
+    ),
+    privateSkillNames: [...(rawReleaseCfg.privateSkillNames ?? [])],
+  };
   const excludedPrefixes = [...cfg.privatePaths, ...cfg.excludedCopyleftPaths];
-  const { trackedPaths, execSet } = listGitTrackedWithModes(repoRoot);
 
   const requiredPublicReleaseFiles = [
     "LICENSE",
@@ -389,30 +547,59 @@ export function buildShareBundle({
     if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) continue;
     if (rel === ".git" || rel.startsWith(".git/")) continue;
     if (matchesExcludedPath(rel, excludedPrefixes)) continue;
-    const abs = join(repoRoot, ...rel.split("/"));
-    const lst = lstatSync(abs, { throwIfNoEntry: false });
-    if (lst && lst.isFile() && !lst.isSymbolicLink()) {
+    if (readBaseFileBytes(rel) !== null) {
       relPathSet.add(rel);
     }
   }
 
-  for (const distRel of walkRegularFiles(distDir, "apps/skill-manager/dist")) {
+  for (const distRel of walkRegularFiles(activeDistDir, "apps/skill-manager/dist")) {
     relPathSet.add(distRel);
   }
 
   const sortedRelPaths = [...relPathSet].sort(byUtf8);
 
-  // 3. Build sanitized in-bundle config overrides (catalog.json, skill-manifest.json, upstream configs)
-  const overrideBuffers = buildPrunedUpstreamJsonBuffers(repoRoot, cfg.excludedCopyleftPaths);
-  const rawCatalog = readFileSync(join(repoRoot, "config", "catalog.json"), "utf8");
+  // 3. Build sanitized in-bundle config overrides (publicBundle stamp, catalog, skill-manifest, package.json, upstream & third-party-deps)
+  const overrideBuffers = buildPrunedUpstreamJsonBuffers(readBaseFileText, cfg.excludedCopyleftPaths);
+  overrideBuffers.set(
+    "config/public-release.json",
+    Buffer.from(`${JSON.stringify({ ...rawReleaseCfg, publicBundle: true }, null, 2)}\n`, "utf8"),
+  );
+  const rawCatalog = readBaseFileText("config/catalog.json");
+  if (!rawCatalog) throw new Error("Missing config/catalog.json in source snapshot");
   overrideBuffers.set("config/catalog.json", buildPrunedCatalogBuffer(rawCatalog, cfg.privateSkillNames));
+
+  const rawPkgText = readBaseFileText("package.json");
+  if (rawPkgText) {
+    const pkg = JSON.parse(rawPkgText);
+    if (pkg.scripts && typeof pkg.scripts["test:upstream-sync"] === "string") {
+      pkg.scripts["test:upstream-sync"] = pkg.scripts["test:upstream-sync"]
+        .replace(/\s*&&\s*node\s+\.agents\/skills\/upstream-skills\/run-tests\.mjs\b/, "")
+        .trim();
+    }
+    overrideBuffers.set("package.json", Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`, "utf8"));
+  }
 
   const manifestInfo = buildBundleSkillManifest(sortedRelPaths);
   overrideBuffers.set("config/skill-manifest.json", manifestInfo.buffer);
 
+  if (relPathSet.has("config/third-party-dependencies.json")) {
+    const virtualReader = (rel) => {
+      const clean = String(rel).replace(/\\/g, "/");
+      const buf = overrideBuffers.get(clean) ?? readBaseFileBytes(clean);
+      if (!buf) throw new Error(`Missing virtual bundle file: ${clean}`);
+      return buf;
+    };
+    const { manifest } = buildDeclarations(virtualReader);
+    overrideBuffers.set(
+      "config/third-party-dependencies.json",
+      Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"),
+    );
+  }
+
   // 4. Assemble ZIP entries with UNIX executable mode bits
   const entries = sortedRelPaths.map((rel) => {
-    const bytes = overrideBuffers.get(rel) ?? readFileSync(join(repoRoot, ...rel.split("/")));
+    const bytes = overrideBuffers.get(rel) ?? readBaseFileBytes(rel);
+    if (!bytes) throw new Error(`Missing source bytes for bundle entry: ${rel}`);
     return {
       path: rel,
       bytes,
@@ -464,6 +651,11 @@ export function buildShareBundle({
     nonThirdPartySkillCount: manifestInfo.skillCount,
     sanitization: { ok: true, hitCount: 0 },
   };
+  } finally {
+    if (tempFrontendWorkspace) {
+      rmSync(tempFrontendWorkspace, { recursive: true, force: true });
+    }
+  }
 }
 
 function parseCli(argv) {

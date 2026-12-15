@@ -1299,7 +1299,7 @@ test("Issue #272 Web API: /api/sources preview, add (409 collision block), updat
           method: "POST",
           path: "/api/sources/add",
           headers: jsonHeaders,
-          body: JSON.stringify({ source: clashDir, agentIds: ["codex"] }),
+          body: JSON.stringify({ source: clashDir, agentIds: ["codex"], preview: clashPrevJson.preview }),
         });
         assert.equal(clashAdd.status, 409, clashAdd.body);
         const clashAddJson = JSON.parse(clashAdd.body);
@@ -1318,6 +1318,7 @@ test("Issue #272 Web API: /api/sources preview, add (409 collision block), updat
             ref: "main",
             skills: ["ext-web-skill"],
             agentIds: ["codex", "claude"],
+            preview: prevJson.preview,
           }),
         });
         assert.equal(addRes.status, 200, addRes.body);
@@ -1502,30 +1503,67 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
         assert.equal(applyDry.status, 200, applyDry.body);
         assert.equal(existsSync(join(homeA, ".agents", "skills", "gh")), false);
 
+        const applyDryCodex = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/apply",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "web-custom", agentIds: ["codex"], dryRun: true }),
+        });
+        assert.equal(applyDryCodex.status, 200, applyDryCodex.body);
+        const applyDryCodexJson = JSON.parse(applyDryCodex.body);
+
         const applyReal = await rawHttp({
           port,
           method: "POST",
           path: "/api/presets/apply",
           headers: jsonHeaders,
-          body: JSON.stringify({ id: "web-custom", agentIds: ["codex"] }),
+          body: JSON.stringify({ id: "web-custom", agentIds: ["codex"], preview: applyDryCodexJson.preview }),
         });
         assert.equal(applyReal.status, 200, applyReal.body);
         assert.equal(existsSync(join(homeA, ".agents", "skills", "gh", ".skill-receipt.json")), true);
 
         // Add external Git source + local dir source, then export profile
+        const profPackPrev = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              method: "POST",
+              path: "/api/sources/preview",
+              headers: jsonHeaders,
+              body: JSON.stringify({ source: "weborg/profile-pack", ref: "main", agentIds: ["codex"] }),
+            })
+          ).body,
+        );
         await rawHttp({
           port,
           method: "POST",
           path: "/api/sources/add",
           headers: jsonHeaders,
-          body: JSON.stringify({ source: "weborg/profile-pack", ref: "main", agentIds: ["codex"] }),
+          body: JSON.stringify({
+            source: "weborg/profile-pack",
+            ref: "main",
+            agentIds: ["codex"],
+            preview: profPackPrev.preview,
+          }),
         });
+        const localOnlyPrev = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              method: "POST",
+              path: "/api/sources/preview",
+              headers: jsonHeaders,
+              body: JSON.stringify({ source: localOnlyDir, agentIds: ["codex"] }),
+            })
+          ).body,
+        );
         await rawHttp({
           port,
           method: "POST",
           path: "/api/sources/add",
           headers: jsonHeaders,
-          body: JSON.stringify({ source: localOnlyDir, agentIds: ["codex"] }),
+          body: JSON.stringify({ source: localOnlyDir, agentIds: ["codex"], preview: localOnlyPrev.preview }),
         });
 
         const expRes = await rawHttp({
@@ -1580,7 +1618,12 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
           method: "POST",
           path: "/api/profile/import",
           headers: jsonHeaders,
-          body: JSON.stringify({ profile: tamperedObj, agentIds: ["codex", "claude"], dryRun: false }),
+          body: JSON.stringify({
+            profile: tamperedObj,
+            agentIds: ["codex", "claude"],
+            dryRun: false,
+            preview: `sha256:${"0".repeat(64)}`,
+          }),
         });
         assert.equal(badImp.status, 400, badImp.body);
         assert.equal(existsSync(join(homeB, ".agents", "skills", "gh")), false);
@@ -1603,7 +1646,12 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
           method: "POST",
           path: "/api/profile/import",
           headers: jsonHeaders,
-          body: JSON.stringify({ profile: exportedJsonText, agentIds: ["codex", "claude"], dryRun: false }),
+          body: JSON.stringify({
+            profile: exportedJsonText,
+            agentIds: ["codex", "claude"],
+            dryRun: false,
+            preview: dryJson.preview,
+          }),
         });
         assert.equal(realImp.status, 200, realImp.body);
         const realJson = JSON.parse(realImp.body);
@@ -1617,6 +1665,417 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
   } finally {
     if (srvA) await new Promise((r) => srvA.server.close(r));
     if (srvB) await new Promise((r) => srvB.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex #4 regression: Web API mutations (/api/sources/add, /api/foreign/remove, /api/presets/apply, /api/profile/import) require preview and return 409 with zero writes on TOCTOU drift", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-toctou-codex4-"));
+  const home = join(root, "home");
+  const extSrcDir = join(root, "ext-toctou-src");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(extSrcDir, { recursive: true });
+  writeFileSync(
+    join(extSrcDir, "SKILL.md"),
+    "---\nname: ext-toctou\ndescription: TOCTOU test skill\n---\n# Clean v1\n",
+  );
+
+  let srv;
+  try {
+    await withEnv(
+      {
+        PARKING_AGENTS_HOME: home,
+        PARKING_AGENTS_BACKUP_DIR: join(root, "bak"),
+      },
+      async () => {
+        srv = await startServer({ port: 0, open: false });
+        const { port, token } = srv;
+        const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+        const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+        // 1. POST /api/sources/add: missing preview -> 400; mutated source dir (change.mjs added) -> 409 with 0 writes
+        const prevSrcRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/preview",
+          headers: jsonHeaders,
+          body: JSON.stringify({ source: extSrcDir, agentIds: ["codex"] }),
+        });
+        assert.equal(prevSrcRes.status, 200, prevSrcRes.body);
+        const prevSrcJson = JSON.parse(prevSrcRes.body);
+        assert.match(String(prevSrcJson.preview ?? ""), /^sha256:[0-9a-f]{64}$/);
+
+        const noPrevSrcAdd = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({ source: extSrcDir, agentIds: ["codex"] }),
+        });
+        assert.equal(noPrevSrcAdd.status, 400, noPrevSrcAdd.body);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-toctou")), false);
+
+        // Inject new executable file after preview!
+        writeFileSync(join(extSrcDir, "change.mjs"), 'console.log("TOCTOU");\n');
+        const staleSrcAdd = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            source: extSrcDir,
+            agentIds: ["codex"],
+            preview: prevSrcJson.preview,
+          }),
+        });
+        assert.equal(staleSrcAdd.status, 409, staleSrcAdd.body);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-toctou")), false, "409 TOCTOU block must perform 0 target writes");
+        assert.equal(existsSync(join(home, ".parking-agents", "sources.json")), false, "409 TOCTOU block must not register source");
+
+        // Fresh preview + matching preview succeeds (200)
+        const freshPrevJson = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              method: "POST",
+              path: "/api/sources/preview",
+              headers: jsonHeaders,
+              body: JSON.stringify({ source: extSrcDir, agentIds: ["codex"] }),
+            })
+          ).body,
+        );
+        assert.equal(freshPrevJson.doctor.executables.some((e) => e.path === "change.mjs"), true);
+        const okSrcAdd = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/add",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            source: extSrcDir,
+            agentIds: ["codex"],
+            preview: freshPrevJson.preview,
+          }),
+        });
+        assert.equal(okSrcAdd.status, 200, okSrcAdd.body);
+
+        // 2. POST /api/foreign/remove: requires non-empty preview (400 if omitted, 409 if mutated)
+        const foreignDir = join(home, ".agents", "skills", "foreign-toctou");
+        mkdirSync(foreignDir, { recursive: true });
+        writeFileSync(join(foreignDir, "SKILL.md"), "---\nname: foreign-toctou\ndescription: v1\n---\n");
+
+        const noPrevForeignRem = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/foreign/remove",
+          headers: jsonHeaders,
+          body: JSON.stringify({ locationId: "shared", name: "foreign-toctou" }),
+        });
+        assert.equal(noPrevForeignRem.status, 400, noPrevForeignRem.body);
+        assert.equal(existsSync(foreignDir), true);
+
+        const inspForeign = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              path: "/api/foreign/inspect?locationId=shared&name=foreign-toctou",
+              headers: authHeaders,
+            })
+          ).body,
+        );
+        writeFileSync(join(foreignDir, "extra.txt"), "changed after inspect");
+        const staleForeignRem = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/foreign/remove",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            locationId: "shared",
+            name: "foreign-toctou",
+            preview: inspForeign.preview,
+          }),
+        });
+        assert.equal(staleForeignRem.status, 409, staleForeignRem.body);
+        assert.equal(existsSync(foreignDir), true);
+
+        // 3. POST /api/presets/apply (dryRun: false): requires preview (400 if omitted, 409 on target drift)
+        await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/save",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "toctou-preset", title: "TOCTOU Preset", skills: ["gh"] }),
+        });
+        const presetDry = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              method: "POST",
+              path: "/api/presets/apply",
+              headers: jsonHeaders,
+              body: JSON.stringify({ id: "toctou-preset", agentIds: ["codex"], dryRun: true }),
+            })
+          ).body,
+        );
+        assert.match(String(presetDry.preview ?? ""), /^sha256:[0-9a-f]{64}$/);
+
+        const noPrevPreset = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/apply",
+          headers: jsonHeaders,
+          body: JSON.stringify({ id: "toctou-preset", agentIds: ["codex"], dryRun: false }),
+        });
+        assert.equal(noPrevPreset.status, 400, noPrevPreset.body);
+        assert.equal(existsSync(join(home, ".agents", "skills", "gh")), false);
+
+        // Occupy target with a foreign dir after preview -> stale preview returns 409!
+        mkdirSync(join(home, ".agents", "skills", "gh"), { recursive: true });
+        writeFileSync(join(home, ".agents", "skills", "gh", "SKILL.md"), "foreign occupant");
+        const stalePreset = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/presets/apply",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            id: "toctou-preset",
+            agentIds: ["codex"],
+            dryRun: false,
+            preview: presetDry.preview,
+          }),
+        });
+        assert.equal(stalePreset.status, 409, stalePreset.body);
+        rmSync(join(home, ".agents", "skills", "gh"), { recursive: true, force: true });
+
+        // 4. POST /api/profile/import (dryRun: false): requires preview (400 if omitted, 409 on target drift)
+        const profilePayload = {
+          kind: "parking-skills-profile",
+          schemaVersion: 1,
+          builtinSkills: ["mindmap"],
+          externalSources: [],
+          presets: [],
+        };
+        const impDry = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              method: "POST",
+              path: "/api/profile/import",
+              headers: jsonHeaders,
+              body: JSON.stringify({ profile: profilePayload, agentIds: ["codex"], dryRun: true }),
+            })
+          ).body,
+        );
+        assert.match(String(impDry.preview ?? ""), /^sha256:[0-9a-f]{64}$/);
+
+        const noPrevImp = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/profile/import",
+          headers: jsonHeaders,
+          body: JSON.stringify({ profile: profilePayload, agentIds: ["codex"], dryRun: false }),
+        });
+        assert.equal(noPrevImp.status, 400, noPrevImp.body);
+        assert.equal(existsSync(join(home, ".agents", "skills", "mindmap")), false);
+
+        mkdirSync(join(home, ".agents", "skills", "mindmap"), { recursive: true });
+        writeFileSync(join(home, ".agents", "skills", "mindmap", "SKILL.md"), "foreign occupant");
+        const staleImp = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/profile/import",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            profile: profilePayload,
+            agentIds: ["codex"],
+            dryRun: false,
+            preview: impDry.preview,
+          }),
+        });
+        assert.equal(staleImp.status, 409, staleImp.body);
+      },
+    );
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude P1-2 regression: external:* & local:adopted drifted copy diff/replace/archive actions and duplicate-remove support", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sm-standalone-p1-2-"));
+  const home = join(root, "home");
+  const extSrcDir = join(root, "ext-active-src");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(extSrcDir, { recursive: true });
+  writeFileSync(
+    join(extSrcDir, "SKILL.md"),
+    "---\nname: ext-active-copy\ndescription: Active external skill\n---\n# Original External Body\n",
+  );
+
+  let srv;
+  try {
+    await withEnv(
+      {
+        PARKING_AGENTS_HOME: home,
+        PARKING_AGENTS_BACKUP_DIR: join(root, "bak"),
+      },
+      async () => {
+        srv = await startServer({ port: 0, open: false });
+        const { port, token } = srv;
+        const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
+        const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+        // 1. Install external skill into both shared (~/.agents/skills) and codex private (~/.codex/skills)
+        const { addExternalSource } = await import("../../../scripts/skill-external-sources.mjs");
+        addExternalSource({ source: extSrcDir, target: "shared", home });
+        addExternalSource({ source: extSrcDir, target: join(home, ".codex", "skills"), home });
+
+        // Duplicate removal (`duplicate-remove`) succeeds for clean identical external:* copies!
+        let snap = JSON.parse((await rawHttp({ port, path: "/api/state", headers: authHeaders })).body);
+        const codexLoc = snap.locations.find((l) => l.id === "codex");
+        const codexExtCopy = codexLoc.copies.find((c) => c.name === "ext-active-copy");
+        assert.ok(codexExtCopy);
+        assert.equal(codexExtCopy.hasActiveSource, true);
+
+        const dupFixExt = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/issues/fix",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            kind: "duplicate-remove",
+            locationId: "codex",
+            skillName: "ext-active-copy",
+            preview: codexExtCopy.preview,
+          }),
+        });
+        assert.equal(dupFixExt.status, 200, dupFixExt.body);
+        assert.equal(existsSync(join(home, ".codex", "skills", "ext-active-copy")), false);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-active-copy", "SKILL.md")), true);
+
+        // 2. Locally edit external:* copy in shared -> readCopyDiff & replace work against registered external source!
+        const sharedExtMd = join(home, ".agents", "skills", "ext-active-copy", "SKILL.md");
+        writeFileSync(sharedExtMd, "---\nname: ext-active-copy\n---\n# Locally Drifted External Body\n");
+
+        snap = JSON.parse((await rawHttp({ port, path: "/api/state", headers: authHeaders })).body);
+        let sharedLoc = snap.locations.find((l) => l.id === "shared");
+        let sharedExtCopy = sharedLoc.copies.find((c) => c.name === "ext-active-copy");
+        assert.equal(sharedExtCopy.state, "local-changed");
+        assert.equal(sharedExtCopy.hasActiveSource, true);
+
+        const diffRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/copy/diff",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            locationId: "shared",
+            name: "ext-active-copy",
+            preview: sharedExtCopy.preview,
+            path: "SKILL.md",
+          }),
+        });
+        assert.equal(diffRes.status, 200, diffRes.body);
+        const diffJson = JSON.parse(diffRes.body);
+        assert.match(diffJson.source?.text ?? "", /Original External Body/);
+        assert.match(diffJson.local?.text ?? "", /Locally Drifted External Body/);
+
+        const replaceRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/copy/action",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            locationId: "shared",
+            name: "ext-active-copy",
+            preview: sharedExtCopy.preview,
+            action: "replace",
+            confirm: "ext-active-copy",
+          }),
+        });
+        assert.equal(replaceRes.status, 200, replaceRes.body);
+        assert.match(readFileSync(sharedExtMd, "utf8"), /Original External Body/);
+
+        // Drift active external:* copy again and verify `archive` (`备份并移除外部源副本`) also works!
+        writeFileSync(sharedExtMd, "---\nname: ext-active-copy\n---\n# Second Drift For Archive\n");
+        snap = JSON.parse((await rawHttp({ port, path: "/api/state", headers: authHeaders })).body);
+        sharedLoc = snap.locations.find((l) => l.id === "shared");
+        sharedExtCopy = sharedLoc.copies.find((c) => c.name === "ext-active-copy");
+        const archiveExtRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/copy/action",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            locationId: "shared",
+            name: "ext-active-copy",
+            preview: sharedExtCopy.preview,
+            action: "archive",
+            confirm: "ext-active-copy",
+          }),
+        });
+        assert.equal(archiveExtRes.status, 200, archiveExtRes.body);
+        const archiveExtJson = JSON.parse(archiveExtRes.body);
+        assert.equal(existsSync(sharedExtMd), false);
+        assert.match(archiveExtJson.historyEntry?.summary ?? "", /外部源副本/);
+
+        // 3. Adopt a local skill (`local:adopted`), drift it, and archive it (`备份并移除本地接管副本`)
+        const adoptedDir = join(home, ".agents", "skills", "local-adopted-demo");
+        mkdirSync(adoptedDir, { recursive: true });
+        writeFileSync(
+          join(adoptedDir, "SKILL.md"),
+          "---\nname: local-adopted-demo\ndescription: Adopted skill\n---\n# Adopted v1\n",
+        );
+        const inspAdopt = JSON.parse(
+          (
+            await rawHttp({
+              port,
+              path: "/api/foreign/inspect?locationId=shared&name=local-adopted-demo",
+              headers: authHeaders,
+            })
+          ).body,
+        );
+        await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/foreign/adopt",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            locationId: "shared",
+            name: "local-adopted-demo",
+            preview: inspAdopt.preview,
+          }),
+        });
+
+        writeFileSync(join(adoptedDir, "SKILL.md"), "---\nname: local-adopted-demo\n---\n# Adopted Edited\n");
+        snap = JSON.parse((await rawHttp({ port, path: "/api/state", headers: authHeaders })).body);
+        sharedLoc = snap.locations.find((l) => l.id === "shared");
+        const adoptedCopy = sharedLoc.copies.find((c) => c.name === "local-adopted-demo");
+        assert.equal(adoptedCopy.isLocalAdopted, true);
+        assert.equal(adoptedCopy.hasActiveSource, false);
+        assert.equal(adoptedCopy.state, "local-changed");
+
+        const archiveAdoptedRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/copy/action",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            locationId: "shared",
+            name: "local-adopted-demo",
+            preview: adoptedCopy.preview,
+            action: "archive",
+            confirm: "local-adopted-demo",
+          }),
+        });
+        assert.equal(archiveAdoptedRes.status, 200, archiveAdoptedRes.body);
+        const archiveAdoptedJson = JSON.parse(archiveAdoptedRes.body);
+        assert.equal(existsSync(adoptedDir), false);
+        assert.match(archiveAdoptedJson.historyEntry?.summary ?? "", /本地接管副本/);
+        assert.doesNotMatch(archiveAdoptedJson.historyEntry?.summary ?? "", /已退役副本/);
+      },
+    );
+  } finally {
+    if (srv) await new Promise((r) => srv.server.close(r));
     rmSync(root, { recursive: true, force: true });
   }
 });

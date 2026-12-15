@@ -33,8 +33,8 @@ import {
   userHome,
 } from "./agent-registry.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
-import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt, resolveSkillDir } from "./skill-install-copy.mjs";
-import { SETS, discoverRepoSkills, repoRoot } from "./skill-links.mjs";
+import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt } from "./skill-install-copy.mjs";
+import { SETS, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
 import {
   addExternalSource,
@@ -55,11 +55,15 @@ export { runDoctor };
 import {
   assertValidSkillEntryNames,
   buildEnrichedCatalogAndSkills,
+  discoverAvailableRepoSkills,
+  effectiveRepoRoot,
   executeRoutedSkillPlan,
   filterSkillsBySet,
   isHostMetadata,
+  listAvailableRepoSkillMeta,
   loadCatalog,
   resolveDelegatedSkills,
+  toResolvedRepoSkill,
 } from "./skill-routing.mjs";
 
 const LEGACY_LOCATION_ALIASES = {
@@ -76,7 +80,8 @@ class CliUsageError extends Error {
 }
 
 function readPackageMeta() {
-  const raw = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  const wsRoot = effectiveRepoRoot();
+  const raw = JSON.parse(readFileSync(join(wsRoot, "package.json"), "utf8"));
   return { name: raw.name ?? "parking-skills", version: raw.version ?? "0.0.0" };
 }
 
@@ -270,11 +275,12 @@ function projectTargetRow(t) {
   };
 }
 
-export function runList({ set = null, home = userHome() } = {}) {
+export function runList({ set = null, home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   if (set !== null && !(set in SETS)) {
     throw new CliUsageError(`非法 --set '${set}'（可选: ${Object.keys(SETS).join(", ")}）`);
   }
-  const { catalog, skills } = buildEnrichedCatalogAndSkills({ home });
+  const { catalog, skills } = buildEnrichedCatalogAndSkills({ home, repoRoot: wsRoot });
   const catMap = new Map();
   for (const sk of skills) {
     const key = sk.category ?? "(无分类)";
@@ -310,7 +316,7 @@ export function runList({ set = null, home = userHome() } = {}) {
     categories,
     skills: filtered,
     delegated: catalog.delegated ?? [],
-    externalSources: listExternalSources({ home }),
+    externalSources: listExternalSources({ home, repoRoot: wsRoot }),
   };
 }
 
@@ -348,10 +354,10 @@ function printListHuman(report, explicitSet) {
   }
 }
 
-function resolveInstallSelection({ skills, only, set }) {
-  const allRepo = discoverRepoSkills();
+function resolveInstallSelection({ skills, only, set, home = userHome(), repoRoot: wsRoot = effectiveRepoRoot() }) {
+  const allMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
   if (skills) {
-    const delegatedByName = new Map(loadCatalog().delegated.map((d) => [d.name, d]));
+    const delegatedByName = new Map(loadCatalog({ repoRoot: wsRoot }).delegated.map((d) => [d.name, d]));
     const delegatedHits = skills.map((n) => delegatedByName.get(n)).filter(Boolean);
     if (delegatedHits.length > 0) {
       const err = new Error(
@@ -362,33 +368,53 @@ function resolveInstallSelection({ skills, only, set }) {
       err.exitCode = 1;
       throw err;
     }
-    const byName = new Map(allRepo.map((s) => [s.name, s]));
+    const byName = new Map(allMeta.map((s) => [s.name, s]));
     const unknown = skills.filter((n) => !byName.has(n));
     if (unknown.length > 0) throw new CliUsageError(`未知技能: ${unknown.join(", ")}`);
-    return { verb: "install", selected: [...new Set(skills)], set: null, allRepo };
+    const selected = [...new Set(skills)];
+    const allRepo = discoverAvailableRepoSkills({
+      repoRoot: wsRoot,
+      home,
+      allowUnreachable: true,
+      onlyNames: selected,
+    });
+    return { verb: "install", selected, set: null, allRepo };
   }
   if (only) {
-    const matched = allRepo.filter((s) => s.category === only).map((s) => s.name);
+    const matched = allMeta.filter((s) => s.category === only).map((s) => s.name);
     if (matched.length === 0) {
-      const avail = [...new Set(allRepo.map((s) => s.category).filter(Boolean))].sort().join(", ");
+      const avail = [...new Set(allMeta.map((s) => s.category).filter(Boolean))].sort().join(", ");
       throw new CliUsageError(`未知分类 '${only}'（可选: ${avail}）`);
     }
+    const allRepo = discoverAvailableRepoSkills({
+      repoRoot: wsRoot,
+      home,
+      allowUnreachable: true,
+      onlyNames: matched,
+    });
     return { verb: "install", selected: matched, set: null, allRepo };
   }
   const effectiveSet = set ?? "default";
   if (!(effectiveSet in SETS)) {
     throw new CliUsageError(`非法 --set '${effectiveSet}'（可选: ${Object.keys(SETS).join(", ")}）`);
   }
-  const selected = filterSkillsBySet(allRepo, effectiveSet)
+  const selected = filterSkillsBySet(allMeta, effectiveSet)
     .map((s) => s.name)
     .sort();
+  const allRepo = discoverAvailableRepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable: true,
+    onlyNames: selected,
+  });
   return { verb: "sync-set", selected, set: effectiveSet, allRepo };
 }
 
 export function runInstallCommand(
   { agents = null, skills = null, preset = null, set = null, only = null, target = null, dryRun = false },
-  { home = userHome() } = {},
+  { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   if (agents !== null && target !== null) {
     throw new CliUsageError("--target 与 --agents 不能同时使用");
   }
@@ -414,6 +440,7 @@ export function runInstallCommand(
       sync: false,
       dryRun,
       home,
+      repoRoot: wsRoot,
     });
     return {
       schemaVersion: 1,
@@ -431,7 +458,7 @@ export function runInstallCommand(
     };
   }
 
-  const sel = resolveInstallSelection({ skills, only, set });
+  const sel = resolveInstallSelection({ skills, only, set, home, repoRoot: wsRoot });
   const explicitSkills = Boolean(skills?.length);
 
   if (target !== null) {
@@ -447,6 +474,7 @@ export function runInstallCommand(
         verb: sel.verb,
         dryRun,
         cache,
+        root: wsRoot,
         sweepRetired: sel.verb === "sync-set",
       });
       const ok = rows.failures.length === 0 && !hasFatalSourceSkip(rows, { explicitSkills });
@@ -461,7 +489,7 @@ export function runInstallCommand(
       );
     }
     if (!dryRun && !failed) {
-      recordCliLocator({ repoRoot, home });
+      recordCliLocator({ repoRoot: wsRoot, home });
     }
     return {
       schemaVersion: 1,
@@ -486,6 +514,7 @@ export function runInstallCommand(
     set: sel.set ?? "default",
     dryRun,
     home,
+    repoRoot: wsRoot,
   });
 
   let failed = false;
@@ -495,7 +524,7 @@ export function runInstallCommand(
   });
 
   if (!dryRun && !failed) {
-    recordCliLocator({ repoRoot, home });
+    recordCliLocator({ repoRoot: wsRoot, home });
   }
   return {
     schemaVersion: 1,
@@ -534,8 +563,9 @@ function printInstallHuman(report) {
 
 export function runRemoveCommand(
   { skills = null, agents = null, target = null, all = false, dryRun = false },
-  { home = userHome() } = {},
+  { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   if (agents !== null && target !== null) {
     throw new CliUsageError("--target 与 --agents 不能同时使用");
   }
@@ -545,8 +575,6 @@ export function runRemoveCommand(
   if (skills === null && target === null && !all) {
     throw new CliUsageError("请显式指定卸载范围（例如: pskills remove --skills <a,b>、--target <目标> 或 --all）");
   }
-
-  const allRepo = discoverRepoSkills();
 
   if (skills !== null && target === null) {
     const scopedAgents = agents ?? resolveDefaultAgentIds(home);
@@ -558,6 +586,7 @@ export function runRemoveCommand(
       onlyKeys,
       dryRun,
       home,
+      repoRoot: wsRoot,
     });
     const targets = res.targets.map(projectTargetRow);
     const failed = targets.some((t) => !t.ok);
@@ -573,6 +602,12 @@ export function runRemoveCommand(
     };
   }
 
+  const allRepo = discoverAvailableRepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable: true,
+    onlyNames: skills,
+  });
   const effectiveTarget = all ? "all" : target;
   const locations = resolveTargetLocations(effectiveTarget, { mode: "uninstall", home });
   const selected = skills ?? allRepo.map((s) => s.name);
@@ -590,6 +625,7 @@ export function runRemoveCommand(
       verb: "uninstall",
       dryRun,
       cache,
+      root: wsRoot,
       sweepRetired,
     });
     if (!rows.removed.length && !rows.failures.length && !rows.skipped.length && skills !== null) continue;
@@ -605,7 +641,7 @@ export function runRemoveCommand(
   }
 
   if (!dryRun && !failed) {
-    recordCliLocator({ repoRoot, home });
+    recordCliLocator({ repoRoot: wsRoot, home });
   }
   return {
     schemaVersion: 1,
@@ -772,7 +808,7 @@ function printAdoptHuman(report) {
   }
 }
 
-function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null) {
+function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, wsRoot = effectiveRepoRoot()) {
   const exists = existsSync(loc.path);
   const copies = [];
   const foreign = [];
@@ -810,7 +846,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null) {
       continue;
     }
     const repoSkill = repoSkillByName.get(entry.name) ?? null;
-    const st = inspect(loc.path, entry.name, repoSkill, cache);
+    const st = inspect(loc.path, entry.name, repoSkill, cache, { root: wsRoot });
     copies.push({
       name: entry.name,
       state: st.state,
@@ -824,7 +860,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null) {
     for (const [name, repoSkill] of repoSkillByName.entries()) {
       if (seenNames.has(name)) continue;
       if (skillFilterSet && !skillFilterSet.has(name)) continue;
-      const st = inspect(loc.path, name, repoSkill, cache);
+      const st = inspect(loc.path, name, repoSkill, cache, { root: wsRoot });
       if (st.state === "install-missing") {
         copies.push({
           name,
@@ -867,7 +903,8 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null) {
   };
 }
 
-export function runStatus({ agents = null, skills = null } = {}, { home = userHome() } = {}) {
+export function runStatus({ agents = null, skills = null } = {}, { home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
+  const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   const agentFilter = agents ? new Set(agents.map((id) => findAgent(id).id)) : null;
   const skillFilter = skills ? new Set(skills) : null;
 
@@ -891,13 +928,18 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
     ? new Set(selectedAgents.flatMap((a) => [a.writeLocationId, ...a.reads]))
     : null;
 
-  const repoSkills = discoverRepoSkills();
-  const repoSkillByName = new Map(repoSkills.map((s) => [s.name, resolveSkillDir(s.dir, { name: s.name })]));
+  const repoSkills = discoverAvailableRepoSkills({
+    repoRoot: wsRoot,
+    home,
+    allowUnreachable: true,
+    onlyNames: skills,
+  });
+  const repoSkillByName = new Map(repoSkills.map((s) => [s.name, toResolvedRepoSkill(s, { repoRoot: wsRoot })]));
   const cache = new Map();
 
   const locations = resolveAllUniqueLocations(home)
     .filter((loc) => !relevantLocIds || loc.locationIds.some((id) => relevantLocIds.has(id)))
-    .map((loc) => scanLocationState(loc, repoSkillByName, cache, skillFilter));
+    .map((loc) => scanLocationState(loc, repoSkillByName, cache, skillFilter, wsRoot));
 
   const summary = {
     detectedAgents: selectedAgents.filter((a) => a.detected).length,
@@ -910,12 +952,14 @@ export function runStatus({ agents = null, skills = null } = {}, { home = userHo
     foreignEntries: locations.reduce((acc, l) => acc + l.counts.foreign, 0),
   };
 
-  const delegated = resolveDelegatedSkills(home).filter((d) => !skillFilter || skillFilter.has(d.name));
-  const externalSources = listExternalSources({ home }).filter(
+  const delegated = resolveDelegatedSkills(home, loadCatalog({ repoRoot: wsRoot }).delegated).filter(
+    (d) => !skillFilter || skillFilter.has(d.name),
+  );
+  const externalSources = listExternalSources({ home, repoRoot: wsRoot }).filter(
     (src) => !skillFilter || (src.skills ?? []).some((sk) => skillFilter.has(sk.name)),
   );
 
-  recordCliLocator({ repoRoot, home });
+  recordCliLocator({ repoRoot: wsRoot, home });
   return {
     schemaVersion: 1,
     platform: process.platform,
@@ -1104,6 +1148,8 @@ function parseSubcommandFlags(sub, rest) {
     target: null,
     all: false,
     dryRun: false,
+    strict: false,
+    includePrivate: false,
     json: false,
     help: false,
   };
@@ -1121,7 +1167,9 @@ function parseSubcommandFlags(sub, rest) {
       ["install", "remove", "adopt", "add", "update", "source", "preset", "import"].includes(sub)
     ) {
       opts.dryRun = true;
-    } else if (arg === "--sync" && sub === "preset") opts.sync = true;
+    } else if (arg === "--strict" && sub === "import") opts.strict = true;
+    else if (arg === "--include-private" && sub === "export") opts.includePrivate = true;
+    else if (arg === "--sync" && sub === "preset") opts.sync = true;
     else if (arg === "--title" && sub === "preset") opts.title = nextVal();
     else if (arg === "--blurb" && sub === "preset") opts.blurb = nextVal();
     else if (arg === "--out" && (sub === "export" || sub === "pack")) opts.outPath = nextVal();
@@ -1319,6 +1367,7 @@ export function main(argv = process.argv.slice(2)) {
       const res = exportProfile({
         skills: opts.skills,
         presetIds: opts.presets,
+        includePrivate: opts.includePrivate,
         outputPath: opts.outPath,
       });
       const report = {
@@ -1351,6 +1400,7 @@ export function main(argv = process.argv.slice(2)) {
         target: opts.target,
         projectDir: opts.projectDir,
         dryRun: opts.dryRun,
+        strict: opts.strict,
       });
       if (opts.json) console.log(JSON.stringify(report, null, 2));
       else printProfileImportHuman(report);
