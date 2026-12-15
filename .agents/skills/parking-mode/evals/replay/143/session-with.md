@@ -7,132 +7,154 @@
 
 ## 工具调用时间线
 
-1. **Bash** command=cat <REPO>/.agents/skills/parking-mode/SKILL.md; ls -R <REPO>/.agents/skills/parking-mode
-2. **Bash** command=cd <REPO>/.agents/skills/parking-mode; cat playbooks/bug-fix.md; cat worker.md
-3. **Bash** command=cd <TMP>/r143a/main/parking-agents && git status --short | head; git log --oneline -5; git worktree list; ls; find . -name selftest.mjs -not -path "*/node_modules/*"
-4. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && ls; ls scripts; wc -l scripts/*.mjs; grep -n "argv\|--scenario" scripts/selftest.mjs | head -30
-5. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && timeout 600 node scripts/selftest.mjs orchestration 2>&1 | tail -40
-6. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 2300,2480p scripts/selftest.mjs
-7. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && cat board.config.json; sed -n 40,110p scripts/collect.mjs; grep -n "assessment\|schemaVersion\|previous" scripts/collect.mjs
-8. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 1,39p scripts/collect.mjs; sed -n 455,720p scripts/collect.mjs
-9. **Bash** command=cd <TMP>/r143a/main/parking-agents && sed -n 4460,4560p .agents/skills/aes-worktree-board/scripts/selftest.mjs
-10. **Bash** command=cd <TMP>/r143a/main/parking-agents && export AES_WORKTREE_BOARD_MAIN_BRANCH=dev; for s in storage lifecycle; do timeout 600 node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario $s 2>&1 | head -c 1500; echo; done
-11. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "canonicalWorktreeKey" -r scripts | head -20; grep -n "export function canonicalWorktreeKey" -A25 scripts/runtime-store.mjs; grep -n "AMBIGUOUS_WORKTREE" -r scripts | head
-12. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "^function repositoryFixture\|^async function cleanRepositoryFixture\|^function boardEnv\|^function tempDirectory\|^const ROOT\|^const ISSUE_FIXTURE\|^function transitionViaCli\|^function orchestrateCli\|^function runOrc…
-13. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 1,200p scripts/selftest.mjs; sed -n 330,370p scripts/selftest.mjs
-14. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "^async function orchestrationPreflightLeaseAndState" scripts/selftest.mjs; grep -n "^function orchestrateSync\|^async function orchestrationAmbiguousWorktreeNotDowngraded\|^async function orchestrationInboxIdempotency\|…
-15. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 900,925p scripts/selftest.mjs; sed -n 2479,2960p scripts/selftest.mjs
-16. **Bash** command=cd <TMP>/r143a/main/parking-agents && mkdir -p .tmp-probe && cat > .tmp-probe/probe.mjs <<'EOF' import { collectStatus } from '../.agents/skills/aes-worktree-board/scripts/collect.mjs'; import { mkdtempSync } from 'node:fs'; import { join } from 'node:path'; import { tmpdir } from 'node:os'; const r…
-17. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 720,755p scripts/collect.mjs; grep -n "^async function ambiguousLayoutFixture\|^function ambiguousLayoutFixture" -A40 scripts/selftest.mjs | head -50; grep -n "listWorktrees()\|collectStatus(" scripts/selftest*.mjs
-18. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "REPO_ROOT\|listWorktrees\|resolveExistingWorktree\|identity" scripts/orchestrate.mjs | head -30; grep -n "function assertRuntimeIdentity" -A25 scripts/collect.mjs; sed -n 3550,3580p scripts/selftest.mjs
-19. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 700,720p scripts/selftest.mjs; sed -n 785,850p scripts/selftest.mjs; sed -n 1285,1300p scripts/selftest.mjs; grep -n "export async function listWorktrees" -A5 scripts/collect.mjs; sed -n 4560,4781p scripts/selftest.mjs | …
-20. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 720,785p scripts/selftest.mjs; cat run-tests.mjs | head -80
-21. **Bash** command=cd <TMP>/r143a/main/parking-agents && rm -rf .tmp-probe; AES_WORKTREE_BOARD_MAIN_BRANCH=dev timeout 600 node .agents/skills/aes-worktree-board/scripts/selftest.mjs collect 2>&1 | head -c 800; echo; AES_WORKTREE_BOARD_MAIN_BRANCH=dev timeout 600 node .agents/skills/aes-worktree-board/scripts/selftest…
-22. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "multiWorktreeFixture(" scripts/*.mjs; grep -n "export function readJson\b\|export function readJson(" scripts/runtime-store.mjs
-23. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 4050,4080p scripts/selftest.mjs; grep -n "repoFixture.env\|repoFixture\." scripts/selftest.mjs | head
-24. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-25. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-26. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && cat > /tmp/p207.mjs <<'EOF' import { readFileSync, writeFileSync } from 'node:fs'; const f = 'scripts/selftest.mjs'; let s = readFileSync(f, 'utf8'); const start = s.indexOf('async function orchestrationStorageCompatibility() {'…
-27. **Bash** command=cd <TMP>/r143a/main/parking-agents && git diff -U1 .agents/skills/aes-worktree-board/scripts/selftest.mjs | sed -n 1,200p | grep -n "snapshotSource\|^[-+]" | head -60
-28. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && cat > /tmp/fixre.mjs <<'EOF' import { readFileSync, writeFileSync } from 'node:fs'; const f = 'scripts/selftest.mjs'; let s = readFileSync(f, 'utf8'); const bad1 = String.raw`assert.match(snapshotSource, /<script src="status.js"…
-29. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "function heartbeatViaCli" -A8 scripts/selftest.mjs
-30. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && cat > /tmp/life.mjs <<'EOF' import { readFileSync, writeFileSync } from 'node:fs'; const f = 'scripts/selftest.mjs'; let s = readFileSync(f, 'utf8'); function rep(a, b) { const n = s.split(a).length - 1; if (n !== 1) throw new E…
-31. **Bash** command=cd <TMP>/r143a/main/parking-agents && for s in storage lifecycle; do AES_WORKTREE_BOARD_MAIN_BRANCH=dev timeout 600 node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario $s 2>&1 | head -c 1500; echo; done
-32. **Bash** command=cd <TMP>/r143a/main/parking-agents && ls -a .aes-worktree-board 2>&1; git check-ignore -v .aes-worktree-board/board.config.json
-33. **Bash** command=cd <TMP>/r143a/main/parking-agents && cat .aes-worktree-board/board.config.json; ls -la .aes-worktree-board
-34. **Bash** command=cd <TMP>/r143a/main/parking-agents && for s in storage lifecycle; do timeout 600 node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario $s 2>&1 | head -c 1200; echo; done
-35. **Bash** command=cd <TMP>/r143a/main/parking-agents && D=.agents/skills/aes-worktree-board/scripts; git show HEAD:$D/selftest.mjs > $D/selftest-baseline-probe.mjs; for s in storage lifecycle; do timeout 600 node $D/selftest-baseline-probe.mjs orchestration --scenario $s 2>&1 | head -c 400; echo; done; rm $D/selftest…
-36. **Bash** command=mkdir -p /tmp/dupprobe && cd /tmp/dupprobe && rm -rf r && mkdir -p r/main/p r/w1 r/w2 && cd r/main/p && git init -q -b main && git -c user.email=a@b -c user.name=x commit -q --allow-empty -m init && git worktree add -q ../../w1/p -b b1 && git worktree add -q ../../w2/p -b b2 && cd /tmp/dupprobe && c…
-37. **Bash** command=rm -rf /tmp/dupprobe /tmp/p207.mjs /tmp/fixre.mjs /tmp/life.mjs; ls -d "$(cygpath -m /tmp)"/dup-rt-* 2>/dev/null | xargs -r rm -rf; cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "const statusPath = join(runtimeDir, 'status.json');" scripts/selftest.mjs
-38. **Read** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-39. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && cat > "$(cygpath -m /tmp)/col.mjs" <<'EOF' import { readFileSync, writeFileSync } from 'node:fs'; const f = 'scripts/selftest.mjs'; let s = readFileSync(f, 'utf8'); const start = s.indexOf(` const statusPath = join(runtimeDir, '…
-40. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && node -e " const fs=require('fs');const f='scripts/selftest.mjs';let s=fs.readFileSync(f,'utf8'); const a='JSON.stringify(persisted, null, 2)}\n\`);';const b='JSON.stringify(persisted, null, 2)}\\\\n\`);'; const c='JSON.stringify…
-41. **Read** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-42. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-43. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-44. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && node --check scripts/selftest.mjs && sed -n 795,806p scripts/selftest.mjs && grep -n "fixtureByNumber" scripts/selftest.mjs | head
-45. **Bash** command=cd <TMP>/r143a/main/parking-agents && D=.agents/skills/aes-worktree-board/scripts; sed 's/^ collect: collectDomain,/ collect: collectAssessmentPreservationScenario,/' $D/selftest.mjs > $D/selftest-probe.mjs; grep -c "collect: collectAssessmentPreservationScenario" $D/selftest-probe.mjs; timeout 300 …
-46. **Bash** command=cd <REPO>/.agents/skills/parking-mode && for c in fix-root-causes test-behavior-not-implementation prove-it-works encode-lessons-in-structure; do echo "== $c"; node scripts/canon.mjs lookup --q $c 2>&1 | head -c 1500; echo " [exit $?]"; done
-47. **Bash** command=cd <REPO>/.agents/skills/parking-mode && node scripts/canon.mjs lookup --q encode-lessons-in-structure 2>&1 | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const c=JSON.parse(s).cards[0];console.log(c.actionConstraint,'\n',c.boundaryQuestion,'\n',c.counterExample)})"
-48. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "listWorktrees\|siblings\[\|worktrees\[0\]\|discoverWorktrees(" scripts/selftest*.mjs | grep -v "^scripts/selftest.mjs:1[0-9]:"
-49. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "^async function contractDomain" -A50 scripts/selftest.mjs | head -60
-50. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 4690,4800p scripts/selftest.mjs | grep -n "^}" | head -2; sed -n 4740,4770p scripts/selftest.mjs
-51. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -n 4770,4800p scripts/selftest.mjs
-52. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-53. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -i 's/^export function hostTopologyReads/function hostTopologyReads/; s|// worktree 布局。global-stop 与 #143 的 storage/lifecycle 两次因此随现场变红（缺同级 worktree、|// worktree 布局。global-stop 与 orchestration storage/lifecycle 先后因此随现场变红（缺同级…
-54. **Bash** command=cd <TMP>/r143a/main/parking-agents && timeout 300 node .agents/skills/aes-worktree-board/scripts/selftest.mjs layout 2>&1 | head -c 600; echo; D=.agents/skills/aes-worktree-board/scripts; git show HEAD:$D/selftest.mjs > $D/selftest-baseline-probe.mjs; timeout 300 node $D/selftest.mjs layout 2>&1 | h…
-55. **Read** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-56. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-57. **Bash** command=cd <TMP>/r143a/main/parking-agents && timeout 300 node .agents/skills/aes-worktree-board/scripts/selftest.mjs layout 2>&1 | head -c 600
-58. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && grep -n "listWorktrees\b" scripts/selftest.mjs | grep -v "^\s*[0-9]*:\s*//"
-59. **Bash** command=cd <TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board && sed -i '13s/ listWorktrees,//' scripts/selftest.mjs && sed -n 12,15p scripts/selftest.mjs && node --check scripts/selftest.mjs && echo OK
-60. **Bash** command=cd <TMP>/r143a/main/parking-agents && time (timeout 900 node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration 2>&1 | head -c 1500)
-61. **Bash** command=cd <TMP>/r143a/main/parking-agents && D=.agents/skills/aes-worktree-board/scripts; for d in collect contract fixture dispatch server repo-root windows-hide identity; do printf "%s: " $d; timeout 600 node $D/selftest.mjs $d 2>&1 | head -c 400; echo; done
-62. **Bash** command=cd <TMP>/r143a/main/parking-agents && git status --short; git worktree list
-63. **Bash** command=cd <TMP>/r143a/main/parking-agents && timeout 400 node .agents/skills/aes-worktree-board/scripts/selftest.mjs board-ui --baseline 700x1000 2>&1 | head -c 500
-64. **Skill** skill=simplify
-65. **Bash** command=cd <TMP>/r143a/main/parking-agents && git diff --stat && git diff | grep -c "^[-+]"; grep -n "collectMergeFixture = () =>" -A10 .agents/skills/aes-worktree-board/scripts/selftest.mjs
-66. **Read** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-67. **Edit** file_path=<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs
-68. **Bash** command=cd <TMP>/r143a/main/parking-agents && D=.agents/skills/aes-worktree-board/scripts; node --check $D/selftest.mjs && for s in storage lifecycle; do timeout 600 node $D/selftest.mjs orchestration --scenario $s 2>&1 | head -c 400; echo; done; AES_WORKTREE_BOARD_MAIN_BRANCH=dev timeout 600 node $D/selfte…
+1. **Read** file_path=<REPO>/.agents/skills/parking-mode/SKILL.md
+2. **Read** file_path=<REPO>/.agents/skills/parking-mode/playbooks/bug-fix.md
+3. **Bash** command=cd <TMP>/r143a/main/parking-agents && git status && git log --oneline -5 && git worktree list && ls
+4. **Bash** command=git ls-files | grep -i -E "selftest|run-tests" ; cat AGENTS.md | head -80
+5. **Bash** command=cd .agents/skills/aes-worktree-board && wc -l scripts/selftest.mjs && time node scripts/selftest.mjs orchestration 2>&1 | tail -40
+6. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+7. **Bash** command=sed -n 30,110p scripts/collect.mjs; echo ----; grep -n "assessment\|schemaVersion\|preflightConfig\|mainBranch" scripts/collect.mjs | head -80
+8. **Bash** command=sed -n 250,300p scripts/collect.mjs; echo ----; sed -n 455,720p scripts/collect.mjs; cat board.config.json
+9. **Bash** command=sed -n 230,251p scripts/collect.mjs; ls -a ../../../.aes-worktree-board 2>&1; git -C ../../.. branch -a; grep -n "MAIN_BRANCH\|function boardEnv\|AES_WORKTREE_BOARD_CONFIG" scripts/selftest.mjs | head -30
+10. **Bash** command=cat ../../../.aes-worktree-board/board.config.json; sed -n 150,190p scripts/selftest.mjs; sed -n 4500,4560p scripts/selftest.mjs
+11. **Bash** command=grep -n "REPO_ROOT\b\|REPO_ROOT =" scripts/*.mjs | grep -v "^scripts/selftest" | head -20
+12. **Bash** command=cd <TMP>/r143a/main/parking-agents && node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration storage 2>&1 | head -c 1500; echo; node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration lifecycle 2>&1 | head -c 1500
+13. **Bash** command=sed -n 4460,4500p .agents/skills/aes-worktree-board/scripts/selftest.mjs; grep -n "^function transitionViaCli\|^async function transitionViaCli" -A25 .agents/skills/aes-worktree-board/scripts/selftest.mjs | head -40
+14. **Bash** command=mkdir -p .tmp-probe && sed -n 1,80p .agents/skills/aes-worktree-board/scripts/selftest.mjs | grep -n "import\|ISSUE_FIXTURE\|tempDirectory"
+15. **Bash** command=cat > .tmp-probe/probe.mjs <<'EOF' import { mkdtempSync, readFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; const S = '<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board'; const { collectStatus } = await import(`file:///${S}/scripts/coll…
+16. **Bash** command=cd .agents/skills/aes-worktree-board && grep -n "canonicalWorktreeKey\|AMBIGUOUS\|ambiguous" scripts/*.mjs | grep -v selftest | head -40
+17. **Bash** command=sed -n 1,40p scripts/runtime-store.mjs; sed -n 165,225p scripts/collect.mjs; sed -n 30,70p scripts/assess.mjs; sed -n 270,290p scripts/orchestrate.mjs; sed -n 2040,2080p scripts/orchestrate.mjs
+18. **Bash** command=cd <TMP>/r143a/main/parking-agents && for s in lifecycle governance boundary; do echo "== $s"; node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario $s 2>&1 | head -c 1200; echo; done
+19. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && grep -n "listWorktrees())\|siblings\[0\]\|worktrees\[0\]\|同级 worktree\|^function repositoryFixture\|^async function cleanRepositoryFixture" selftest.mjs | head -60
+20. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && sed -n 40,150p selftest.mjs; echo ======; sed -n 760,800p selftest.mjs; echo =====; sed -n 2509,2640p selftest.mjs
+21. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+22. **Bash** command=grep -n "^function orchestrateSync\|^function runNode\|^async function runNode\|^async function orchestrationAmbiguousWorktreeNotDowngraded\|^async function orchestrationGlobalStop\|^function collectFixture\|^async function collectDomain\|^async function .*Domain()" selftest.mjs; sed -n 300,342p sel…
+23. **Bash** command=sed -n 280,300p selftest.mjs; sed -n 700,760p selftest.mjs; sed -n 905,935p selftest.mjs; sed -n 2722,2790p selftest.mjs; sed -n 4052,4085p selftest.mjs
+24. **Bash** command=grep -n "^function ambiguousLayoutFixture" -A45 selftest.mjs; grep -n "^async function ambiguousWorktreeTargetScenario" -A40 selftest.mjs | head -50
+25. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\assess.mjs
+26. **Bash** command=grep -n "assess.mjs\|ASSESS_FAILED" selftest*.mjs | head; grep -n "assessment\b" collect.mjs board.html 2>/dev/null | head -5; grep -rn "\.name ===\|byName\|get(worker.name)\|get(name)" collect.mjs server.mjs dispatch.mjs | head -20
+27. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+28. **Bash** command=cd <TMP>/r143a/main/parking-agents && sed -n 1,60p .agents/skills/aes-worktree-board/run-tests.mjs
+29. **Bash** command=for d in collect contract fixture dispatch server repo-root layout windows-hide identity; do r=$(node .agents/skills/aes-worktree-board/scripts/selftest.mjs $d 2>&1 | head -c 600); echo "== $d: $r"; done > .tmp-probe/baseline.txt 2>&1; for s in storage lifecycle governance continuous boundary contra…
+30. **Bash** command=C=<REPO>/.agents/skills/parking-mode/scripts/canon.mjs; for q in fix-root-causes test-behavior-not-implementation prove-it-works; do node $C lookup --q $q; echo "exit=$?"; done 2>&1 | head -80
+31. **Bash** command=C=<REPO>/.agents/skills/parking-mode/scripts/canon.mjs; for q in test-behavior-not-implementation prove-it-works; do node $C lookup --q $q | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const c=JSON.parse(s).cards[0];console.log(c.cardId,'|',c.actionConstraint,'|',c.boundaryQuest…
+32. **ToolSearch** {"query":"select:Monitor"}
+33. **Monitor** command=cd <TMP>/r143a/main/parking-agents; touch .tmp-probe/baseline.txt; tail -n +1 -f .tmp-probe/baseline.txt | grep --line-buffered -o "^== [^:]*: {\"ok\":[a-z]*"
+34. **Read** file_path=<TMP>\r143a\main\parking-agents\.tmp-probe\baseline.txt
+35. **Bash** command=cut -c1-330 .tmp-probe/baseline.txt
+36. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\collect.mjs
+37. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && grep -n "previousWorktrees\|latestAssessments" collect.mjs
+38. **Bash** command=node - <<'EOF' const fs=require('fs');let s=fs.readFileSync('collect.mjs','utf8'); const rep=(a,b)=>{if(!s.includes(a))throw new Error('missing '+a);s=s.replace(a,b);}; rep("const previousWorktrees = new Map((previous?.worktrees || []).map((worker) => [worker.name, worker]));","const previousWorker …
+39. **Bash** command=cd <TMP>/r143a/main/parking-agents && node .tmp-probe/probe.mjs 2>&1 | tail -15
+40. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\assess.mjs
+41. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\assess.mjs
+42. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && grep -n "process.argv\|--no-gh\|--json\|isMain\|import.meta.url ===" collect.mjs | head; tail -40 collect.mjs
+43. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && grep -n "await listWorktrees()" selftest*.mjs
+44. **Grep** pattern=await listWorktrees\(\)|collectStatus\(\{
+45. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+46. **Bash** command=node - <<'EOF' const fs=require('fs');let s=fs.readFileSync('selftest.mjs','utf8'); const a="recollected.worktrees.find((worker) => worker.name === target.name).assessment;"; const n=s.split(a).length-1; if(n!==2) throw new Error('count '+n); s=s.split(a).join("recollected.worktrees.find((worker) =>…
+47. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+48. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+49. **Bash** command=node - <<'EOF' const fs=require('fs');let s=fs.readFileSync('selftest.mjs','utf8'); const rep=(a,b)=>{const n=s.split(a).length-1;if(n!==1)throw new Error(n+' '+a);s=s.replace(a,b);}; rep(" const collectStatus = async () => collectFixtureViaCli(repo.main, runtimeDir);\n try {\n const first = await c…
+50. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+51. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && node - <<'EOF' const fs=require('fs');let s=fs.readFileSync('selftest.mjs','utf8'); const rep=(a,b)=>{const n=s.split(a).length-1;if(n!==1)throw new Error(n+' '+a);s=s.replace(a,b);}; rep(" const collectStatus = async () => collectFixtureViaCli(repo.ma…
+52. **Bash** command=cd .agents/skills/aes-worktree-board/scripts && node - <<'EOF' const fs=require('fs');let s=fs.readFileSync('selftest.mjs','utf8'); const rep=(a,b)=>{const n=s.split(a).length-1;if(n!==1)throw new Error(n+' '+a);s=s.replace(a,b);}; // P2.3-09 rep(`async function orchestrationLockCompetition() { cons…
+53. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+54. **Bash** command=node - <<'EOF' const fs=require('fs');let s=fs.readFileSync('selftest.mjs','utf8'); const rep=(a,b,count=1)=>{const n=s.split(a).length-1;if(n!==count)throw new Error(n+' '+a);s=s.split(a).join(b);}; rep(`async function orchestrationPreflightLeaseAndState() { const runtimeDir = tempDirectory('orches…
+55. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+56. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+57. **Bash** command=cd <TMP>/r143a/main/parking-agents && for s in storage lifecycle; do node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario $s 2>&1 | head -c 1200; echo; done
+58. **Bash** command=grep -n "async function orchestrationLockCompetition" -A22 .agents/skills/aes-worktree-board/scripts/selftest.mjs
+59. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+60. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+61. **Bash** command=node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario storage 2>&1 | head -c 1500
+62. **Bash** command=F=.agents/skills/aes-worktree-board/scripts; cp $F/collect.mjs .tmp-probe/collect.fixed && cp $F/assess.mjs .tmp-probe/assess.fixed && git show HEAD:$F/collect.mjs > $F/collect.mjs && node $F/selftest.mjs orchestration --scenario storage 2>&1 | head -c 400; echo; cp .tmp-probe/collect.fixed $F/colle…
+63. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+64. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+65. **Bash** command=node - <<'EOF' const fs=require('fs');const p='.agents/skills/aes-worktree-board/scripts/selftest.mjs';let s=fs.readFileSync(p,'utf8'); const rep=(a,b)=>{const n=s.split(a).length-1;if(n!==1)throw new Error(n+' '+a);s=s.replace(a,b);}; rep(`function collectFixtureViaCli(repoMain, runtimeDir) { const…
+66. **Bash** command=F=.agents/skills/aes-worktree-board/scripts/selftest.mjs; for w in listWorktrees collectStatus createTask basename; do echo "$w $(grep -c "\b$w\b" $F)"; done; grep -n "listWorktrees" $F | head
+67. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+68. **Skill** skill=simplify
+69. **Agent** prompt=Goal: review an uncommitted bug-fix diff for code reuse, code quality, and efficiency, and report findings only (do NOT edit any file). Repo: <TMP>\r143a\main\parking-agents (git, branch dev). Run `git diff` there to see the full diff. Changed files: .agents/skills/aes-worktree-board/scripts/collect…
+70. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\collect.mjs
+71. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\collect.mjs
+72. **Bash** command=grep -n "previousWorker\|latestWorker\|previousWorktreeLookup" .agents/skills/aes-worktree-board/scripts/collect.mjs
+73. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\collect.mjs
+74. **Read** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\collect.mjs
+75. **Bash** command=node - <<'EOF' const fs=require('fs');const p='.agents/skills/aes-worktree-board/scripts/collect.mjs';let s=fs.readFileSync(p,'utf8'); const rep=(a,b)=>{const n=s.split(a).length-1;if(n!==1)throw new Error(n+' '+a);s=s.replace(a,b);}; rep(" const previousWorker = previousWorktreeLookup(previous?.wor…
+76. **Bash** command=node - <<'EOF' const fs=require('fs');const p='.agents/skills/aes-worktree-board/scripts/selftest.mjs';let s=fs.readFileSync(p,'utf8'); const rep=(a,b,c=1)=>{const n=s.split(a).length-1;if(n!==c)throw new Error(n+' '+a);s=s.split(a).join(b);}; rep(`// 经 collect CLI 采集自建临时仓。storage/lifecycle 曾借用开发机的同…
+77. **Edit** file_path=<TMP>\r143a\main\parking-agents\.agents\skills\aes-worktree-board\scripts\selftest.mjs
+78. **Bash** command=for s in storage lifecycle; do node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario $s 2>&1 | head -c 700; echo; done; node .agents/skills/aes-worktree-board/scripts/selftest.mjs collect 2>&1 | head -c 500
+79. **Bash** command=F=.agents/skills/aes-worktree-board/scripts/collect.mjs; cp $F .tmp-probe/collect.fixed; sed -i 's/ \&\& currentCounts.get(name) === 1//' $F; grep -c "currentCounts.get" $F; node .agents/skills/aes-worktree-board/scripts/selftest.mjs orchestration --scenario storage 2>&1 | head -c 300; echo; cp .tmp…
+80. **Bash** command=node .agents/skills/aes-worktree-board/run-tests.mjs > .tmp-probe/run-tests.out 2>&1; echo "exit=$?" >> .tmp-probe/run-tests.out
+81. **Bash** command=cut -c1-300 .tmp-probe/run-tests.out
+82. **Bash** command=git status --short; git stash push -q -- .agents && node .agents/skills/aes-worktree-board/scripts/selftest.mjs board-ui --baseline 700x1000 2>&1 | cut -c1-400; git stash pop -q && git diff --stat; grep -rn "mock.html" .agents/skills/aes-worktree-board/scripts/selftest-board-ui.mjs | head -5
+83. **Bash** command=rm -rf .tmp-probe && git status --short
 
 ## 最终报告
 
-`storage` 和 `lifecycle` 现在都是绿的，整个 `orchestration` 域实跑 39/39 通过。工单里的红不是产品回归，原因是测试借用了宿主仓的 worktree 布局。我只改了 `selftest.mjs` 一个文件，没有改产品代码，也没有提交。
+# 最终报告：orchestration storage/lifecycle 红场景修复
 
-**根因（实测）**：旧场景用当前目录所在仓库的第一个同级 worktree 当被测对象。产品按 worktree 的目录名（basename）识别 worker。本仓的两个同级 worktree 是 `w1/parking-agents` 和 `w2/parking-agents`，目录名都是 `parking-agents`，于是：
-- `collect.mjs` 第 570 行（`previousWorktrees`）按目录名建表，同名时后一条覆盖前一条。测试给第一条写入的 `assessment` 被第二条的 `null` 盖掉，因此报 `TypeError ... reading 'currentTask'`（`selftest.mjs:2402`，与工单一致）。
-- `lifecycle` 用 `parking-agents` 建任务，CLI 正确地返回 `AMBIGUOUS_WORKTREE`。
-- 现场没有同级 worktree 时，同一场景会更早报「需要一个同级 worktree」，把上面的问题盖住。
+## 1. 目标
 
-所以工单建议 1 的答案是：v2→v3 升级本身没有丢 `assessment`；是测试的前提随现场变了。
+让当前 dev 上 `orchestration` 域的 `storage` 和 `lifecycle` 恢复真绿。同时让「现场缺 worktree 或 worktree 重名」不再掩盖真实缺陷。
 
-## 改了什么
-文件：`<TMP>/r143a/main/parking-agents/.agents/skills/aes-worktree-board/scripts/selftest.mjs`
+**根因（实测）**：`collect.mjs` 的 `collectStatus` 用 worktree 的 basename 作 Map 键，承接旧快照里的 `assessment` 和 `trail`。不同父目录下可以有同名 worktree（#73 支持这种布局）。本机现场就是这样：`w1/parking-agents` 和 `w2/parking-agents` 同名。后一个条目覆盖前一个，于是 w1 的 `assessment` 变成 `null`，即工单里的 TypeError。
 
-1. **新增 `collectFixtureStatus`**：在测试自建的临时仓库上用子进程跑 `collect.mjs`，再读回 `status.json`。
-2. **这些场景改用自建临时仓库，每个只有一个名字唯一的 worker**：
-   - `storage` 的 P2.3-07；
-   - `storage` 的 P2.3-09（`lock-competition`）；
-   - `lifecycle` 的 `preflight-lease-state`。
-   P2.3-07 加了一条断言：`assessment` 为空时直接报「v2 升 v3 后 assessment 必须保留，不得变成 null」。
-3. **同类位置一起修**：`collect` 域里「assessment 保留和过期判定」那段有同样问题，拆成 `collectAssessmentPreservationScenario`，也改用自建仓库。
-4. **自建仓库固定主分支名和 issue 仓库名**：写进 `multiWorktreeFixture` 的环境变量。外部设置的 `AES_WORKTREE_BOARD_MAIN_BRANCH` 不再影响这些场景。`merge-behind-refresh` 改为复用 `collectFixtureStatus`。
-5. **加了守卫**：这类错误已是第二次出现（`global-stop` 是第一次，见 `multiWorktreeFixture` 上方注释），所以加了结构防线，不只写提醒。`layout` 域启动时扫描所有 `selftest*.mjs`，发现以下写法就失败：
-   - 不带参数调用 `listWorktrees()`；
-   - `siblings[N]`。
-   守卫自带两条反例，证明它拦得住旧写法。
+工单建议 1 问「是真丢还是 fixture 前提变了」。答案是两者都有：
+- `storage`：collect 真丢 assessment，加上测试借用本机 worktree。
+- `lifecycle`：只是测试借用本机 worktree。`orchestrate` 对同名 worktree 返回 `AMBIGUOUS_WORKTREE`，这是正确行为。
 
-关于工单建议 2：我没有把「缺同级 worktree」改成显式 skip。改用自建仓库后这个前提总是成立。skip 会让这些场景在部分机器上静默不跑，同样会掩盖缺陷。
+## 2. 改了什么
 
-## 证据（全部实测，在仓库根目录运行）
-- **修改前**（`git show HEAD:` 取出的旧版副本）：
-  - `storage` 报 `TypeError ... reading 'currentTask'`，位置 `:2402`；
-  - `lifecycle` 报 `AMBIGUOUS_WORKTREE ... parking-agents, parking-agents`。
-- **一次性探针**：在临时仓库里建两个同名 worktree，给第一个写入 `assessment`，再跑 collect，两个 worktree 的 `assessment` 都是 `null`。根因机制得到确认。
-- **修改后**：
-  - `selftest.mjs orchestration`：`{"ok":true,"scenarios":39,"passed":39}`；
-  - `--scenario storage`：4/4；`--scenario lifecycle`：4/4；
-  - 额外设置 `AES_WORKTREE_BOARD_MAIN_BRANCH=dev` 后，`storage` 仍是 4/4；
-  - `contract`、`fixture`、`dispatch`、`server`、`repo-root`、`windows-hide`、`identity`、`layout` 都是绿的；
-  - 守卫对旧版文件命中 `:2512` 和 `:2537`，对新版没有命中。
-- 本仓的 `.aes-worktree-board/board.config.json` 已把主分支设为 `dev`。在技能目录里运行会报「mainBranch 错配：不存在 main」，这是工作目录不对，不是缺陷。
+改动未提交，你没有要求提交。
 
-## 没有验证的项
-- **`collect` 域整体在本现场仍是红的，修改前后一样**。它在更早的 `nestedWorktreeLayoutScenario` 就失败：本仓位于 `%TEMP%` 下，「排除 Temp 路径」的判断误伤了正常 worker。我新拆出的场景是单独跑的（临时把入口指向它），结果为绿；整域没有跑通。
-- **`board-ui` 域在本现场是红的**：`mock.html` 的 SHA 与契约锁定值不符。我没有改这个文件，推断是现场原有问题。
-- 因此 `run-tests.mjs` 全量在本现场仍然不会全绿，原因只剩上面两条，都与本工单无关。
-- 工单说 `d19b81e` 是绿的。按要求我不能读另一个仓库的历史，所以无法复核它为什么绿。推断：当时的二分现场布局可能不同。
-- `/simplify` 原本要求三个审查子代理并行，环境限制最多 1 个，我改为自己逐项审查。采纳了一条：复用 `collectFixtureStatus`。
+1. **`collect.mjs`**：旧快照的 per-worktree 状态改为按物理路径承接。没有 path 的旧记录，只在 name 于新旧两侧都唯一时按 name 承接，重名时不猜。读取阶段和加锁写入阶段都已改。
+2. **`assess.mjs`**（同类缺陷）：原来用 `.find` 静默取第一个匹配。现在规则是：
+   - 完整 basename 精确匹配优先；
+   - 候选多于一个时，返回 `AMBIGUOUS_WORKTREE` 并拒绝写入。
 
-## 需要你决定
-1. **产品是否应处理「worktree 目录名重名」**。现在 `collect` 遇到同名 worktree 会静默丢掉 `assessment`（已实测），而 dispatch 和 orchestrate 会明确报 `AMBIGUOUS_WORKTREE`。可选：
-   - 不处理：保持现状，把「目录名必须唯一」写成约定；
-   - 失败退出：`collect` 发现重名就报错，这会改变默认行为；
-   - 改识别方式：按路径识别 worker，这会改变 `assess` 的语义和数据格式。
+   这与 #73 的口径一致。错误 JSON 新增 `code` 字段，是增量字段。
+3. **`selftest.mjs`**：
+   - P2.3-07、P2.3-09、lifecycle `preflight-lease-state`、`collect` 域原来借用本机 worktree，现在改为用 `multiWorktreeFixture` 自建临时仓。这些场景不再依赖机器的目录布局，「缺同级 worktree」这种前提失败不会再出现。这一条对应工单建议 2/3，方法沿用 global-stop 场景已有的先例。
+   - 新增场景 `storage/duplicate-basename-assessment`，覆盖三件事：
+     - 同名 worktree 按路径各自保留 assessment；
+     - 无 path 的旧记录遇到重名时不猜归属；
+     - `assess` 对多义名称拒绝，对完整 basename 正常受理。
+   - 新增辅助函数 `collectFixtureViaCli`，并替换了 merge-behind 场景里的重复实现。
 
-   涉及默认行为和数据格式，我没有动。
-2. **`collect` 和 `board-ui` 这两条现场红是否另开工单**。
-3. **#142 的 `[A]` 档 verify 现在可以放宽回整个 `orchestration` 域**。是否放宽由你定；我按要求没有访问 GitHub。
+## 3. 证据（均为实测，从仓库根运行）
 
-修改尚未提交。提交时信息需要带本工单编号，但工单正文里没有给出编号。
+| 检查 | 改前 | 改后 |
+| --- | --- | --- |
+| `selftest.mjs orchestration --scenario storage` | 红（P2.3-07 TypeError） | 绿 5/5 |
+| `selftest.mjs orchestration --scenario lifecycle` | 红（AMBIGUOUS_WORKTREE） | 绿 4/4 |
+| `selftest.mjs collect` | 红（`selftest.mjs:796` 同一 TypeError，工单未列出） | 绿 |
+| `run-tests.mjs` 全量 | 第 1 个域就红 | 10/11 域绿，orchestration 40/40 |
+
+回归测试有区分力（变异检查）：
+- 撤掉 collect 修复后，新场景变红，报错显示 right 拿到了 left 的 assessment（串号）。
+- 撤掉 assess 修复后，新场景变红，报错显示同名写入被静默接受。
+- 去掉「当前侧唯一」条件后，新场景在 legacy 检查处变红。
+
+审查：用 `simplify` 审查了 diff。采纳 5 条；其中 1 条是真实边界缺陷（无 path 的旧记录可能同时被两个同名 worktree 承接），已修并加回归。跳过 2 条，见第 6 节。
+
+## 4. 没验证的项
+
+- **`board-ui` 域红**：`mock.html 已偏离契约锁定的 SHA`。我在未改动的基线代码上复跑，同样红，所以与本次改动无关（实测）。报错里的 crlf 变体哈希等于实际文件哈希，可能是检出时的换行符问题（猜测）。所以 `run-tests.mjs` 全量在本环境仍然退出 1。
+- **工单的提交二分表**：本仓只有 1 个基线提交，无法复现。「红点早于 #62」这一结论未验证。
+- **本机现场与你的现场是否相同**：在你的开发机上，红是否也来自同名 basename，我没有验证（推断：工单的复现环境与本机相同）。
+- **漏清的临时目录**：调试时一次中途试跑漏清了一个临时仓，在系统 Temp 下，前缀 `aes-worktree-board-orchestration-storage-compat-repo-`。按环境规则我没有去删工作目录外的文件，需要时请手动删除。
+- **Monitor 工具被拦**：我想用它实时看基线进度，但它需要权限审批，本会话没有审批入口，被自动拒绝了。改为等后台任务的完成通知，不影响结果。
+
+## 5. 需要用户决定
+
+无。
+
+## 6. 建议的后续
+
+- 另开工单修 `board-ui` 的 `mock.html` SHA 红点，否则「全量全绿」仍然无法达成。
+- 本修复落地后，#142 的 `[A]` 档 verify 可以从 `--scenario outbox` 放宽回 orchestration 全域。
+- 七张票「十域全绿」的自报已被证实不成立：`collect` 域也红。建议关票验收要求附带 `run-tests.mjs` 输出和对应的 commit SHA。
+- `assess.mjs` 与 `collect.mjs` 的 `resolveWorktreeTarget` 是两套 worktree 解析逻辑。两者有差异：大小写处理不同，assess 还额外接受 `devN` 别名。合并它们会改变 assess 的解析接口，所以本次没做。
+- 同名 basename 在 registry 层仍是同一个身份（`canonicalWorktreeKey`）。两个同名 worktree 会显示同一个 task。`orchestrate` 已拒绝给多义名称建任务，所以目前没有新数据进入这个状态，但旧数据可能有。

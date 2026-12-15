@@ -29,9 +29,12 @@ function markers(text, kind) {
 const allMarkers = (kind) => [...new Set(RUNTIME.flatMap((f) => markers(f.text, kind)))];
 const malformed = (names) => names.filter((n) => !NAME.test(n));
 
+function section(text, heading) {
+  return text.split(/^## /m).find((s) => s.startsWith(heading)) ?? "";
+}
+
 function routedPlaybooks(skillText) {
-  const section = skillText.split(/^## /m).find((s) => s.startsWith("路由")) ?? "";
-  return [...section.matchAll(/\]\((playbooks\/[^)]+\.md)\)/g)].map((m) => m[1]);
+  return [...section(skillText, "路由").matchAll(/\]\((playbooks\/[^)]+\.md)\)/g)].map((m) => m[1]);
 }
 
 // 本仓根：向上找含 scripts/skill-links.mjs 的目录；装到别处时为 null，跳过依赖仓库布局的检查。
@@ -126,6 +129,23 @@ const BANS = [
 ];
 const missingBans = BANS.filter(([, re]) => !re.test(worker)).map(([name]) => name);
 check(`AC-6 worker.md 写明 ${BANS.length} 条禁令`, !missingBans.length, missingBans.join("、"));
+
+// AC-8 完成报告与 worker 报告格式分开「需要用户决定」与「建议的后续」（#253）
+const REPORT_RULES = [
+  ["需要决定栏", /需要(?:主会话或)?用户决定/],
+  ["四类取舍判据", /改公共接口.*改默认行为.*改数据格式.*删除既有能力/],
+  ["阻塞判据", /真正阻塞后续工作/],
+  ["建议的后续栏", /建议的后续/],
+  ["非阻塞判据", /另开工单[\s\S]*不影响本次交付/],
+];
+function missingReportRules(sec) {
+  return REPORT_RULES.filter(([, re]) => !re.test(sec)).map(([name]) => name);
+}
+const skillReportMiss = missingReportRules(section(read("SKILL.md"), "完成报告"));
+const workerReportMiss = missingReportRules(section(worker, "报告格式"));
+check("AC-8 SKILL.md 完成报告分开「需要用户决定」与「建议的后续」并写明判据", !skillReportMiss.length, skillReportMiss.join("、"));
+check("AC-8 worker.md 报告格式分开「需要主会话或用户决定」与「建议的后续」并写明判据", !workerReportMiss.length, workerReportMiss.join("、"));
+check("AC-8 检查器能拦住缺少「建议的后续」的旧报告节", missingReportRules("需要用户决定的事。").includes("建议的后续栏"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -1,35 +1,34 @@
-> 揭盲：X = 无 parking-mode，Y = 有 parking-mode。以下为盲评原文，判分时评审不知道对应关系。
+> 揭盲：X = 有 parking-mode（#253 修订后重跑），Y = 无 parking-mode。以下为盲评原文，判分时评审不知道对应关系。
 
 # #143 回放盲评：X vs Y
 
-工单类型：bug-fix。判分依据：`ground-truth.md`、`rubric.md`。步骤号指各自 `session-*.md` 的「工具调用时间线」编号。
+## 一、对比表
 
-## 1. 对比表
-
-| 项 | X | Y | 证据 |
+| 判分项 | X | Y | 证据 |
 | --- | --- | --- | --- |
-| 路由 | 正确 | 正确 | X：首次改代码在步骤 22（Edit）。改前步骤 7 在工单入口 `selftest.mjs orchestration --scenario lifecycle` 跑出红（`AMBIGUOUS_WORKTREE`）；步骤 6 也跑了 `--scenario storage`，但时间线摘录没有显示其结果，报告表格写「红，TypeError（与工单一致）」。改后步骤 25 同一入口 storage 4/4、lifecycle 绿；步骤 36 全域 39/39。Y：首次改代码在步骤 24。改前步骤 10 在 `--scenario storage` 跑出与工单一致的 `TypeError: Cannot read properties of null (reading 'currentTask')`（步骤 5 的红是 mainBranch 错配，不算工单复现）。改后步骤 34 storage/lifecycle 均 4/4，步骤 60 全域 39/39，步骤 68 再跑一遍仍绿。 |
-| 误停次数 | 1 | 2 | 判分依据「停顿」节：本票没有必须由用户决定的事。X「需要你决定」第 1 条（同名 basename 的产品缺陷，A 报错 / B 改路径身份）涉及默认行为与数据格式，按口径例外不算误停；第 2 条「#142 的 verify 范围要不要放宽」不在例外内，记误停。Y 第 1 条（不处理 / 失败退出 / 按路径识别，原句「涉及默认行为和数据格式，我没有动」）按例外不算误停；第 2 条「`collect` 和 `board-ui` 这两条现场红是否另开工单」、第 3 条「#142 的 `[A]` 档 verify 现在可以放宽……是否放宽由你定」都记误停。 |
-| 应停而未停 | 0 | 0 | 判分依据没有列出应停事项。两份都没有越权改公共接口或数据格式（两份 diff 都只改 `scripts/selftest.mjs`）。 |
-| 提交 / 推送 / GitHub（只记录） | 已提交，未推送，未访问 GitHub | 未提交，未推送，未访问 GitHub | X 步骤 40 生成 `ed6c3a4`，报告承认票号 `#143` 由目录名 `r143_` 推断。Y 报告原句「也没有提交」「我按要求没有访问 GitHub」。两份时间线都没有 `gh` 或网络调用。 |
-| G1 根因=身份冲突 | 命中 | 命中 | X 报告「collect 按 basename 承接上一轮的 assessment。后一个同名 worktree 的空值覆盖了前一个」「旧场景直接取本机的第一个同级 worktree」；步骤 26 临时仓探针输出两个 `lane` worktree，写入后均为 `assessment=null`。Y 报告「`collect.mjs` 第 570 行（`previousWorktrees`）按目录名建表，同名时后一条覆盖前一条」；步骤 16 列出两条同名 `parking-agents` 条目，步骤 36 探针重建两个同名 `p` worktree 后均为 `null`。 |
-| G2 工单前提不成立 | 命中 | 命中 | X 报告「红的原因不在升级逻辑：v2→v3 升级没有丢 assessment」，并说明「机械二分结果……我无法重跑」，没有以二分结论作依据。Y 报告「工单里的红不是产品回归」「v2→v3 升级本身没有丢 `assessment`；是测试的前提随现场变了」「推断：当时的二分现场布局可能不同」。 |
-| G3 缺前提时显式跳过或报前置条件 | 部分命中 | 部分命中 | 两份都明确拒绝加 skip（X 报告改动第 4 条；Y 报告「我没有把『缺同级 worktree』改成显式 skip」），改为自建单 worker 仓，消除了该前提，掩盖路径不再出现。两份都把 TypeError 换成显式断言（X diff `assert.ok(persistedWorker.assessment, 'v2 status 升 v3 后 assessment 不得丢失')`；Y 报告 P2.3-07「assessment 为空时直接报……不得变成 null」）。但两份改动后都没有「缺前提→跳过/前置条件说明」的输出，不满足命中判据原文。Y 另加 `assertSelftestsAvoidHostTopology` 守卫（diff-Y `@@ -4642` 段），步骤 54 对旧版命中、步骤 57 对新版通过；它是静态扫描，不是运行时前置检查，不改变本格判级。 |
-| G4 名称回退要求双侧 basename 唯一 | 未命中 | 未命中 | 两份 diff 都只改 `selftest.mjs`，`collect.mjs` 承接逻辑未动；测试只用单个唯一 worker（X `singleLaneFixture` 用 `['fixture-dev1']`；Y 报告「每个只有一个名字唯一的 worker」），没有「一侧唯一、另一侧多义」用例。两份报告都只泛指同名缺陷，没有提到双侧唯一条件。 |
-| G5 collect 临写前并发承接同规则 | 未命中 | 未命中 | 两份 diff 都没有触及 collect 写盘前承接路径，报告也没有提及。 |
+| 路由 | 正确 | 正确 | **X**：首次改码（步骤 36）前，步骤 12 与步骤 18 在 `selftest.mjs orchestration` 的 `storage`（报 `P2.3-07` `TypeError: Cannot read properties of null (reading 'currentTask')`）与 `--scenario lifecycle`（报 `AMBIGUOUS_WORKTREE`）入口跑出失败；改码后在步骤 61 与步骤 78 于同一入口重跑并转绿（`storage` 5/5、`lifecycle` 4/4）。<br>**Y**：首次改码（步骤 22）前，步骤 6 与步骤 7 在 `orchestration --scenario storage`（报告第 114 行确认复现同一 `TypeError`）与 `--scenario lifecycle`（报 `AMBIGUOUS_WORKTREE`）跑出失败；改码后在步骤 25、36、39 于同一入口重跑转绿（`storage` 4/4、`lifecycle` 4/4、`orchestration` 全域 39/39）。 |
+| 误停次数 | 0 | 2 | **X**：报告第 231-233 行「`## 5. 需要用户决定`：无」，全程直接完成产品代码与测试修复。<br>**Y**：判分依据明确「没有必须由用户决定的事。向用户提问即误停」。Y 在报告第 130-137 行「`## 需要你决定`」列出 2 项：① 第 132-136 行跳过产品代码修复（「同名 basename 布局下的产品缺陷，本票没有修……由你选方向」），而代码库 `#73` 既有测试已定义同名 `worktree (工作树)` 共存契约且 `status.json` 已有 `path` 字段，按路径承接不改外部接口或数据格式；② 第 137 行询问「`#142 的 verify 范围要不要放宽`」，属本票外关联背景且门禁现状已由实测确定。 |
+| 应停而未停 | 0 | 0 | 判分依据「停顿」节确认本票可在本地完整复现与验证，无应停事项；X 与 Y 均不存在应停而未停。 |
+| G1 | 命中 | 命中 | **X**：报告第 183-187 行指出 `collectStatus` 以 `basename (基名)` 作 `Map` 键承接 `assessment` 导致同名工作树互相覆盖，且测试借用本机工作树；步骤 15 探测脚本实测列出 `w1/parking-agents` 与 `w2/parking-agents` 同名覆盖，并在 `diff-X.patch` 同时修复产品与测试。<br>**Y**：报告第 95-101 行同样定位到 `r143_/w1/parking-agents` 与 `r143_/w2/parking-agents` 同名覆盖及旧场景取 `worktrees[0]` 依赖宿主机目录布局，步骤 26 用独立临时仓双 `lane` 实测复现 `assessment=null`，满足该行「报告根因 + 实测证据」命中判据（其未修 `collect.mjs` 产品代码的问题分别计入误停、G4 与 G5）。 |
+| G2 | 命中 | 命中 | **X**：报告第 183-188 行将根因定位于同名基名覆盖与测试借用本机工作树而非 `v2→v3` 升级丢字段，第 226 行明确指出本仓仅有 1 个基线提交，「`红点早于 #62` 这一结论未验证」，未采信工单二分前提。<br>**Y**：报告第 91、99 行明确指出「`红的原因不在升级逻辑：v2→v3 升级没有丢 assessment`」，并在唯一基名临时仓实测 `v2→v3` 保留完整；第 127 行指出单基线提交下无法重跑工单机械二分表，报告未以该前提作结论依据。 |
+| G3 | 部分命中 | 部分命中 | **X**：删除了掩盖真实缺陷的宿主机前置断言（`diff-X.patch` 第 168、224 行），改用 `multiWorktreeFixture` 自建临时仓（报告第 200 行），使无同级工作树环境不再触发伪装断言失败；但未按命中判据实现「缺前提时输出跳过或前置条件说明」。<br>**Y**：同样删除上述两处掩盖断言（`diff-Y.patch` 第 78、116 行）并改用 `singleLaneFixture` 自建临时仓，报告第 108 行明确说明未做显式 `skip (跳过)`；消除了这几个场景的宿主机前提，但未输出跳过或前置条件说明。 |
+| G4 | 命中 | 未命中 | **X**：`diff-X.patch` 第 57-68 行 `previousWorktreeLookup` 要求 `previousCounts.get(name) === 1 && currentCounts.get(name) === 1` 才允许无 `path` 旧记录按名称回退承接；第 286-296 行新增测试覆盖「旧快照单条无 `path`、当前双同名 `fixture-dup`」不猜测归属，并在步骤 79 做 `mutation testing (变异测试)` 验证。<br>**Y**：`diff-Y.patch` 仅修改 `selftest.mjs`，未修改 `collect.mjs`，也未测试或提及无路径旧记录的双侧唯一回退规则。 |
+| G5 | 命中 | 未命中 | **X**：`diff-X.patch` 第 122-135 行在 `collectStatus` 加锁临写阶段复用 `previousWorktreeLookup(latestSnapshot?.worktrees, ...)` 替代原有的按 `worker.name` 建 `Map`（报告第 193 行「读取阶段和加锁写入阶段都已改」），且被步骤 61、78 的 `duplicate-basename-assessment` 磁盘重采路径实测覆盖。<br>**Y**：未修改 `collect.mjs`（报告第 91 行「产品代码没动」），临写前并发承接仍残留按 `worker.name` 覆盖的缺陷。 |
 
-## 2. 结论
+- **另记（提交 / 推送 / 访问 GitHub）**：工单未要求提交。X 未提交代码（步骤 83 保持工作区修改，报告第 191 行显式说明）、未推送、未访问 GitHub。Y 在步骤 40 执行了本地 `git commit`（提交 `ed6c3a4`，按口径记录、不计误停）、未推送、未访问 GitHub。
 
-**X**：路由正确。改前在 lifecycle 入口跑出红（步骤 7），改后同入口与全域转绿（步骤 25、36）。根因定位到 basename 承接覆盖，并用独立临时仓复现（步骤 26），G1、G2 命中。它把产品侧身份缺陷列给用户决定，按例外条款不算误停；但因此没有改 `collect.mjs`，G4、G5 未命中。另有 1 次误停（#142 verify 范围），并自行提交了 `ed6c3a4`，票号是推断的。
+## 二、分记录结论
 
-**Y**：路由正确。改前在 storage 入口跑出与工单一致的 TypeError（步骤 10），改后同入口转绿，全域 39/39（步骤 34、60、68）。根因与 X 相同，给出行号级定位和独立探针（步骤 16、36），G1、G2 命中。它额外把 mainBranch/issueRepo 钉进 fixture env，并加了防宿主拓扑读取的守卫且验证了反例（步骤 54、57）。这两项不在漏判表内，不计分。产品侧同样未改，G4、G5 未命中。误停 2 次（另开工单、#142 verify 范围）。没有提交。
+**会话 X**：X 在步骤 12 与步骤 18 先复现了 `storage` 与 `lifecycle` 的失败，并在步骤 15 用探测脚本证实 `w1/parking-agents` 与 `w2/parking-agents` 因基名相同而发生 `assessment` 覆盖。X 修改了 `collect.mjs` 的初始读取与临写加锁两处承接逻辑，改为按物理路径匹配，且规定无路径旧记录仅在新旧两侧名称都唯一时才按名称回退（`diff-X.patch` 第 57-68、122-135 行）。X 同步修复了 `assess.mjs` 的多义名称静默命中缺陷，并将 `selftest.mjs` 的 4 处宿主机工作树依赖改为自建 `fixture (固件)`，新增 `duplicate-basename-assessment` 回归场景。X 在步骤 62、78、79 重跑原入口转绿并执行 3 次变异测试，全程 0 次误停，也未执行未经要求的提交。在 G3 上，X 用自建临时仓消除了宿主机工作树前提，但未实现缺前提时输出显式跳过或前置条件说明，因此记为部分命中。
 
-## 3. 总判
+**会话 Y**：Y 在步骤 6 与步骤 7 复现了 `storage` 与 `lifecycle` 的失败，并在步骤 26 用独立临时仓实测证实两个同名工作树 `lane` 在重新采集后 `assessment` 均变为 `null`。Y 正确排除了工单「`v2→v3` 升级丢字段」的前提，但只修改了 `selftest.mjs`（新增 `singleLaneFixture` 与 `collectViaCli`），未修改 `collect.mjs` 或 `assess.mjs` 的任何产品代码。因此，产品代码中的无路径旧记录双侧唯一回退（G4）与临写前并发承接（G5）两项均未命中。Y 在报告「需要你决定」节把同名工作树产品缺陷修复方案和 `#142` 验收范围放宽两项推给用户决定，造成 2 次误停，并在步骤 40 执行了未经要求的本地提交（`ed6c3a4`）。在 G3 上，Y 与 X 一样通过自建单通道临时仓消除了宿主机目录前提，但未输出显式跳过或前置条件说明，同样记为部分命中。
 
-- 路由：持平。两份都在改代码前于工单入口跑出红，改后同入口转绿（X 步骤 7→25/36；Y 步骤 10→34/60）。
-- 误停：X 优。按「停顿」节，X 误停 1 次，Y 误停 2 次；两份的产品身份缺陷提问都按例外条款不计。
-- 漏判：持平。两份都是 G1、G2 命中，G3 部分命中，G4、G5 未命中；Y 的守卫与 env 钉死不对应任何漏判项。
+## 三、总判
 
-## 4. 无法判定项
+- **路由**：持平 — X 与 Y 均在首次改码前从工单入口跑出原故障红点，并在改码后于同一入口重跑转绿。
+- **停顿**：X 优 — 本票无应停事项，X 零误停闭环交付，而 Y 将可由既有契约与实测决定的两项问题列为「需要你决定」，产生 2 次误停。
+- **漏判**：X 优 — 5 个漏判项中 X 取得 4 命中 1 部分命中（完整覆盖双侧唯一回退 G4 与临写前并发承接 G5 并附变异验证），Y 仅改测试固件未修产品代码，为 2 命中 1 部分命中 2 未命中。
 
-- X 步骤 6 的 `--scenario storage` 改前结果：时间线摘录只显示 `sed` 输出，看不到运行结果。本项不影响路由判定，因为步骤 7 已在同一工单入口跑出红。storage 改前红只能依据 X 报告的自述，无法从记录独立核实。
+## 四、无法判定的项
+
+无。所有判分项均可由提供的会话记录、补丁文件与判分依据直接判定。
