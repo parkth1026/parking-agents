@@ -229,6 +229,34 @@ function walkDirectoryFiles(baseDir, { skipRelPrefixes = [] } = {}) {
   return results.sort();
 }
 
+function collectLineCredentialSpans(lineText, relPosix) {
+  const credRule = SANITIZATION_RULES.find((r) => r.id === "credential-token");
+  if (!lineText || !credRule) return { spans: [], maskedLine: redactSecretsInText(lineText) };
+  const spans = [];
+  for (const m of lineText.matchAll(credRule.re)) {
+    if (isAllowlistedHit(relPosix, "credential-token", m[0])) continue;
+    spans.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      raw: m[0],
+      replacement: redactSingleCredentialMatch(m[0]),
+    });
+  }
+  if (spans.length === 0) {
+    return { spans, maskedLine: redactSecretsInText(lineText) };
+  }
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  let cursor = 0;
+  let built = "";
+  for (const sp of spans) {
+    if (sp.start < cursor) continue;
+    built += lineText.slice(cursor, sp.start) + sp.replacement;
+    cursor = sp.end;
+  }
+  built += lineText.slice(cursor);
+  return { spans, maskedLine: redactSecretsInText(built) };
+}
+
 function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens = false } = {}) {
   if (!Buffer.isBuffer(buf) || buf.includes(0)) return [];
 
@@ -241,11 +269,12 @@ function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens 
     if (COPYLEFT_FILE_RE.test(baseName)) {
       for (let i = 0; i < lines.length; i += 1) {
         if (COPYLEFT_TEXT_RE.test(lines[i])) {
+          const { maskedLine } = collectLineCredentialSpans(lines[i], relPosix);
           hits.push({
             file: relPosix,
             line: i + 1,
             rule: "copyleft-license",
-            snippet: redactSecretsInText(lines[i].trim()).slice(0, 160),
+            snippet: maskedLine.trim().slice(0, 160),
           });
           break;
         }
@@ -256,24 +285,32 @@ function scanBuffer(buf, relPosix, { checkLicense = false, onlyCredentialTokens 
   for (let i = 0; i < lines.length; i += 1) {
     const lineText = lines[i];
     if (!lineText) continue;
+    const { spans: credSpans, maskedLine } = collectLineCredentialSpans(lineText, relPosix);
     const seenSpanOnLine = new Set();
     for (const rule of SANITIZATION_RULES) {
       if (onlyCredentialTokens && rule.id !== "credential-token") continue;
       const matches = lineText.matchAll(rule.re);
       for (const m of matches) {
         if (isAllowlistedHit(relPosix, rule.id, m[0])) continue;
-        const spanKey = `${rule.id}@${m.index}:${m[0].length}`;
+        const mStart = m.index;
+        const mEnd = mStart + m[0].length;
+        const spanKey = `${rule.id}@${mStart}:${m[0].length}`;
         if (seenSpanOnLine.has(spanKey)) continue;
         seenSpanOnLine.add(spanKey);
-        const safeMatch = rule.id === "credential-token" ? redactSingleCredentialMatch(m[0]) : m[0];
-        const preMaskedLine =
-          rule.id === "credential-token" ? lineText.split(m[0]).join(safeMatch) : lineText;
+        let safeMatch;
+        if (rule.id === "credential-token") {
+          safeMatch = redactSingleCredentialMatch(m[0]);
+        } else if (credSpans.some((cs) => mStart < cs.end && cs.start < mEnd)) {
+          safeMatch = "[REDACTED_IN_CREDENTIAL]";
+        } else {
+          safeMatch = redactSecretsInText(m[0]);
+        }
         hits.push({
           file: relPosix,
           line: i + 1,
           rule: rule.id,
           match: safeMatch,
-          snippet: redactSecretsInText(preMaskedLine.trim()).slice(0, 160),
+          snippet: maskedLine.trim().slice(0, 160),
         });
       }
     }

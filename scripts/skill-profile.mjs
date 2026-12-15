@@ -37,6 +37,7 @@ import {
   computeTargetSlotDigest,
   loadExternalSourcesRegistry,
   resolveExternalWriteTargets,
+  resolveVerifiedExternalSkillCommit,
   saveExternalSourcesRegistry,
 } from "./skill-external-sources.mjs";
 import { copyBatch } from "./skill-install-batch.mjs";
@@ -463,50 +464,15 @@ export function exportProfile({
       }
       continue;
     }
-    let bareDirForVerify = null;
-    try {
-      bareDirForVerify = ensureBareRepo(record.url, { home }).bareDir;
-    } catch {
-      bareDirForVerify = null;
-    }
-    const commitMatchesSkillArtifact = (candSha, sk) => {
-      if (!COMMIT_SHA_RE.test(candSha)) return false;
-      if (!sk.artifact || !bareDirForVerify) return true;
-      try {
-        const d = computeCommitTreeDigests({
-          bareDir: bareDirForVerify,
-          commit: candSha,
-          subdir: sk.subdir ?? ".",
-        });
-        return d.artifact === sk.artifact;
-      } catch {
-        return false;
-      }
-    };
-
     const skillsByCommit = new Map();
     for (const sk of chosenSkills) {
-      const instReceipt = installedReceipts.get(sk.name)?.receipt;
-      const receiptCommit =
-        instReceipt?.source === `external:${record.id}/${sk.name}` &&
-        COMMIT_SHA_RE.test(String(instReceipt?.sourceRef ?? "").trim()) &&
-        (!sk.artifact || instReceipt?.hashes?.artifact === sk.artifact)
-          ? String(instReceipt.sourceRef).trim().toLowerCase()
-          : null;
-      const declaredSkCommit = sk.commit ? String(sk.commit).trim().toLowerCase() : null;
-      const recordCommit = record.commit ? String(record.commit).trim().toLowerCase() : null;
-      let skillCommit = "";
-      if (declaredSkCommit && commitMatchesSkillArtifact(declaredSkCommit, sk)) {
-        skillCommit = declaredSkCommit;
-      } else if (receiptCommit && commitMatchesSkillArtifact(receiptCommit, sk)) {
-        skillCommit = receiptCommit;
-      } else if (recordCommit && commitMatchesSkillArtifact(recordCommit, sk)) {
-        skillCommit = recordCommit;
-      } else {
-        skillCommit = String(declaredSkCommit || receiptCommit || recordCommit || "").trim().toLowerCase();
-      }
+      const skillCommit = String(
+        resolveVerifiedExternalSkillCommit(record, sk, { home, allowFetch: true }) ?? "",
+      )
+        .trim()
+        .toLowerCase();
       if (!COMMIT_SHA_RE.test(skillCommit)) {
-        pushExcluded(sk.name, "git", "缺少可锁定的 Git 提交版本");
+        pushExcluded(sk.name, "git", "缺少可锁定或与本地制品摘要一致的 Git 提交版本");
         continue;
       }
       let artifact = sk.artifact ?? null;

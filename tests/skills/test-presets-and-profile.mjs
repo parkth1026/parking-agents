@@ -1207,6 +1207,25 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       repoRoot,
     });
     assert.equal(presetDryAfterUpdate.ok, true);
+
+    // 7. Codex R5 #1: Re-corrupt leg-b.commit=c2 AND completely delete ~/.parking-agents/cache/tier1 (cold cache!)
+    // -> applyPreset(dryRun: true) must NOT treat missing bareDir as "verified c2"; it must select & verify receipt c1!
+    const coldReg = loadExternalSourcesRegistry({ home: homeA });
+    coldReg.sources[0].commit = c2;
+    coldReg.sources[0].skills = coldReg.sources[0].skills.map((sk) =>
+      sk.name === "leg-b" ? { ...sk, commit: c2 } : sk,
+    );
+    saveExternalSourcesRegistry(coldReg, { home: homeA });
+    rmSync(join(homeA, ".parking-agents", "cache", "tier1"), { recursive: true, force: true });
+
+    const presetDryColdCache = applyPreset({
+      id: "only-leg-b",
+      agents: ["codex"],
+      dryRun: true,
+      home: homeA,
+      repoRoot,
+    });
+    assert.equal(presetDryColdCache.ok, true);
   });
 });
 

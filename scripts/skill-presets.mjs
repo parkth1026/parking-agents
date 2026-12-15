@@ -344,7 +344,16 @@ function materializeRegisteredExternalSkill({ record, sk, home, dryRun, tempCach
   if (record.kind === "git") {
     const realCacheRoot = resolveTier1CacheRoot({ home });
     const cacheRootToUse = dryRun && !existsSync(realCacheRoot) ? tempCacheRoot : realCacheRoot;
-    const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, { home }) ?? sk.commit ?? record.commit;
+    const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, {
+      home,
+      cacheRoot: cacheRootToUse,
+      allowFetch: true,
+    });
+    if (!verifiedCommit) {
+      throw new Error(
+        `SHA-256 mismatch for external skill '${sk.name}': no candidate commit matches locked artifact ${sk.artifact}`,
+      );
+    }
     return materializeTier1Skill(
       {
         name: sk.name,

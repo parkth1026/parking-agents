@@ -887,6 +887,30 @@ test("Codex R2 #5, #8, new-risk: catches staged leading-space filenames, catches
     });
     assert.equal(r4Human.status, 1);
     assert.equal(r4Human.stderr.includes(quotedUserPw), false, "stderr must redact password even when username has single quote");
+
+    // 5. Codex R5 #2: Password matching overlapping rules (internal-domain or private-ip inside URL password slot)
+    // must NEVER leak in internal-domain.match or private-ip.match in --json output!
+    const domainAsPw = ["git", "example", "internal"].join(".");
+    const ipAsPw = ["10", "88", "99", "123"].join(".");
+    writeFileSync(
+      join(tmpGit, "skills", "third-party", "sub", "SKILL.md"),
+      [
+        "---",
+        "name: sub",
+        "description: test",
+        "---",
+        ["https://o'brien", `${domainAsPw}@example.org`].join(":"),
+        ["https://o'brien", `${ipAsPw}@example.org`].join(":"),
+      ].join("\n"),
+      "utf8",
+    );
+    const r5Json = spawnSync(process.execPath, [sanitizeScript, "--dir", tmpGit, "--json"], {
+      cwd: tmpGit,
+      encoding: "utf8",
+    });
+    assert.equal(r5Json.status, 1);
+    assert.equal(r5Json.stdout.includes(domainAsPw), false, "overlapping internal-domain.match must NOT leak URL password");
+    assert.equal(r5Json.stdout.includes(ipAsPw), false, "overlapping private-ip.match must NOT leak URL password");
   } finally {
     rmSync(tmpGit, { recursive: true, force: true });
   }

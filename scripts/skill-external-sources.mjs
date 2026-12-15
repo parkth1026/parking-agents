@@ -46,6 +46,7 @@ import {
   computeCommitTreeDigests,
   diffTier1Commits,
   extractTreeAtCommit,
+  fetchCommit,
   fetchRef,
   materializeTier1Skill,
   normalizeGitUrl,
@@ -1343,39 +1344,64 @@ export function listExternalSources({ home = userHome(), repoRoot = defaultRepoR
 
 const COMMIT_SHA_40_RE = /^[0-9a-f]{40,64}$/i;
 
-export function resolveVerifiedExternalSkillCommit(record, sk, { home = userHome(), bareDir = null } = {}) {
+export function resolveVerifiedExternalSkillCommit(
+  record,
+  sk,
+  { home = userHome(), cacheRoot = null, bareDir = null, allowFetch = false } = {},
+) {
   let effectiveBareDir = bareDir;
+  const effectiveCacheRoot = cacheRoot ? resolve(cacheRoot) : resolveTier1CacheRoot({ home });
   if (!effectiveBareDir && record?.url) {
     try {
       const normalizedUrl = normalizeGitUrl(record.url);
-      const candidateBare = join(resolveTier1CacheRoot({ home }), "git", `${sha256Hex(normalizedUrl)}.git`);
+      const candidateBare = join(effectiveCacheRoot, "git", `${sha256Hex(normalizedUrl)}.git`);
       if (existsSync(join(candidateBare, "HEAD"))) {
         effectiveBareDir = candidateBare;
+      } else if (!cacheRoot) {
+        const homeBare = join(resolveTier1CacheRoot({ home }), "git", `${sha256Hex(normalizedUrl)}.git`);
+        if (existsSync(join(homeBare, "HEAD"))) effectiveBareDir = homeBare;
       }
     } catch {
       effectiveBareDir = null;
     }
   }
 
-  const commitMatchesArtifact = (candSha) => {
-    if (!candSha || !COMMIT_SHA_40_RE.test(candSha)) return false;
-    if (!sk?.artifact || !effectiveBareDir) return true;
-    try {
-      const digests = computeCommitTreeDigests({
-        bareDir: effectiveBareDir,
-        commit: candSha,
-        subdir: sk.subdir ?? ".",
-      });
-      return digests.artifact === sk.artifact;
-    } catch {
-      return false;
+  const verifyCandidate = (candSha) => {
+    if (!candSha || !COMMIT_SHA_40_RE.test(candSha)) return "mismatch";
+    if (!sk?.artifact) return "match";
+    if (effectiveBareDir) {
+      try {
+        const digests = computeCommitTreeDigests({
+          bareDir: effectiveBareDir,
+          commit: candSha,
+          subdir: sk.subdir ?? ".",
+        });
+        return digests.artifact === sk.artifact ? "match" : "mismatch";
+      } catch {
+        // Commit object may not yet be fetched into effectiveBareDir
+      }
     }
+    if (allowFetch && record?.url) {
+      try {
+        const fetched = fetchCommit({
+          url: record.url,
+          commit: candSha,
+          cacheRoot: effectiveCacheRoot,
+          home,
+        });
+        effectiveBareDir = fetched.bareDir;
+        const digests = computeCommitTreeDigests({
+          bareDir: effectiveBareDir,
+          commit: candSha,
+          subdir: sk.subdir ?? ".",
+        });
+        return digests.artifact === sk.artifact ? "match" : "mismatch";
+      } catch {
+        return "unverified";
+      }
+    }
+    return "unverified";
   };
-
-  const declaredCommit =
-    sk?.commit && COMMIT_SHA_40_RE.test(String(sk.commit).trim())
-      ? String(sk.commit).trim().toLowerCase()
-      : null;
 
   let receiptCommit = null;
   const expectedSourceTag = `external:${record.id}/${sk.name}`;
@@ -1393,15 +1419,27 @@ export function resolveVerifiedExternalSkillCommit(record, sk, { home = userHome
     }
   }
 
+  const declaredCommit =
+    sk?.commit && COMMIT_SHA_40_RE.test(String(sk.commit).trim())
+      ? String(sk.commit).trim().toLowerCase()
+      : null;
+
   const recordCommit =
     record?.commit && COMMIT_SHA_40_RE.test(String(record.commit).trim())
       ? String(record.commit).trim().toLowerCase()
       : null;
 
-  if (declaredCommit && commitMatchesArtifact(declaredCommit)) return declaredCommit;
-  if (receiptCommit && commitMatchesArtifact(receiptCommit)) return receiptCommit;
-  if (recordCommit && commitMatchesArtifact(recordCommit)) return recordCommit;
-  return receiptCommit || declaredCommit || recordCommit || null;
+  // Prioritize receiptCommit (whose receipt binds sourceRef to sk.artifact) before potentially stale/mis-stamped fields
+  const uniqueCandidates = [...new Set([receiptCommit, declaredCommit, recordCommit].filter(Boolean))];
+  let firstUnverified = null;
+  for (const cand of uniqueCandidates) {
+    const verdict = verifyCandidate(cand);
+    if (verdict === "match") return cand;
+    if (verdict === "unverified" && firstUnverified === null) {
+      firstUnverified = cand;
+    }
+  }
+  return firstUnverified;
 }
 
 function findRegisteredSourceIndex(sources, query) {
