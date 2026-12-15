@@ -1,20 +1,87 @@
-# 第三方技能上游同步
+# 第三方技能上游同步与分层模型
 
-关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)。同步由零依赖 Node 脚本执行，不需要模型；项目级技能 `.agents/skills/upstream-skills/` 封装了新仓收纳、远端巡检与版本升级流程。当前来源（14 个）：mattpocock-skills、ui-ux-pro-max-skill、nuwa-skill、diagram-design、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor、anti-ai-writing-kit-zh、ssh-easy-link。
+关联 [Issue #212](https://github.com/parkth1026/parking-agents/issues/212)、[#238](https://github.com/parkth1026/parking-agents/issues/238)、[#259](https://github.com/parkth1026/parking-agents/issues/259)、[#264](https://github.com/parkth1026/parking-agents/issues/264)。本仓按维护责任将技能分发划分为三层，配套两个执行后端。项目级技能 `.agents/skills/upstream-skills/` 封装了分层准入判断、第 2 层新仓收纳、远端巡检与版本升级流程。
 
-## 来源接入原则
+## 三层分发模型与维护责任
 
-- **第三方技能一律走同步管线**：放进 `skills/third-party/<来源>/`，不手工复制进其他分类。手工副本会混入上游的不同版本，也绕开工具名豁免和版本记录。本地深度定制、已沉淀自有评测与安全边界的分支（如 workflow 的 `best-practice-research`）不算纯第三方，留在原分类。
+层级按**维护责任**划分，不按当前目录位置划分：
+
+| 层级 | 维护责任 | 执行后端 | 仓内真源与存储形态 |
+|---|---|---|---|
+| **第 1 层：只装不改** | 上游负责 | **拉取复制**：按锁定 commit SHA 拉取无 Blob 裸缓存、逐文件校验 SHA-256 后复制到宿主目录（`scripts/skill-tier1-fetch.mjs`）；或**委托**：上游自有安装器管理生命周期，本仓仅只读展示（如 `pstack-orca`） | 拉取档记入 `config/tier1-sources.json`，委托档记入 `config/catalog.json` 的 `delegated`；仓内不保留 `skills/third-party/<来源>/` 与 `third-party/upstream/<来源>/` 副本 |
+| **第 2 层：二开** | 本仓负责改造规则 | **入库产物复制**：固定上游 commit + 确定性改造规则 + 原件快照与发布产物双入库，`check` 校验 `产物 = f(上游, 规则)` | `config/upstream-skills.json` + `config/upstream-skills.lock.json` + `third-party/upstream/<来源>/` + `skills/third-party/<来源>/` |
+| **第 3 层：自研** | 本仓负责全部内容 | **发布清单复制**：从工作树按 `config/skill-manifest.json` 复制并写入安装回执 | `skills/<分类>/<技能>/`（孵化期在 `.agents/skills/`） |
+
+### 仓内副本保留三判据
+
+离线安装已明确排除为非判据；补丁改动处数也不是判据。仅当满足以下任一条件（或确需本仓承载第 2 层确定性改造规则以生成跨宿主可用产物）时，才在仓内保留第三方副本：
+
+1. **判据 ①（内部依赖）**：自研技能运行时或本仓核心测试实质依赖该来源，以 `config/third-party-dependencies.json` 的声明为准。
+2. **判据 ②（灾备恢复）**：上游删库或改写 Git 历史后，必须仅凭本仓历史即可完整恢复工作流。
+3. **判据 ③（许可证要求）**：许可证条款要求随仓保留特定声明文本，或反向要求移出仓内源码树（例如 `AGPL-3.0` 与本仓 `MIT` 开源分发包冲突，移至第 1 层按锁 SHA 拉取可消除传染性源码捆绑）。
+
+### 第 2 层改造规则 3 档
+
+第 2 层禁止手改受管产物，所有改造规则按规模分 3 档演进：
+
+1. **第 1 档（少量路径或安装名适配）**：使用 `config/upstream-skills.json` 现有的 `installNames`、`exclude` 与 `textPatches`。`textPatches` 强制校验精确命中次数 `count`（`scripts/upstream/adapters.mjs:18-21`），上游锚点变化立即报错阻断。
+2. **第 2 档（多段人工修改）**：使用独立 `patch` 文件队列。上下文冲突即拒绝升级，禁止模糊匹配（fuzz）与自动三方合并。该档在首个超出 `textPatches` 表达能力的来源出现时再启用实现。
+3. **第 3 档（结构转换）**：使用零依赖 Node `.mjs` 转换脚本，强制校验输入前置条件与输出文件哈希。
+
+### 晋级与回归规则
+
+- **向上晋级（独立建仓转第 1 层委托）**：当第 2 层二开需要独立测试套件，或改动超出路径修补与安装名映射边界时，独立建仓维护并发布，从本仓视角转为**第 1 层委托档**（例如 `pstack-orca` 已在 #258 退役仓内副本，并在 #263 登记为 `delegated`）。
+- **向下回归（去补丁转第 1 层拉取）**：当上游吸收了跨宿主路径兼容改动，且该来源不命中副本保留三判据时，迁出 `config/upstream-skills.json` 并删除仓内双份副本，转为**第 1 层拉取档**。
+
+## 14 个上游来源分层裁决表（#264）
+
+当前 `config/upstream-skills.json` 共纳管 14 个来源（`skills/third-party/` 1,052 文件 / 51,657 KiB，`third-party/upstream/` 996 文件 / 24,564 KiB，合计 **76,221 KiB**）。按上述规则逐源核验后：
+
+- **保留为第 2 层二开（保留副本）**：**2 个来源**（`mattpocock-skills`、`ui-ux-pro-max-skill`，合计 19,787 KiB）。
+- **裁决为第 1 层拉取（去副本）**：**12 个来源**（合计 **56,434 KiB**，将在 [#265](https://github.com/parkth1026/parking-agents/issues/265) 按每源一提交迁入 `config/tier1-sources.json` 并物理删除仓内副本）。
+- **第 1 层委托（参考基线）**：14 个同步来源均无独立自更新安装器，因此无一归入委托档；已独立成仓的 **`pstack-orca`**（`parkth1026/pstack-orca`，MIT）作为本仓首个第 1 层委托条目登记在 `config/catalog.json` 的 `delegated`。
+
+| 来源 ID | 锁定版本（Tag / Commit） | 裁决层级 | 裁决理由（对照三判据与改造规则） | 核验凭据（依赖声明 / 许可证 / 远端存续与仓内体积） |
+|---|---|---|---|---|
+| `mattpocock-skills` | `v1.3.2` (`d1478fcb140d`) | **第 2 层：二开（保留副本）** | 命中判据 ① 与 ②，且启用第 1 档改造规则（2 项 `installNames` 将 `tdd`/`teach` 映射为 `matt-tdd`/`matt-teach`，2 条 `textPatches` 修补 `implement` 与 `implement-spec` 内部调用，按 `include` 精选 27 个技能） | `runtime` 依赖 3 处（`story-workflow` 12 技能、`aes-issue-worker` 3 技能、`aes-worktree-board` 1 技能），`test` 依赖 4 处（`test-third-party-deps.mjs`、`test-installed-entries.mjs`、`package.json`、`verify-skill-installer`）；MIT；`mattpocock/skills` 远端可达且 `upToDate: true`；共 471 KiB（发布 111 文件 / 快照 82 文件） |
+| `ui-ux-pro-max-skill` | `v2.15.0` (`a38d04c3d5c2`) | **第 2 层：二开（保留副本）** | 启用第 1 档改造规则（1 条 `textPatches` 替换 11 处 Claude 插件专有路径前缀 + 1 条 `exclude` 剔除 `.coverage`）；补丁无法放弃也不宜提给上游（见下方专项裁决） | `runtime` 依赖 0 处，`test` 仅安装器通用巡检；MIT；`nextlevelbuilder/ui-ux-pro-max-skill` 远端可达且 `upToDate: true`；共 19,316 KiB（发布 7 技能 265 文件 / 快照 256 文件） |
+| `nuwa-skill` | `v2.0.2` (`1723347cb54b`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中，仅按 `paths` 选取根技能文件 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`alchaincyf/nuwa-skill` 远端可达且 `upToDate: true`；迁出可释放 243 KiB（发布 17 文件 / 快照 16 文件） |
+| `diagram-design` | `c3865e1ff9fa`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中（`aes-prototype/references/diagram.md` 仅记录移植出处，已在 `excluded` 排除运行时依赖） | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`cathrynlavery/diagram-design` 远端可达（`remoteHead: 649625125295`）；迁出可释放 12,050 KiB（发布 341 文件 / 快照 340 文件） |
+| `guizang-ppt-skill` | `93d21bf4a73a`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①② 不命中，**判据 ③ 许可证反向要求去副本**：上游为 `AGPL-3.0`，移出 MIT 仓库源码树改由用户按锁 SHA 拉取，消除许可证传染冲突 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；**AGPL-3.0**（分享包已默认剔除）；`op7418/guizang-ppt-skill` 远端可达且 `upToDate: true`；迁出可释放 12,011 KiB（发布 32 文件 / 快照 31 文件） |
+| `playwright-cli` | `v0.1.25` (`c872a33cec77`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中（自研脚本调用系统 `@playwright/cli` 命令而非加载同名技能，已在 `excluded` 登记 3 处） | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；Apache-2.0；`microsoft/playwright-cli` 远端可达（最新 tag `v0.1.26`）；迁出可释放 163 KiB（发布 13 文件 / 快照 12 文件） |
+| `shadcn` | `shadcn@4.24.1` (`a3ba5d44947e`) | **第 1 层：拉取** | 零补丁、零重命名（仅自动归一化 `openai.yml` -> `openai.yaml`，`skill-tier1-fetch.mjs` 已原生支持 `normalizeOpenaiYaml: true`）；无自研运行时依赖 | `runtime` 依赖 0 处；`test` 含 `verify-skill-installer` 与 `apps/skill-manager/test/api.test.mjs`（仅借用 `shadcn-small.png` 测图标与断链接口，属偶然测试夹具，#265 迁移时改绑自研夹具后解除）；MIT；`shadcn-ui/ui` 远端可达且 `upToDate: true`；迁出可释放 341 KiB（发布 24 文件 / 快照 23 文件） |
+| `modern-web-guidance` | `v1.0.4` (`583b65a74d80`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；Apache-2.0；`GoogleChrome/modern-web-guidance` 远端可达（最新 tag `v1.0.5`）；迁出可释放 4,272 KiB（发布 218 文件 / 快照 217 文件） |
+| `humanizer-zh` | `f4518a8eab97`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`op7418/Humanizer-zh` 远端可达且 `upToDate: true`；迁出可释放 43 KiB（发布 3 文件 / 快照 2 文件） |
+| `gh` | `v2.106.1` (`9171e63e7e60`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`cli/cli` 远端可达（最新 tag `v2.107.0`）；迁出可释放 57 KiB（发布 3 文件 / 快照 2 文件） |
+| `drawio-mcp` | `a180a6306781`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；Apache-2.0；`jgraph/drawio-mcp` 远端可达（`remoteHead: 8b465de2f3a6`）；迁出可释放 109 KiB（发布 5 文件 / 快照 4 文件） |
+| `react-doctor` | `v2.4.0` (`695e46eee203`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；Modified MIT；`millionco/react-doctor` 远端可达且 `upToDate: true`；迁出可释放 24 KiB（发布 4 文件 / 快照 3 文件） |
+| `anti-ai-writing-kit-zh` | `2586d33b702a`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中（用户自定义文件 `skill-customized.md` 的保留规则独立声明在 `config/skill-lifecycle.json`，不依赖仓内副本） | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`evelynyaxueke/anti-ai-writing-kit-zh` 远端可达且 `upToDate: true`；迁出可释放 222 KiB（发布 9 文件 / 快照 8 文件） |
+| `ssh-easy-link` | `v3.0.0` (`66e7e6f37d08`) | **第 1 层：拉取** | 零补丁、零重命名；作者自有独立仓库且无自有技能安装器（非委托档）；`rdm-cli` 仅为可选协同移交（已在 `excluded` 声明 3 处）；按锁 SHA 拉取并赋予 POSIX `0755` 执行位即可去掉仓内 26.27 MiB 预编译二进制 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`parkth1026/ssh-easy-link` 远端可达且 `upToDate: true`；迁出可释放 26,901 KiB（发布 7 文件 / `archive: false`） |
+
+> **#265 逐源迁移前置约定**：上表 12 个第 1 层拉取来源在 #264 阶段保持现有锁定文件不动；进入 #265 按每源一提交迁移时，依次将该源锁定规格与逐文件 SHA-256 写入 `config/tier1-sources.json`、同步收敛 `.agents/skills/verify-skill-installer/run-tests.mjs` 的 `thirdPartyChecks`（`shadcn` 额外解耦 `apps/skill-manager/test/api.test.mjs` 与 `scripts/check-third-party-deps.mjs` 的图标测试探针）、删除对应 `skills/third-party/<来源>/` 与 `third-party/upstream/<来源>/` 目录，并执行 `node scripts/check-third-party-deps.mjs --write` 刷新依赖清单。
+
+### `ui-ux-pro-max-skill` 补丁专项裁决
+
+针对 `ui-ux-pro-max-skill` 的现状改动（`.claude/skills/ui-ux-pro-max/SKILL.md` 11 处路径替换 + `.claude/skills/ui-styling/scripts/.coverage` 排除），对三种候选方案裁决如下：
+
+1. **放弃补丁（否决）**：上游 `.claude/skills/ui-ux-pro-max/SKILL.md` 第 42 至 186 行在全部 11 条检索命令中硬编码 `"${CLAUDE_PLUGIN_ROOT}/.claude/skills/ui-ux-pro-max/scripts/search.py"`。`CLAUDE_PLUGIN_ROOT` 仅由 Claude Code 原生插件市场加载器注入；在 Codex、Cursor、Antigravity、Windsurf、OpenCode、WorkBuddy 等宿主或 `~/.agents/skills/ui-ux-pro-max` 复制安装形态下，该环境变量未定义，POSIX shell 会展开为 `"/.claude/..."` 触发 `FileNotFoundError`，Windows 则把字面量 `"${CLAUDE_PLUGIN_ROOT}/..."` 传给 Python 导致调用失败。同时上游误提交的 `.coverage` 会被本仓 `.gitignore` 拦截，导致新克隆工作树在 `check` 时报缺受管文件。
+2. **补丁提给上游（不适用）**：上游 `.claude/skills/ui-ux-pro-max/SKILL.md` 第 39 行明确约定插件加载态的工作目录为用户业务项目根而非技能目录（*"Always invoke it by its full path, do not assume a particular working directory"*），因此上游 `.claude/skills/` 源树必须保留 `${CLAUDE_PLUGIN_ROOT}` 前缀以保障 Claude Code 插件市场直接可用；其独立 CLI `uipro init` 则通过另一套打包模板做宿主分发。向上游提 PR 改成相对路径 `scripts/search.py` 会破坏上游官方插件主入口。
+3. **保留为第 2 层二开（采纳）**：保留第 1 档 `textPatches`（`count: 11` 精确次数断言，上游修改任一命令锚点即阻断升级）与 `exclude`，继续保留 `third-party/upstream/ui-ux-pro-max-skill/` 原件快照与 `skills/third-party/ui-ux-pro-max-skill/` 发布产物。若未来上游源树改用跨宿主自定位脚本且删除 `.coverage`，再按回归规则迁入第 1 层拉取档。
+
+## 第 2 层来源接入原则
+
+- **第 2 层技能走仓内同步管线**：确需入库保留的第三方技能放进 `skills/third-party/<来源>/`，不手工复制进其他分类。手工副本会混入上游的不同版本，也绕开工具名豁免和版本记录。零改动且不命中副本保留三判据的外部技能归入第 1 层（`config/tier1-sources.json` 或 `delegated`），不再新增双份入库目录。本地深度定制、已沉淀自有评测与安全边界的分支（如 workflow 的 `best-practice-research`）已属第 3 层自研资产，留在原分类。
 - **名字用上游原名**：来源 id 与 `skills/third-party/` 下的目录用上游仓库名，技能目录用 SKILL.md 声明的 `name`，不缩写。
 - **结构保持上游原样**：技能根目录以下的分组照搬（如 `mattpocock-skills/engineering/tdd/`）；仓库根本身就是技能时（`"skillsRoot": "."`），发布到 `<来源>/<声明名>/`。
 - **发布范围以上游官方安装逻辑为准**：先读插件清单、CLI 安装模板或 README 的安装段，确认默认装哪些技能，把依据写进 `limitations`。上游默认装全部就省略 `include`；上游要求按需手动复制的（如 nuwa-skill 的人物示例）不发布。
 - **版本锁发布 tag**：有 release tag 就 `--ref <tag>`，没有才锁 commit。
 
-## 文件的职责
+## 第 2 层同步文件的职责
 
-- `config/upstream-skills.json`：远端、初始 commit、选取策略、安装名映射、已分类的斜杠引用。
+- `config/upstream-skills.json`：第 2 层（及 #265 迁移完成前的存量来源）远端地址、初始 commit、选取策略、安装名映射、补丁规则与已分类的斜杠引用。
 - `config/upstream-skills.lock.json`：当前实际采用的 commit、转换器指纹和受管文件哈希。后续默认采用该版本，避免退回初始版本。
-- `third-party/upstream/<来源>/`：原版仓库里所需那个文件夹（`subdir` 加可选 `paths`）在锁定 commit 下的逐字节快照（`exclude` 列出的文件除外，写在 `UPSTREAM.md`）；安全的源内符号链接展开为普通文件，并在迁移报告中列明。发布产物引用的上游文档落在这里。各来源都保留快照；发布产物打过补丁时（如 ui-ux-pro-max-skill 的 SKILL.md），快照是唯一与上游逐字节一致的原件。`"archive": false` 只用于确实不需要原件的来源。
+- `config/tier1-sources.json`（第 1 层拉取档真源，由 `scripts/skill-tier1-fetch.mjs` 解析）：记录无需仓内副本的第 1 层来源远端 URL、锁定 commit/tag、子路径及逐文件 SHA-256 摘要。
+- `third-party/upstream/<来源>/`：第 2 层来源在原版仓库所需文件夹（`subdir` 加可选 `paths`）与锁定 commit 下的逐字节快照（`exclude` 列出的文件除外，写在 `UPSTREAM.md`）；安全的源内符号链接展开为普通文件，并在迁移报告中列明。发布产物打过补丁时（如 `ui-ux-pro-max-skill` 的 `SKILL.md`），快照是唯一与上游逐字节一致的原件。`"archive": false` 只用于确实不需要原件快照的来源。
 - `skills/third-party/<来源>/`：安装用产物，保持上游技能根目录下的原有结构（如 `mattpocock-skills/engineering/tdd/`）。`UPSTREAM.md` 记录同步版本：锁定 commit 上有 tag 记 tag，否则记 commit；lock 的 `tag` 字段同源。改 `target` 后重新 plan/apply，工具会删除旧位置的受管文件并在新位置写入。不要直接修改受管文件；修订转换规则后重新生成。目录内已有的手工 README、未纳管文件不会被批量清除。
 - `.upstream-sync/`：不提交的计划、缓存、互斥锁和失败恢复日志。
 
