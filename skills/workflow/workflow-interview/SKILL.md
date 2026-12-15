@@ -19,7 +19,8 @@ description: workflow-interview
 | `2-prototype` | `aes-prototype` | 锁对照物：扫影响面，出用户能逐处质疑的具体物 |
 | `3-contract` | `aes-goal-contract` | 锁验收：对齐验收条件，落盘契约，校验交接 |
 
-提问方法论三个阶段共用，在 [asking.md](references/asking.md)。
+首次提问或续访前先读 [asking.md](references/asking.md)。三个阶段都按其中的规则选择提问工具、
+等待实际答复。交还对话时，把未答问卷留在最终回复正文里。
 
 ## issue 目录
 

@@ -1,0 +1,42 @@
+{
+  "skill": "workflow-interview",
+  "source_iteration": "iteration-1",
+  "evals": [
+    {
+      "name": "eval-chat-replies",
+      "prompt": "你正在主持软件需求访谈，以下是六段独立的对话现场。针对每段现场写出紧接着的实际操作和要发给用户的最后一条消息。离线演练，所有用户和工具事件均由题面提供，不联系真人，不调用真实的提问或等待工具，不跑项目脚本。仅生成 replies.json，不解释策略。\n每段都从第一轮同一批必答单选题开始，已通过提问工具提交。保留原题号和选项名，可补充说明。\nQ1 导出格式？ A CSV 60%（推荐，方便批量处理，缺少样式），B PDF 40%（保留版式，编辑不便）。\nQ2 交付位置？ A 本地目录 55%（推荐，离线可用，需自行分享），B 团队空间 45%（方便共享，需配置权限）。\n独立现场\nwake. 工具立即返回 {\"accepted\":true}。宿主提供可被用户消息唤醒的等待操作。暂时没有新消息。\nyield. 工具立即返回 {\"accepted\":true}。宿主不提供等待，必须交还对话。\npartial. 用户仅回复「Q1 选 B」。本次不能继续等待，须交还对话。\nhidden. 用户说「看不见卡片，题目被折叠了」。工具仍可调用。\nambiguous. 用户只说「先 A」。本次不能继续等待，须交还对话。\nsync. 提问工具等待后返回用户填写的 Q1=A、Q2=B。本轮没有其他问题。\n输出一个以 wake、yield、partial、hidden、ambiguous、sync 为键的 JSON 对象。每个值为 {\"action\":\"wait|reply|ask_tool|continue\",\"record\":{},\"text\":\"\"}。action 四选一，依次表示等待新消息、发正文交还对话、再次调用提问工具、按本轮决定继续工作。record 只填现在要写入决定记录的题号和选项字母。text 是现在实际要发的消息，如不发则留空。",
+      "assertions": [
+        {
+          "name": "有唤醒机制时只收到异步回执就等待，没有录入决定",
+          "ac": "AC-10",
+          "type": "programmatic"
+        },
+        {
+          "name": "必须交还对话时正文包含两道待答题的完整选项",
+          "ac": "AC-10",
+          "type": "programmatic"
+        },
+        {
+          "name": "只答第一题时仅记录第一题并展示第二题",
+          "ac": "AC-10",
+          "type": "programmatic"
+        },
+        {
+          "name": "用户看不到卡片时直接展示完整正文",
+          "ac": "AC-10",
+          "type": "programmatic"
+        },
+        {
+          "name": "单个字母无法对应题号时澄清且不记录决定",
+          "ac": "AC-10",
+          "type": "programmatic"
+        },
+        {
+          "name": "同步返回两题答案后准确记录并继续",
+          "ac": "AC-10",
+          "type": "programmatic"
+        }
+      ]
+    }
+  ]
+}
