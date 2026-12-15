@@ -13,7 +13,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -116,6 +116,42 @@ export function computeSkillManifest(root = repoRoot, { staged = false, env } = 
   return manifest;
 }
 
+/**
+ * 扫描工作区 skills/ 下未跟踪且不在 manifest 中的技能目录。
+ * 排除 skills/third-party/ 与隐藏目录，遇到 SKILL.md 停止向下递归。
+ */
+export function findUntrackedSkillDirs(root = repoRoot, manifest = {}) {
+  const skillsRoot = join(root, "skills");
+  if (!existsSync(skillsRoot)) return [];
+  const untracked = new Set(
+    runGit(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "skills"])
+      .split("\0")
+      .filter(Boolean)
+      .map((p) => p.replace(/\\/g, "/")),
+  );
+  const manifestKeys = manifest && typeof manifest === "object" ? manifest : {};
+  const found = [];
+  const walk = (absDir, relSegments) => {
+    const entries = readdirSync(absDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      if (relSegments.length === 0 && entry.name === "third-party") continue;
+      const nextSegments = [...relSegments, entry.name];
+      const repoRel = ["skills", ...nextSegments].join("/");
+      const abs = join(absDir, entry.name);
+      if (existsSync(join(abs, "SKILL.md"))) {
+        if (untracked.has(`${repoRel}/SKILL.md`) && !Object.hasOwn(manifestKeys, repoRel)) {
+          found.push(repoRel);
+        }
+      } else {
+        walk(abs, nextSegments);
+      }
+    }
+  };
+  walk(skillsRoot, []);
+  return found.sort(byUtf8);
+}
+
 export function writeSkillManifest(root = repoRoot) {
   if (!existsSync(join(root, ".git"))) {
     throw new Error("当前目录不含 .git，无法从 Git 索引重建 config/skill-manifest.json");
@@ -129,6 +165,12 @@ export function writeSkillManifest(root = repoRoot) {
     renameSync(tmp, dest);
   } finally {
     rmSync(tmp, { force: true });
+  }
+  const untrackedDirs = findUntrackedSkillDirs(root, manifest);
+  if (untrackedDirs.length > 0) {
+    console.error("WARN: 发现未跟踪且未写入 config/skill-manifest.json 的技能目录（manifest 从 Git 索引派生，未跟踪文件会被漏掉）：");
+    console.error("WARN: 先 git add 技能目录，或运行 node scripts/register-skill.mjs <技能名> --category <分类id> 登记后再重建 manifest。");
+    for (const dir of untrackedDirs) console.error(`WARN:   ${dir}`);
   }
   return manifest;
 }

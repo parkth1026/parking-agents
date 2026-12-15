@@ -1,6 +1,6 @@
 # 自研技能晋级约定
 
-新技能在 `.agents/skills/` 孵化（项目级加载即可用，不参与安装）；`skills/` 是唯一安装源，分类即顶层目录（`deprecated`、`in-progress` 是生命周期分类，默认不被安装）。晋级就是一次 `git mv`，没有生成器、没有索引、没有清单。
+新技能在 `.agents/skills/` 孵化（项目级加载即可用，不参与安装）；`skills/` 是唯一安装源，分类即顶层目录（`deprecated`、`in-progress` 是生命周期分类，默认不被安装）。晋级包含 `git mv` 与登记两步。`config/skill-manifest.json` 是从 Git index（Git 索引）派生的发布清单，由 `scripts/build-skill-manifest.mjs` 根据 `git ls-files --cached` 生成，未跟踪文件不会被写入；`config/catalog.json` 是人工策展配置，定义套装与业务分类归属，脚本不会自动猜测分类。`node scripts/check-skill-registration.mjs` 与 `pre-commit` 会拦截漏登记。
 
 ## 门槛
 
@@ -28,7 +28,23 @@
    git mv .agents/skills/<技能名> skills/<分类>/
    ```
 
-4. **验证安装**：用新安装器干跑确认目标侧可见：
+4. **登记**：把新技能归入人工策展的 `config/catalog.json` 套装或业务分类，并同步更新 `config/skill-manifest.json`：
+
+   ```bash
+   node scripts/register-skill.mjs <技能名> --category <分类id>
+   # 或归属套装：
+   node scripts/register-skill.mjs <技能名> --suite <套装id>
+   ```
+
+   脚本不会自动猜测分类，也不会执行 `git add`。随后把技能目录与两份配置一起暂存：
+
+   ```bash
+   git add skills/<分类>/<技能名> config/catalog.json config/skill-manifest.json
+   ```
+
+   只移动技能目录而不登记时，`pre-commit` 运行的 `node scripts/check-skill-registration.mjs --staged` 会拦截提交。
+
+5. **验证安装**：用新安装器干跑确认目标侧可见：
 
    ```bash
    node scripts/install-skills.mjs --target both --only <分类> --dry-run
@@ -37,4 +53,4 @@
 
    确认无误后去掉 `--dry-run` 真跑也安全：`--only` / `--skills` 是外科手术式选择，只动选中的技能，**不做套装外清除**，目标里其余本仓链接原样保留。
 
-5. **收尾**：`npm test` 全绿后提交。`in-progress` 与 `deprecated` 之间的移动同理，都是 `git mv`。
+6. **收尾**：`npm test` 全绿后提交。`in-progress` 与 `deprecated` 之间的移动同样是 `git mv`，随后运行 `node scripts/build-skill-manifest.mjs --write` 并暂存 `config/skill-manifest.json`；若从 `in-progress` 晋级到正式分类，还须按第 4 步登记 `config/catalog.json`。

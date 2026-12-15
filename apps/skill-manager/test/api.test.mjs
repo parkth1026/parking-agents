@@ -18,6 +18,7 @@ import {
 } from "../../../scripts/agent-registry.mjs";
 import { discoverRepoSkills, repoRoot } from "../../../scripts/skill-links.mjs";
 import { isPathUnderRepoSources, normalizePathForCompare } from "../../../scripts/skill-routing.mjs";
+import { validateCatalogAssignments } from "../../../scripts/skill-registration.mjs";
 import { removeSkillEntries, scanSkillDir } from "../server/skill-ops.mjs";
 import {
   applyAgentSkills,
@@ -628,29 +629,16 @@ test("catalog integrity: 正式技能 100% 归入套装或单技能分类、无�
   assert.equal(Array.isArray(catalog.categories) && catalog.categories.length === 6, true, "catalog.json 应定义 6 大业务分类");
 
   const allSkills = discoverRepoSkills();
-  const allNames = new Set(allSkills.map((s) => s.name));
   const formalNames = new Set(
     allSkills.filter((s) => s.category !== "deprecated" && s.category !== "in-progress").map((s) => s.name),
   );
 
-  const assigned = new Map();
-  for (const suite of catalog.suites) {
-    for (const name of suite.skills) {
-      assert.equal(allNames.has(name), true, `套装 ${suite.id} 引用了不存在的技能: ${name}`);
-      assert.equal(assigned.has(name), false, `技能 ${name} 重复归属: ${assigned.get(name)} vs suite:${suite.id}`);
-      assigned.set(name, `suite:${suite.id}`);
-    }
-  }
-  for (const cat of catalog.categories) {
-    for (const name of cat.skills) {
-      assert.equal(allNames.has(name), true, `分类 ${cat.id} 引用了不存在的技能: ${name}`);
-      assert.equal(assigned.has(name), false, `技能 ${name} 重复归属: ${assigned.get(name)} vs category:${cat.id}`);
-      assigned.set(name, `category:${cat.id}`);
-    }
-  }
-  for (const name of formalNames) {
-    assert.equal(assigned.has(name), true, `正式技能 ${name} 未归入 config/catalog.json 的任何套装或业务分类`);
-  }
+  const assignmentProblems = validateCatalogAssignments(catalog, allSkills);
+  assert.deepEqual(
+    assignmentProblems,
+    [],
+    `config/catalog.json 归属校验失败:\n${assignmentProblems.join("\n")}`,
+  );
 
   const snap = buildSnapshot();
   const placeholderRe = /^Create and use the .+ skill\.?$/i;
