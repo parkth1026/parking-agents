@@ -1,0 +1,7 @@
+interface:
+  display_name: "meta-skill"
+  short_description: "从全球实践中提炼可迁移的原理，给出适用于当前问题的执行方法和验证办法"
+  default_prompt: "用 $meta-skill 提炼这个领域的世界最佳实践，给我一套现在就能用的方法，并说明选择依据、适用边界和验证办法。"
+
+policy:
+  allow_implicit_invocation: true
