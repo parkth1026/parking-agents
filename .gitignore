@@ -124,6 +124,7 @@ marimo/_lsp/
 **/.obsidian
 .zcodeignore
 /artifacts
+/.audit/
 /.upstream-sync/
 
 # anti-ai-writing-kit-zh 项目级试用时生成的用户定制规则产物（安装副本内由 preservedUserFiles 保护）
