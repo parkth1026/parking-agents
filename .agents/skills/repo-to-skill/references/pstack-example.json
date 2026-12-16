@@ -1,0 +1,134 @@
+{
+  "terms": [
+    {
+      "name": "Pull request",
+      "zh": "拉取请求",
+      "domain": "交付",
+      "kind": "term",
+      "aliases": [
+        "Pull requests",
+        "pull request",
+        "pull requests",
+        "pull-request",
+        "pull-requests",
+        "Pull Request",
+        "Pull Requests",
+        "PR",
+        "PRs"
+      ],
+      "caseSensitive": true
+    },
+    {
+      "name": "Negative control",
+      "zh": "阴性对照",
+      "domain": "实验设计",
+      "kind": "term",
+      "aliases": [
+        "negative-control"
+      ]
+    },
+    {
+      "name": "Position bias",
+      "zh": "位置偏差",
+      "domain": "实验设计",
+      "kind": "term"
+    },
+    {
+      "name": "Verbosity bias",
+      "zh": "冗长偏差",
+      "domain": "实验设计",
+      "kind": "term"
+    },
+    {
+      "name": "Intention-to-treat",
+      "zh": "意向性分析",
+      "domain": "实验设计",
+      "kind": "term"
+    },
+    {
+      "name": "Ablation",
+      "zh": "消融实验",
+      "domain": "实验设计",
+      "kind": "term",
+      "aliases": [
+        "ablations"
+      ]
+    },
+    {
+      "name": "Characterization test",
+      "zh": "特征测试",
+      "domain": "测试",
+      "kind": "term",
+      "aliases": [
+        "characterization tests"
+      ]
+    },
+    {
+      "name": "Model checking",
+      "zh": "模型检查",
+      "domain": "形式化方法",
+      "kind": "term",
+      "aliases": [
+        "model-checking"
+      ]
+    },
+    {
+      "name": "Operator",
+      "zh": "操作者或运算符",
+      "domain": "多义词",
+      "kind": "context",
+      "aliases": [
+        "operators"
+      ]
+    },
+    {
+      "name": "TLA+",
+      "zh": "形式化规约语言",
+      "domain": "工具与语言",
+      "kind": "proper",
+      "caseSensitive": true
+    }
+  ],
+  "methods": [
+    {
+      "term": "Negative control",
+      "file": "skills/poteto-mode/playbooks/eval.md",
+      "line": 17,
+      "quote": "Add a negative-control task",
+      "problem": "技能改动可能让无关任务也执行额外流程。",
+      "when": "扩大了触发条件或增加通用指令。",
+      "action": "选取词汇相似、目标不同的请求。固定模型与输入，分别用原版和新版处理。",
+      "verify": "对照实际工具调用和产物。记录新版是否误触发或多出无关步骤。",
+      "avoid": "只看改动直接针对的正例，无法判断是否扩大了触发范围。"
+    },
+    {
+      "term": "Position bias",
+      "file": "skills/poteto-mode/playbooks/eval.md",
+      "line": 13,
+      "quote": "to cancel position bias",
+      "problem": "评审者可能偏好排在前面的答案。",
+      "when": "需要主观比较两个版本的输出。",
+      "action": "隐藏版本身份，固定评分标准，将两个结果按相反顺序各评一次。",
+      "verify": "按原始身份还原两轮结果。调换顺序后胜者改变则记为平局，保留两份记录。",
+      "avoid": "若确定性检查已足以判定，直接报告检查结果。"
+    },
+    {
+      "term": "Intention-to-treat",
+      "file": "skills/poteto-mode/playbooks/eval.md",
+      "line": 22,
+      "quote": "report intention-to-treat totals",
+      "problem": "排除中断或未按要求执行的运行可能高估收益。",
+      "when": "试验中有退出、中断或偏离方案的运行。",
+      "action": "先按最初分组报告全部分配的运行和缺失情况，再单列遵循方案的结果。",
+      "verify": "各组已完成数与其他互斥状态之和等于分配总数，失败和缺失有可查原因。",
+      "avoid": "未收集到原始分配信息时，标记分母未知，不推断总体成功率。"
+    }
+  ],
+  "draft": {
+    "name": "evaluate-skill-change",
+    "description": "比较两个技能版本，检查误触发、主观评审的顺序偏差和未完成运行。",
+    "goal": "评估技能改动对目标任务与相邻任务的影响",
+    "positive": "比较两版技能的输出，有一次中断且两轮盲评胜者相反。预期保留中断记录，主观结果记为平局。",
+    "negative": "只查询一个技能的安装位置。预期直接回答路径，不启动版本比较。"
+  }
+}

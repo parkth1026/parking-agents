@@ -1,0 +1,7 @@
+interface:
+  display_name: "repo-to-skill"
+  short_description: "分析仓库术语分布，从原文提取可执行的方法、验收条件和技能草稿"
+  default_prompt: "用 $repo-to-skill 分析这个仓库的术语分布和工程方法，给出有原文依据的技能草稿和验证用例。"
+
+policy:
+  allow_implicit_invocation: true
