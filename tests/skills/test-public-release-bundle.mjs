@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractZipArchive } from "../../scripts/skill-external-sources.mjs";
 
@@ -240,6 +240,22 @@ test("Slice 1: check-public-sanitization.mjs passes with 0 hits on public releas
   }
 });
 
+function assertGuideLinks(root, entries) {
+  const paths = [...entries.keys()];
+  const missing = [];
+  for (const file of paths) {
+    if (!/^(?:README|AGENTS|GLOSSARY|docs\/README|docs\/adr\/(?:README|0005-[^/]+)|docs\/software-factory\/[^/]+)\.md$/.test(file)) continue;
+    const markdown = readFileSync(join(root, file), "utf8");
+    for (const [, href] of markdown.matchAll(/\]\(([^\s)]+)\)/g)) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)) continue;
+      const target = posix.join(posix.dirname(file), decodeURIComponent(href.split(/[?#]/)[0]));
+      if (entries.has(target) || (target.endsWith("/") && paths.some(p => p.startsWith(target)))) continue;
+      missing.push(`${file} -> ${href}`);
+    }
+  }
+  assert.deepEqual(missing, [], "Broken local links in the packaged guide or its entry points");
+}
+
 test("Slice 2 (AC-2 & AC-3): Share bundle carries 0o755 .command bits, 0 leaks/AGPL/node_modules, starts Web UI <1s without npm, and mounts private vault cleanly", async () => {
   const work = mkdtempSync(join(tmpdir(), "public-share-bundle-275-"));
   const zipPath = join(work, "parking-skills-share.zip");
@@ -277,6 +293,7 @@ test("Slice 2 (AC-2 & AC-3): Share bundle carries 0o755 .command bits, 0 leaks/A
 
     // 3. Extract into clean directory and verify 0 node_modules, 0 .git, 0 AGPL, 0 private paths, valid manifest & catalog
     extractZipArchive(zipPath, extractedDir);
+    assertGuideLinks(extractedDir, cdModes);
     assert.equal(hasNamedSubdir(extractedDir, "node_modules"), false, "bundle must contain 0 node_modules");
     assert.equal(hasNamedSubdir(extractedDir, ".git"), false, "bundle must contain 0 .git directories");
     assert.equal(existsSync(join(extractedDir, ".aes-workflow")), false);

@@ -2,6 +2,8 @@
 
 > 跨平台 AI 编程代理技能工作站与精选技能库（Cross-platform AI coding agent skill workstation & curated skill library）。`skills/` 单树分类、带事务回执复制安装并保护本地改动，`.agents/skills/` 是新技能孵化位。
 
+本仓以[软件工厂设计指南](docs/software-factory/README.md)指导技能、工作流与工程工具的设计。查阅[核心原则](docs/software-factory/principles.md)、[设计模式](docs/software-factory/patterns.md)或[项目文档目录](docs/README.md)。
+
 ## 30 秒快速上手 / 30-Second Quickstart
 
 **环境前提 / Prerequisite**：本机仅需安装 **Node.js `>= 20.19`**（朋友使用预构建分享包无需 `npm install` 或前端编译）。
@@ -58,8 +60,10 @@ tests/                   # 结构断言 + 工具名 lint + 安装器测试 + 各
 evals/                   # 评测运行工作台（with/without 对照产物；gitignored 临时区，耐久记录在各技能目录）
 
 docs/
-├── agents/              # issue-tracker / triage-labels / domain / skill-release 四份约定
-├── adr/ research/ retrospectives/
+├── README.md            # 项目文档目录，按工作查找
+├── software-factory/    # 核心原则、设计模式、项目实例与方法评审
+├── agents/              # 工单、领域、技能发布、安装与评审约定
+├── adr/ design/ research/ retrospectives/
 ├── install-layout.md / porting-to-a-new-harness.md / testing.md
 ├── eval-gates-best-practices.md / GOALCONTRACT-GUIDE.md
 └── reports/             # 运行生成的报告/审计产物（gitignored）
