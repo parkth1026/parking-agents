@@ -21,10 +21,19 @@ if (process.argv.length > 3 || ![undefined, "--baseline", "--omit-status"].inclu
 }
 const baseline = option === "--baseline";
 const original = baseline ? git("show", "4d075716173eabd2f87e723dabe1a2a43ccf6329:" + entry) : readFileSync(runner, "utf8");
+function replaceOnce(text, needle, replacement) {
+  if (text.indexOf(needle) < 0 || text.indexOf(needle) !== text.lastIndexOf(needle)) {
+    throw new Error(`INCONCLUSIVE: expected one occurrence of ${needle}`);
+  }
+  return text.replace(needle, () => replacement);
+}
+
 const statusCheck = 'await verifyPage(page, "本机状态");';
+const homeButton = 'await page.getByRole("button", { name: /Parking Skills/ }).click();';
 const omitStatus = option === "--omit-status";
-const source = omitStatus ? original.replace(statusCheck, "") : original;
-if (omitStatus && source === original) throw new Error("INCONCLUSIVE: missing status check");
+const source = omitStatus
+  ? replaceOnce(original.replaceAll("\r\n", "\n"), statusCheck + "\n    " + homeButton, homeButton)
+  : original;
 const home = "技能仓库";
 const editor = "Global Instructions";
 const status = "本机状态";
@@ -46,11 +55,18 @@ if (existsSync(dist)) {
 const configs = [...AGENTS.map(a => a.configRoot), ...SKILL_LOCATIONS.map(loc => loc.root)];
 const overrides = new Set(configs.flatMap(c => [...c?.envVars ?? [], ...c?.envFileVars ?? []]));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !overrides.has(key.toUpperCase())));
+report.excludedOverrides = Object.keys(process.env).filter(key => overrides.has(key.toUpperCase()));
 
 function watch(mode) {
+  const nav = 'nav[aria-label="主导航"]';
+  const label = el => el.innerText.trim().replace(/\s*\d+$/, "");
+  const visible = selector => [...document.querySelectorAll(selector)].filter(el =>
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    el.offsetWidth && el.offsetHeight);
   const actual = () => ({
-    active: document.querySelector('nav [aria-current="page"]')?.innerText.split("\n")[0],
-    heading: [...document.querySelectorAll("h1")].find(el => el.getClientRects().length)?.innerText,
+    active: visible(nav + ' button[aria-current="page"]').map(label).join(", "),
+    heading: visible("h1").map(el => el.innerText.trim()).join(", "),
+    emptyEditor: visible(".page").some(el => el.innerText.trim() === "暂无已登记的全局指令文件。"),
   });
   const clicks = [];
   window.navigationRecord = () => ({ clicks, final: actual() });
@@ -58,8 +74,8 @@ function watch(mode) {
     const button = event.target.closest("button");
     if (!button) return;
     const brand = button.innerText.includes("Parking Skills");
-    if (!brand && !button.closest("nav")) return;
-    const target = brand ? "技能仓库" : button.innerText.split("\n")[0];
+    if (!brand && !button.closest(nav)) return;
+    const target = brand ? "技能仓库" : label(button);
     const blocked = !brand && (mode === "block-all" || (mode === "block-status" && target === "本机状态"));
     if (blocked) {
       event.preventDefault();
@@ -67,6 +83,12 @@ function watch(mode) {
     }
     clicks.push({ target, blocked, before: actual() });
   }, true);
+}
+
+function atPage(page, name) {
+  if (page.active !== name) return false;
+  if (name === editor && !page.heading) return page.emptyEditor;
+  return page.heading === (name === status ? "本机状态与冲突精修中心" : name);
 }
 
 function run(mode, feature) {
@@ -79,10 +101,10 @@ function run(mode, feature) {
   const hook = "await page.goto(srv.url,";
   const program = feature === "browse-catalog" ? source : original;
   row.runner = digest(program);
-  const injected = program
-    .replaceAll("import.meta.url", () => JSON.stringify(pathToFileURL(runner).href))
-    .replace('join(root, "artifacts", "verify-skill-manager")', () => JSON.stringify(path))
-    .replace(hook, `await page.addInitScript(${watch}, ${JSON.stringify(mode)});
+  const located = replaceOnce(program, "import.meta.url", JSON.stringify(pathToFileURL(runner).href));
+  const isolated = replaceOnce(located, 'join(root, "artifacts", "verify-skill-manager")', JSON.stringify(path));
+  const injected = replaceOnce(isolated, hook, `proof.overrides = ${JSON.stringify([...overrides])}.filter(key => key in process.env);
+      await page.addInitScript(${watch}, ${JSON.stringify(mode)});
       const close = browser.close.bind(browser);
       browser.close = async () => {
         try { proof.trace = await page.evaluate(() => window.navigationRecord()); }
@@ -98,30 +120,40 @@ function run(mode, feature) {
   if (runs.length !== 1) return row;
   row.proof = join(path, runs[0], "proof.json");
   if (!existsSync(row.proof)) return row;
-  const { result, trace, observations } = JSON.parse(readFileSync(row.proof, "utf8"));
+  const { result, trace, observations, overrides: inherited } = JSON.parse(readFileSync(row.proof, "utf8"));
   Object.assign(row, { result, trace, failedPage: observations.failedPage });
   const health = observations.doctor?.health;
   const { aria, screen } = observations.evidence ?? {};
   if (!aria || !screen || !existsSync(aria) || !existsSync(screen)) return row;
-  if (!trace || child.status == null || !health?.ok || health.pid !== observations.launch?.pid
+  if (inherited?.length !== 0 || !trace || child.status == null || !health?.ok || health.pid !== observations.launch?.pid
     || health.port !== observations.launch.port || observations.consoleErrors?.length) return row;
   const { clicks, final } = trace;
   const blocked = clicks.findIndex(c => c.blocked);
-  if (blocked !== stop || !clicks.length || clicks.some((c, i) => c.target !== route[i])) return row;
+  if (clicks.some((c, i) => c.target !== route[i])) {
+    row.verdict = "WRONG_STEP";
+    return row;
+  }
+  const failed = result === "FAIL" && child.status === 1 && row.failedPage;
+  if (failed && (stop < 0 || clicks.length <= stop)) {
+    row.verdict = stop < 0 ? "UNEXPECTED_FAILURE" : "WRONG_STEP";
+    return row;
+  }
+  if (blocked !== stop || !clicks.length) return row;
   for (let i = 0; i < (stop < 0 ? clicks.length : stop + 1); i++) {
     const previous = route[i - 1] ?? home;
-    if (clicks[i].before.active !== previous || !clicks[i].before.heading?.includes(previous)) return row;
+    if (!atPage(clicks[i].before, previous)) {
+      row.verdict = "WRONG_STEP";
+      return row;
+    }
   }
   if (result === "PASS" && child.status === 0 && clicks.length === route.length) {
-    const arrived = route.every((name, i) => {
-      const page = clicks[i + 1]?.before ?? final;
-      return page.active === name && page.heading?.includes(name);
-    });
-    if (arrived && stop < 0) row.verdict = "OK";
-    if (!arrived && stop >= 0) row.verdict = "MISSED";
-  } else if (stop >= 0 && result === "FAIL" && child.status === 1 && row.failedPage === route[stop]
-    && clicks.length === stop + 1 && final.active === clicks[stop].before.active && final.active !== route[stop]) {
-    row.verdict = "DETECTED";
+    const arrived = route.every((name, i) => atPage(clicks[i + 1]?.before ?? final, name));
+    if (stop < 0) row.verdict = arrived ? "OK" : "WRONG_STEP";
+    else if (!arrived) row.verdict = "MISSED";
+  } else if (failed) {
+    const expectedFailure = row.failedPage === route[stop] && clicks.length === stop + 1
+      && final.active === clicks[stop].before.active && final.active !== route[stop];
+    row.verdict = expectedFailure ? "DETECTED" : "WRONG_STEP";
   }
   return row;
 }
