@@ -43,6 +43,8 @@ Lauren Tan 在 [Loops You Can Trust](https://x.com/poteto/status/206982438628331
 | 查什么 | 完整仓库路径 |
 | --- | --- |
 | 能力地图的外部依据、本仓证据和缺口优先级 | `docs/research/software-factory/capabilities.md` |
+| 单函数与独立读写函数的并发限制实验 | `docs/research/software-factory/concurrency.md` |
+| 评测门禁的仓库调研 | `docs/research/ref-repos-gate-research.md` |
 | 软件工厂研究入口 | `docs/research/software-factory/README.md`。同目录下的 `prior-art.md`、`evidence.md`、`pstack.md` 分别记录同类方法、作者实践与上游逐项取舍 |
 | 方法选择、导航实验与跨项目迁移试验、门店推演 | 同一研究目录下的 `decisions.md`、`transfer.md`、`cases.md`。原始浏览器记录另存于实验机器 |
 | 技能写作实验 | `docs/research/2026-12-10-issue-239-terminology-ablation.md` 及同名 `.json` |

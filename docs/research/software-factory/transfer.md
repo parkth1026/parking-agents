@@ -135,3 +135,69 @@ node --input-type=module -e "import {readFileSync} from 'node:fs'; import {creat
 本次规则摘要为 `4172755c5f8383843a0792eb4f129eb243eccde55e3a7094293b2e8ca1a8a4fd`。规则摘要识别规则版本。文件比对使用 A 的 `candidate_sha256`。表中仅为阅读截短了摘要。若交付允许改换行或改变编码，先按新承诺重新定义等价条件。
 
 **边界。** 这个试验只检验了能否构造两项可区分的任务。既有工具已充分回答第一项。第二项多一次目标读回就能判断。尚无证据表明需要新建技能。独立执行者能否自行做出这一选择，见[下一轮评测设计](../../software-factory/evolution.md#用陌生项目检验迁移)。
+
+## 六、先查哪件事会改变选择
+
+2026-12-17 · [项目选型步骤](../../software-factory/practice.md#找出会改变选择的事实) · [八种情形的判读结果](../../software-factory/practice.md#换一组样本再决定) · [脱敏观察记录](navigation-2026-12-17.json)
+
+[NASA 的决策分析](https://science.nasa.gov/wp-content/uploads/2023/04/nasa_systems_engineering_handbook_0.pdf#page=178)提出，消除某项不确定性是否值得投入，取决于它能否改变候选排序。[英国政府服务评估](https://www.gov.uk/service-manual/service-assessments/how-service-assessments-work)建议用原型检验风险最高的假设。本仓将这两点用在系统 1。先问什么结果会改选，再查这个结果。对使用者有强制要求的检查，无论是否影响排序都要保留。
+
+**复用已有能力。** 在 `07e0698` 运行 [#289 的对照命令](../../software-factory/practice.md#预设里的旧副本该不该动)，实际命中 1 项并通过。测试同时包含旧版和缺失副本，检验了两种模式各自的结果和旧确认的拒绝。需要向用户确认的是旧版的处置意图。两个入口已经能表达这项区别，无需再设计一个同步模式。
+
+**改造原判据。** 对 [#290](https://github.com/parkth1026/parking-agents/issues/290)，前一组 17 项样本没有检验往返途中只有标题可见的情况。按[浏览要求](../../../.agents/skills/verify-skill-manager/features/browse-catalog.md)，套装卡片和技能列表允许只出现一种。故障样本能淘汰宽松规则，合法样本能淘汰过严规则。两个方向都需要。
+
+**复核更正。** 首版七种情形中的“隐藏卡片”同时隐藏了三类对象。[工作台实现](../../../apps/skill-manager/src/views/SkillsCatalogView.tsx)为核心套装、预设、外部委托使用同一个样式类 `.suite-card`。隐藏全部卡片无法判断检查是否认错对象。新增 `decoys`，仅隐藏核心套装与技能行。在三次首页观察中仍各有 5 张其他卡片。原先在七种情形没有错放的逐页判据，每轮都放过新增故障。下文只统计重新采集的八种情形。前一版的 21 条记录不并入本次分母。
+
+### 观察条件
+
+1. 在同一提交、Windows、Node.js 24.19.0 下，按[验证技能](../../../.agents/skills/verify-skill-manager/SKILL.md)检查依赖与构建。用原 `run-verify.mjs --feature browse-catalog` 入口。每次独立启动进程、临时用户目录、随机端口和无头 Chromium。核对健康检查返回的进程号和端口。未修改产品或验证技能。
+2. 在试验进程中预加载浏览器观察脚本。在页面首次打开前用 `page.addInitScript` 注册监听。页面载入后，仅对该页添加样式。记录中 `inputs` 每行依次为情形名、隐藏目标、预期是否放行。非空目标应用 `display:none!important`。正常和恢复使用新进程，不隐藏元素。研究记录保留观察值，临时脚本未作为项目工具发布。
+3. 在每次按钮点击被页面处理前，以及最后关闭浏览器前采样。五次依次是首页、指令、首页、状态、首页。记录导航和标题。确认它们在所有运行中一致后，合并为 `route`。这次顺序由脚本确定。不能从中推导出用户必须按此顺序访问。
+4. 每轮按表中固定顺序运行。共三轮，每轮八项。检查被隐藏目标仍存在，且没有布局区域。干预未生效、实例身份不符或观察缺失时，停止统计并单列原因。本次 24 次均取得记录。每条 `proofSHA256` 只供持有本地原始回执的人比对。摘要无法独立还原原始证据。
+
+### 从观察值复算
+
+每个计数对为「有布局区域且可见的数量、匹配总数」。`home` 记录三次首页，每次依次保存同样式卡片、技能行、有无可见文字分区、核心套装、预设、外部委托。后三项按 `article[data-suite]`、`article[data-preset]`、`article[data-delegated]` 分开计数。技能行用 `article[data-skill]`。这些标记只用于区分本次样本。它们不保证文字和行为正确。
+
+`editor` 是指令页文本框，`status` 是状态页异常筛选控件，`health` 表示可见文本中有“目录与副本健康度”。`original` 来自原验证入口。其余四个判据共享相同的页面序列，每次都已匹配预期标题和导航。终点分区判据近似先前的 C，采样时间和页面记录方式有变化，两个实验不合并。
+
+在仓库根目录运行 `node`，粘贴以下代码。每轮按原入口、终点分区、同样式卡片或技能行、核心套装或技能行、核心套装和技能行的顺序输出。每对数值依次为错放数和误拒数。三轮各应得到 `[[4,0],[4,0],[1,0],[0,0],[0,2]]`。
+
+```js
+{
+  const { inputs, records } = require('./docs/research/software-factory/navigation-2026-12-17.json')
+  const check = require('node:assert/strict')
+  check.equal(inputs.length, 8)
+  check.equal(records.length, 3 * inputs.length)
+  check.equal(new Set(records.map(r => r.proofSHA256)).size, records.length)
+  for (const round of [1, 2, 3]) {
+    const rows = records.filter(r => r.round === round)
+    check.deepEqual(rows.map(r => r.label), inputs.map(i => i[0]))
+    const errors = Array.from({length: 5}, () => [0, 0])
+    rows.forEach((r, i) => {
+      const pages = r.editor[0] > 0 && r.status[0] > 0 && r.health
+      check.equal(r.home.length, 3)
+      for (const [cards, skills, , core, presets, external] of r.home) {
+        for (const k of [0, 1]) check.equal(cards[k], core[k] + presets[k] + external[k])
+        if (r.label === 'decoys') {
+          check.ok(core[1] && skills[1] && presets[0] && external[0])
+          check.equal(core[0] + skills[0], 0)
+        }
+      }
+      const broad = r.home.every(([cards, skills]) => cards[0] > 0 || skills[0] > 0)
+      const either = r.home.every(([, skills, , core]) => core[0] > 0 || skills[0] > 0)
+      const both = r.home.every(([, skills, , core]) => core[0] > 0 && skills[0] > 0)
+      const scores = [r.home.at(-1)[2], pages && broad, pages && either, pages && both]
+      check.deepEqual(scores, r.scores)
+      const expected = inputs[i][2]
+      const verdicts = [r.original === 'PASS', ...scores]
+      verdicts.forEach((pass, j) => {
+        if (pass !== expected) errors[j][Number(expected)]++
+      })
+    })
+    console.log(round, errors)
+  }
+}
+```
+
+**证据限制。** 初始目录有内容，未覆盖合法空库、正文错误但仍可见、控件被遮挡、慢加载和写入。采样时页面有布局不能证明用户可操作。正式检查应按 [Playwright 的用户可见行为与等待建议](https://playwright.dev/docs/best-practices)等待约定内容，并在证据不足时区分环境和产品失败。这里没有修改正式入口、验证复核命令在撤去保护后能否失败，或证明 #290 已完成。
