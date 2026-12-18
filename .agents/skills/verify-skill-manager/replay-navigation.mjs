@@ -101,7 +101,8 @@ function run(mode, feature) {
   const { result, trace, observations } = JSON.parse(readFileSync(row.proof, "utf8"));
   Object.assign(row, { result, trace, failedPage: observations.failedPage });
   const health = observations.doctor?.health;
-  if (!existsSync(observations.evidence?.aria) || !existsSync(observations.evidence?.screen)) return row;
+  const { aria, screen } = observations.evidence ?? {};
+  if (!aria || !screen || !existsSync(aria) || !existsSync(screen)) return row;
   if (!trace || child.status == null || !health?.ok || health.pid !== observations.launch?.pid
     || health.port !== observations.launch.port || observations.consoleErrors?.length) return row;
   const { clicks, final } = trace;
