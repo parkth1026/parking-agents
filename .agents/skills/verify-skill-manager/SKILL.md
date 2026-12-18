@@ -9,10 +9,11 @@ description: 验证本仓技能管理器 Web UI（apps/skill-manager）的用户
 
 ## Launch
 
-先保证前端已构建（`apps/skill-manager/dist/index.html` 存在）。没有产物时：
+使用 Git、Node.js 22 或 24、npm 和 Playwright Chromium。在新检出目录先安装依赖。前端变更后重新构建。
 
 ```sh
-npm --prefix apps/skill-manager install --no-audit --no-fund
+npm --prefix apps/skill-manager ci --no-audit --no-fund
+npm --prefix apps/skill-manager exec -- playwright install chromium
 npm --prefix apps/skill-manager run build
 ```
 
@@ -45,7 +46,8 @@ node .agents/skills/verify-skill-manager/run-verify.mjs --doctor
 - `dist/index.html` 存在
 - Playwright `@playwright/test` 可解析
 - 若已有本轮 server：health `ok: true` 且 `pid` 等于本进程（或本轮记录的 pid）
-- 本轮使用的 home 目录是临时目录前缀，不是用户真实 `~`
+
+单独执行 `--doctor` 只检查构建和模块解析。驱动时再核对服务身份。脚本在加载服务前设置临时用户目录，清除已登记的宿主配置目录和文件覆盖变量。
 
 任何一项失败则停止驱动，不要碰用户已运行的 `18420` 实例。
 
@@ -104,10 +106,13 @@ node .agents/skills/verify-skill-manager/run-verify.mjs --feature local-status
 
 ## Helpers
 
+改导航、页面内容或验证脚本时，按[导航复核表](features/README.md#导航复核)重跑正常、受阻和恢复路径。复核旧版和撤掉一项检查的命令也在表下。
+
 | 命令 | 作用 |
 | --- | --- |
 | `node .agents/skills/verify-skill-manager/run-verify.mjs` | 完整一轮：launch → doctor → drive → evidence → cleanup |
 | `node .agents/skills/verify-skill-manager/run-verify.mjs --doctor` | 只读体检（可无 server；有 `--url`/`--token` 则查 health） |
 | `node .agents/skills/verify-skill-manager/run-verify.mjs --feature <id>` | 指定功能 |
+| `node .agents/skills/verify-skill-manager/replay-navigation.mjs` | 检查导航验证能否发现故障 |
 
 维护地图用 `/maintain-verification-skill`。

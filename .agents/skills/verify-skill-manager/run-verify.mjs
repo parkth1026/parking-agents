@@ -36,8 +36,10 @@ const proof = {
   result: "NOT_RUN",
   feature,
   runDir,
-  commands: [],
-  observations: {},
+  commands: [`node .agents/skills/verify-skill-manager/run-verify.mjs ${doctorOnly ? "--doctor" : "--feature " + feature}`],
+  platform: process.platform,
+  node: process.version,
+  observations: { steps: [], consoleErrors: [] },
 };
 
 function saveProof() {
@@ -103,8 +105,8 @@ function doctor({ url, token, pid } = {}) {
   });
 }
 
-function makeSandbox() {
-  const sandbox = mkdtempSync(join(tmpdir(), "verify-skill-manager-"));
+async function configureSandbox(sandbox, saved) {
+  const { AGENTS, SKILL_LOCATIONS } = await import(pathToFileURL(join(root, "scripts", "agent-registry.mjs")));
   const home = join(sandbox, "home");
   mkdirSync(join(home, ".claude"), { recursive: true });
   mkdirSync(join(home, ".codex"), { recursive: true });
@@ -119,50 +121,81 @@ function makeSandbox() {
   };
   mkdirSync(envPatch.PARKING_AGENTS_BACKUP_DIR, { recursive: true });
   mkdirSync(envPatch.XDG_CONFIG_HOME, { recursive: true });
-  const saved = {};
+  const roots = [...AGENTS.map(a => a.configRoot), ...SKILL_LOCATIONS.map(loc => loc.root)];
+  for (const config of roots) {
+    for (const key of [...config?.envVars ?? [], ...config?.envFileVars ?? []]) envPatch[key] = undefined;
+  }
   for (const [k, v] of Object.entries(envPatch)) {
     saved[k] = process.env[k];
-    process.env[k] = v;
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
   }
-  return {
-    sandbox,
-    home,
-    restore() {
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-      rmSync(sandbox, { recursive: true, force: true });
-    },
-  };
+}
+
+function observePage({ expected, wait }) {
+  const visible = selector => [...document.querySelectorAll(selector)].filter(el =>
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    el.offsetWidth && el.offsetHeight);
+  const active = visible('nav[aria-label="主导航"] button[aria-current="page"]')
+    .map(el => el.innerText.trim().replace(/\s*\d+$/, "")).join(", ");
+  const heading = visible("h1").map(el => el.innerText.trim()).join(", ");
+  const empty = "暂无已登记的全局指令文件。";
+  let content;
+  let title = expected;
+  if (expected === "技能仓库") {
+    content = visible("main article[data-suite], main article[data-skill]")
+      .map(el => el.innerText.trim()).find(Boolean)?.slice(0, 120);
+  } else if (expected === "Global Instructions") {
+    content = visible('.page textarea[aria-label]:enabled:not([readonly])')[0]?.getAttribute("aria-label");
+    if (!content && visible(".page").some(el => el.innerText.trim() === empty)) {
+      content = empty;
+      title = "";
+    }
+  } else {
+    title = "本机状态与冲突精修中心";
+    content = visible('.page fieldset[aria-label="异常类型筛选"]')[0]?.innerText.trim()
+      || visible(".page td code").map(el => el.innerText.trim()).find(path => /[\\/]skills$/.test(path));
+  }
+  const matched = active === expected && heading === title && Boolean(content);
+  if (wait && !matched) return false;
+  return { expected, active, heading, content: content ?? null, matched };
+}
+
+async function verifyPage(page, expected) {
+  let step;
+  try {
+    const result = await page.waitForFunction(observePage, { expected, wait: true }, { timeout: 10000, polling: 100 });
+    step = await result.jsonValue();
+  } catch (err) {
+    if (err.name !== "TimeoutError") throw err;
+    step = await page.evaluate(observePage, { expected });
+  }
+  proof.observations.steps.push(step);
+  if (!step.matched) {
+    const error = new Error(`页面不符 ${JSON.stringify(step)}`);
+    if (step.active || step.heading) error.failedPage = expected;
+    throw error;
+  }
 }
 
 async function drive(page, featureId) {
   const nav = page.getByRole("navigation", { name: "主导航" });
   if (featureId === "browse-catalog") {
-    await page.getByRole("heading", { name: "技能仓库" }).waitFor({ timeout: 15000 });
-    await page.getByText("Parking Skills", { exact: true }).first().waitFor();
+    await verifyPage(page, "技能仓库");
     await nav.getByRole("button", { name: /Global Instructions/ }).click();
+    await verifyPage(page, "Global Instructions");
     await nav.getByRole("button", { name: /技能仓库/ }).click();
-    await page.getByRole("heading", { name: "技能仓库" }).waitFor();
+    await verifyPage(page, "技能仓库");
     await nav.getByRole("button", { name: /本机状态/ }).click();
+    await verifyPage(page, "本机状态");
     await page.getByRole("button", { name: /Parking Skills/ }).click();
-    await page.getByRole("heading", { name: "技能仓库" }).waitFor();
-    proof.observations.heading = "技能仓库";
-    return;
-  }
-  if (featureId === "edit-prompts") {
+    await verifyPage(page, "技能仓库");
+  } else if (featureId === "edit-prompts") {
     await nav.getByRole("button", { name: /Global Instructions/ }).click();
-    await page.getByText(/Global Instructions|指令|CLAUDE|AGENTS/i).first().waitFor({ timeout: 15000 });
-    proof.observations.promptsVisible = true;
-    return;
-  }
-  if (featureId === "local-status") {
+    await verifyPage(page, "Global Instructions");
+  } else {
     await nav.getByRole("button", { name: /本机状态/ }).click();
-    await page.locator("body").waitFor();
-    const current = nav.getByRole("button", { name: /本机状态/ });
-    await current.waitFor();
-    proof.observations.statusOpened = true;
+    await verifyPage(page, "本机状态");
   }
 }
 
@@ -177,14 +210,7 @@ async function capture(page) {
 }
 
 async function main() {
-  if (doctorOnly && !externalUrl) {
-    await doctor();
-    proof.result = "PASS";
-    saveProof();
-    console.log(`doctor PASS\nevidence: ${runDir}`);
-    return;
-  }
-  if (doctorOnly && externalUrl) {
+  if (doctorOnly) {
     await doctor({ url: externalUrl, token: externalToken });
     proof.result = "PASS";
     saveProof();
@@ -192,22 +218,26 @@ async function main() {
     return;
   }
 
-  let sb = null;
+  const saved = {};
+  let sandbox, browser, page;
   let srv = null;
   try {
     await doctor();
-    sb = makeSandbox();
+    const require = createRequire(join(appDir, "package.json"));
+    const { chromium } = require("playwright");
+    sandbox = mkdtempSync(join(tmpdir(), "verify-skill-manager-"));
+    proof.observations.sandbox = sandbox;
+    await configureSandbox(sandbox, saved);
     const serverUrl = `${pathToFileURL(join(appDir, "server", "server.mjs")).href}?t=${Date.now()}`;
     const { startServer } = await import(serverUrl);
     srv = await startServer({ port: 0, open: false, trackRuntime: false });
     proof.observations.launch = { url: srv.url, port: srv.port, pid: process.pid };
     await doctor({ url: srv.url, token: srv.token, pid: process.pid });
 
-    const require = createRequire(join(appDir, "package.json"));
-    const { chromium } = require("playwright");
-    const browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const consoleErrors = [];
+    browser = await chromium.launch({ headless: true });
+    page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const { consoleErrors } = proof.observations;
+    page.on("crash", () => consoleErrors.push("page crashed"));
     page.on("pageerror", (err) => consoleErrors.push(err.message));
     page.on("console", (msg) => {
       if (msg.type() === "error") consoleErrors.push(msg.text());
@@ -217,30 +247,39 @@ async function main() {
     await page.goto(srv.url, { waitUntil: "domcontentloaded", timeout: 30000 });
     await drive(page, feature);
     await capture(page);
-    proof.observations.consoleErrors = consoleErrors;
-    if (consoleErrors.length) {
-      throw new Error(`console errors: ${consoleErrors.join("; ")}`);
-    }
-    proof.result = "PASS";
-    await browser.close();
+    if (consoleErrors.length) throw new Error(`console errors: ${consoleErrors.join("; ")}`);
   } catch (err) {
-    proof.result = "FAIL";
-    proof.observations.error = String(err?.stack || err);
-    saveProof();
+    if (page && !page.isClosed()) {
+      await capture(page).catch(error => { proof.observations.captureError = String(error); });
+    }
     throw err;
   } finally {
-    if (srv?.server) {
-      await new Promise((r) => srv.server.close(r));
+    try {
+      if (browser) await browser.close();
+    } finally {
+      try {
+        if (srv?.server) await new Promise(resolve => srv.server.close(resolve));
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        if (sandbox) rmSync(sandbox, { recursive: true, force: true, maxRetries: 3 });
+      }
     }
-    if (sb) sb.restore();
-    saveProof();
   }
-  console.log(`${feature} ${proof.result}\nevidence: ${runDir}`);
-  if (proof.result !== "PASS") process.exit(1);
+  proof.result = "PASS";
+  saveProof();
+  console.log(`${feature} PASS\nevidence: ${runDir}`);
 }
 
 main().catch((err) => {
-  console.error(err);
+  proof.result = "FAIL";
+  if (err.failedPage && !proof.observations.consoleErrors.length) {
+    proof.observations.failedPage = err.failedPage;
+  }
+  proof.observations.error = String(err?.stack || err);
+  console.error(err, "\nevidence:", runDir);
   saveProof();
   process.exit(1);
 });

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { AGENTS, SKILL_LOCATIONS } from "../../../scripts/agent-registry.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
@@ -14,8 +15,16 @@ const dir = mkdtempSync(join(output, "navigation-"));
 console.log("evidence:", dir);
 const digest = data => createHash("sha256").update(data).digest("hex");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
-const baseline = process.argv.includes("--baseline");
-const source = baseline ? git("show", "4d075716173eabd2f87e723dabe1a2a43ccf6329:" + entry) : readFileSync(runner, "utf8");
+const [, , option] = process.argv;
+if (process.argv.length > 3 || ![undefined, "--baseline", "--omit-status"].includes(option)) {
+  throw new Error("Use --baseline or --omit-status or no argument");
+}
+const baseline = option === "--baseline";
+const original = baseline ? git("show", "4d075716173eabd2f87e723dabe1a2a43ccf6329:" + entry) : readFileSync(runner, "utf8");
+const statusCheck = 'await verifyPage(page, "本机状态");';
+const omitStatus = option === "--omit-status";
+const source = omitStatus ? original.replace(statusCheck, "") : original;
+if (omitStatus && source === original) throw new Error("INCONCLUSIVE: missing status check");
 const home = "技能仓库";
 const editor = "Global Instructions";
 const status = "本机状态";
@@ -25,11 +34,18 @@ const routes = {
   "local-status": [status],
 };
 const report = {
-  revision: git("rev-parse", "HEAD").trim(), entry, baseline, runner: digest(source),
+  revision: git("rev-parse", "HEAD").trim(), entry, baseline, omitStatus, runner: digest(source),
   platform: process.platform, node: process.version, rows: [],
 };
-const index = join(root, "apps/skill-manager/dist/index.html");
-if (existsSync(index)) report.build = digest(readFileSync(index));
+const dist = join(root, "apps/skill-manager/dist");
+if (existsSync(dist)) {
+  const files = readdirSync(dist, { recursive: true, withFileTypes: true })
+    .filter(file => file.isFile()).map(file => join(file.parentPath, file.name)).sort();
+  report.build = digest(JSON.stringify(files.map(file => [file.slice(dist.length + 1), digest(readFileSync(file))])));
+}
+const configs = [...AGENTS.map(a => a.configRoot), ...SKILL_LOCATIONS.map(loc => loc.root)];
+const overrides = new Set(configs.flatMap(c => [...c?.envVars ?? [], ...c?.envFileVars ?? []]));
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !overrides.has(key.toUpperCase())));
 
 function watch(mode) {
   const actual = () => ({
@@ -61,7 +77,9 @@ function run(mode, feature) {
   const path = join(dir, mode + "-" + feature);
   mkdirSync(path);
   const hook = "await page.goto(srv.url,";
-  const injected = source
+  const program = feature === "browse-catalog" ? source : original;
+  row.runner = digest(program);
+  const injected = program
     .replaceAll("import.meta.url", () => JSON.stringify(pathToFileURL(runner).href))
     .replace('join(root, "artifacts", "verify-skill-manager")', () => JSON.stringify(path))
     .replace(hook, `await page.addInitScript(${watch}, ${JSON.stringify(mode)});
@@ -72,7 +90,7 @@ function run(mode, feature) {
       };
       ${hook}`);
   const child = spawnSync(process.execPath, ["--input-type=module", "-", "--feature", feature], {
-    cwd: root, input: injected, encoding: "utf8", timeout: 90000, windowsHide: true,
+    cwd: root, env, input: injected, encoding: "utf8", timeout: 90000, windowsHide: true,
   });
   row.exit = child.status;
   row.stderr = child.error?.message ?? child.stderr;
@@ -83,6 +101,7 @@ function run(mode, feature) {
   const { result, trace, observations } = JSON.parse(readFileSync(row.proof, "utf8"));
   Object.assign(row, { result, trace, failedPage: observations.failedPage });
   const health = observations.doctor?.health;
+  if (!existsSync(observations.evidence?.aria) || !existsSync(observations.evidence?.screen)) return row;
   if (!trace || child.status == null || !health?.ok || health.pid !== observations.launch?.pid
     || health.port !== observations.launch.port || observations.consoleErrors?.length) return row;
   const { clicks, final } = trace;

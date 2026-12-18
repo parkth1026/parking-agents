@@ -8,7 +8,7 @@
 
 | 次序 | 建议和理由 | 最小验证与改选条件 |
 | --- | --- | --- |
-| 先消除已知误判 | **12、13　#290 的三条工作台路径。** 原判据在已知故障上放行。已有浏览器驱动可用 | 在原入口验证必经页内容、合法空态和恢复。另留一个新故障。若内容没有可区分信号，先改善观察，暂停单独放行 |
+| 先消除已知误判 | **12、13　#290 的三条工作台路径。** [新检查](transfer.md#在项目入口重跑)已识别旧检查漏掉的 5 个故障 | 页面或驱动改版后重跑复核。若内容没有可区分信号，先改善观察，暂停单独放行 |
 | 同期验证设计能力 | **01、02、05、08、11　选一项新需求，跟到集成版本。** 现有案例多从已知问题出发，容易高估“发现问题和选方案”的能力 | 首次提案保留原始反馈、维持现状的选项、用户选择和推翻条件。换人从原入口验收一个改动和一个不变项。若旧办法足够，保留入口并停止新增 |
 | 在下一次有状态发布前 | **06、14、16、17　串起升级、恢复和退出。** 已有备份与恢复工具。仍需区分恢复文件、恢复旧版本可用性和恢复用户工作 | 隔离副本执行旧版读取、新版写入、回退或向前修复。读回原用户数据、本地定制与未选目标。若不承诺旧版可读，明确迁移点和恢复办法 |
 | 在扩大自动化前 | **04、19、20、21　验证是否值得复用。** 单项提速可能把工作转给评审者 | 对同类任务分别比较原项目、增加指南、接入选定能力。保留未运行与失败样本。若两次增量均无收益，停在原办法。换任务验证，避免把熟悉题目当作迁移 |
@@ -41,7 +41,7 @@
 | 09 环境与工具 | [OpenAI 工程支撑实践](https://openai.com/index/harness-engineering/)把项目知识和反馈留在执行环境 | `create-verification-skill` 连接操作和证据 | **有入口**。[启动标准化](../../../skills/workflow/aes-standardize-repo/SKILL.md)要求实跑安全动作。仍要让陌生执行者从项目首页找到它，记录首次求助点 |
 | 10 实现与评审 | [Google 小变更](https://google.github.io/eng-practices/review/developer/small-cls.html)降低评审复杂度。[评审标准](https://google.github.io/eng-practices/review/reviewer/standard.html)关注整体代码健康 | `tdd` 先暴露失败，`correct` 消除复发条件 | **有入口**。[项目评审](../../agents/skill-review.md)按后果定风险。拆小后若各步均通过，仍须在合并版本核对跨入口承诺 |
 | 11 配置与集成 | [DORA 目录](https://dora.dev/capabilities/)把版本控制、持续集成、测试数据和自动部署分开考察 | `shipping` 追踪候选变化 | **有记录**。[#288](../../agents/skill-p1-acceptance.md)有 Windows 结果。[工作流](../../../.github/workflows/ci.yml)列出 macOS。配置存在仍缺对应实机结果 |
-| 12 用户结果 | [Anthropic 智能体评测](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)区分动作记录与环境终态 | `maintain-verification-skill` 比对功能说明和实际驱动 | **已见失效**。[浏览要求](../../../.agents/skills/verify-skill-manager/features/browse-catalog.md)包含列表或套装区域。[驱动](../../../.agents/skills/verify-skill-manager/run-verify.mjs)主要等标题。下一次应在每个必经页检查目标内容 |
+| 12 用户结果 | [Anthropic 智能体评测](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)区分动作记录与环境终态 | `maintain-verification-skill` 比对功能说明和实际驱动 | **有记录**。[驱动](../../../.agents/skills/verify-skill-manager/run-verify.mjs)逐页检查内容。[正式复核](transfer.md#在项目入口重跑)在撤去中间检查后再次出现一条漏报。打开页面没有验证保存 |
 | 13 检查质量 | [Google 变异测试](https://research.google/pubs/practical-mutation-testing-at-scale-a-view-from-google/)筛选有意义的错误，避免把无效变更计为漏报 | `eval` 控制对照，保留失败样本 | **有记录**。[历史回放](../../software-factory/practice.md#已有检查足够时直接复用)中 B、C 撤去保护会触发预期失败，A 没有做等价撤除。不能把这三项都记为同等强度 |
 | 14 发布控制 | [Google 分批发布](https://sre.google/workbook/canarying-releases/)比较候选与对照，观察扩大影响前的信号 | `shipping` 检查当前证据与依赖 | **有入口**。[分享包测试](../../../tests/skills/test-public-release-bundle.mjs)可验证解压后使用。离线分发先验证指定宿主组合。无流量对照时不声称线上灰度已通过 |
 | 15 运行可靠性 | [Google 错误预算示例](https://sre.google/workbook/error-budget-policy/)把可靠性目标和发布策略关联 | `runtime-forensics` 观察实际实例 | **有记录**。[#287](../../agents/skill-p0-acceptance.md)区分来源丢失、未知、错误和恢复。持续服务才需另定观察窗口、用户成功比例与暂停权。不能直接照搬示例阈值 |
