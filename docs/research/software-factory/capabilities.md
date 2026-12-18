@@ -1,8 +1,8 @@
 # 能力地图的依据与本仓缺口
 
-2026-12-16 · [地图正文](../../software-factory/capabilities.md) · [研究入口](README.md) · [固定版 pstack 对照](pstack.md)
+2026-12-19 · [地图正文](../../software-factory/capabilities.md) · [研究入口](README.md) · [固定版 pstack 对照](pstack.md)
 
-**本仓能找到访谈、契约、原型、分工、安装、回放和评测入口。最值得先查的是这些入口交接时，用户原来的要求还有没有得到验证。** 工作台能复现错放。其他领域有些缺少项目间通用的判断办法，有些只缺实测。本页分别说明。
+**本仓能找到访谈、契约、原型、分工、安装、回放和评测入口。最值得先查的是这些入口交接时，用户原来的要求还有没有得到验证。** 工作台已能检出旧版漏掉的 5 项故障。其他领域有些缺少项目间通用的判断办法，有些只缺实测。本页分别说明。
 
 ## 先做哪些决定
 
@@ -22,7 +22,7 @@
 - **范围。** [ISO/IEC/IEEE 12207:2026 公开摘要](https://www.iso.org/standard/90219.html)覆盖构想、获取与供应、开发、运行、支持、维护及退出。本次只用公开范围，未逐条审计付费标准。用 [IEEE SWEBOK 4.0a 目录](https://ieeecs-media.computer.org/media/education/swebok/swebok-v4.pdf#page=6)检查知识缺项，用 [DORA 能力目录](https://dora.dev/capabilities/)检查组织与交付实践。三者各有侧重，本仓按需要独立作出的决定重新分组。
 - **本仓。** 以 `303a5aa` 为代码基线，另读工作区指南、研究、架构记录和分享包测试。沿 [项目文档](../../README.md)、工作流技能、安装器及其测试追到具体入口。检索退役、回滚、来源、授权、误判、成本和积压。对照 [pstack 0.15.51](pstack.md) 已记录的入口与[作者实践](evidence.md)。下表只列可借用部分，空白处不推断上游做不到。
 - **证据。** “已见失效”指有明确反例。“有记录”指存在限定版本和条件的观察。“有入口”指能定位说明、代码或测试。“待调查”指样本不能回答问题。每项状态只修饰紧随其后的事实。均不代表整个领域通过，历史材料也不算本次重跑。
-- **限制。** 这里没有团队访谈、真实运营数据、跨平台重验或跨项目独立盲测。未在所列入口发现统一办法，不等于整个仓库或团队从未做过。标准目录不能替代安全、隐私、无障碍或行业合规评审。
+- **限制。** 这里没有团队访谈、真实运营数据或跨平台重验。外部写作工具的对照使用独立会话，但项目在设计阶段已经用过。未在所列入口发现统一办法，不等于整个仓库或团队从未做过。标准目录不能替代安全、隐私、无障碍或行业合规评审。
 
 ## 逐项对照
 
@@ -48,9 +48,9 @@
 | 16 事件恢复 | [Google 事件分工](https://sre.google/static/pdf/Anatomy_Of_An_Incident.pdf#page=38)明确协调和通信。[Cloudflare 事故](https://blog.cloudflare.com/18-november-2025-outage/)展示配置产物也会传播故障 | `pause-safely` 保存状态，`session-pickup` 复核前提 | **有入口**。[上游恢复](../../agents/skill-upstream-sync.md#失败恢复)说明异常与强制终止。补测恢复后原受影响使用者能否继续，避免只核对锁文件 |
 | 17 维护退役 | [英国政府退役指南](https://www.gov.uk/service-manual/agile-delivery/retiring-your-service)要求说明替代路径、通知和数据去向 | `blast-radius` 找外部消费者 | **有入口**。[安装测试](../../../tests/skills/test-install-skills.mjs)覆盖退役副本清理。[生命周期](../../agents/skill-release.md)控制默认安装。仍需查外部调用者、定制数据与支持退出安排 |
 | 18 安全与隐私 | [NIST SSDF 安全开发框架](https://csrc.nist.gov/Projects/SSDF)覆盖开发过程。[SLSA 1.2 产物核验](https://slsa.dev/spec/v1.2/verifying-artifacts)要求核对来源预期。[NIST 隐私框架](https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.40.pdf#page=11)覆盖处理与处置 | `blast-radius` 辅助盘点影响范围 | **有入口**。[公开扫描](../../../scripts/check-public-sanitization.mjs)和[包边界](../../../config/public-release.json)各管一部分。待查来源信任、日志保留和撤销路径。公开包排除了文件，Git 历史仍可能包含它 |
-| 19 智能体授权 | [DORA 的 AI 能力实践](https://cloud.google.com/blog/products/ai-machine-learning/from-adoption-to-impact-putting-the-dora-ai-capabilities-model-to-work)关注组织政策和环境。[Anthropic](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)按任务评测模型与工具组合 | `pause-safely` 保留停止点 | **有入口**。[授权原则](../../software-factory/principles.md#分别判断能力和授权)和[技能评测](../../../skills/workflow/parking-skill-creator/SKILL.md)已分开。需在同一任务改变权限或撤销授权，验证实际副作用 |
+| 19 智能体授权 | [DORA 的 AI 能力实践](https://cloud.google.com/blog/products/ai-machine-learning/from-adoption-to-impact-putting-the-dora-ai-capabilities-model-to-work)关注组织政策和环境。[Anthropic](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)按任务评测模型与工具组合 | `pause-safely` 保留停止点 | **已见失效**。[独立对照](./transfer.md#两篇指南改变了哪些决定)中有 4 次只读任务向临时目录写入。按[授权原则](../../software-factory/principles.md#分别判断能力和授权)先验证写入限制，再试权限变化 |
 | 20 交付度量 | [SPACE 开发者生产力度量](https://www.microsoft.com/en-us/research/publication/the-space-of-developer-productivity-theres-more-to-it-than-you-think/)要求多维判断。[METR 后续说明](https://metr.org/blog/2026-02-24-uplift-update/)指出自选参与和计时偏差 | `benchmark-checklist` 排查遗漏和波动 | **待调查**。[度量规则](../../software-factory/evolution.md#怎样知道指南在起作用)定义了分母。尚缺同类任务中评审等待、返工、人工负担和用户结果的联合记录 |
-| 21 组织学习 | [Basili 经验工厂](https://www.cs.umd.edu/~basili/presentations/1SELpersp.SEKE99.pdf#page=11)把项目交付和经验整理分工，按新环境调整经验 | `reflect` 分流经验，`correct` 改回项目 | **有记录**。[写作工具试验](./transfer.md#五用相同回执回答两个问题)证明题目可区分。下一次需换陌生执行者和未公布答案的任务，分别检验指导与实际入口的收益 |
+| 21 组织学习 | [Basili 经验工厂](https://www.cs.umd.edu/~basili/presentations/1SELpersp.SEKE99.pdf#page=11)把项目交付和经验整理分工，按新环境调整经验 | `reflect` 分流经验，`correct` 改回项目 | **有记录**。[写作工具试验](./transfer.md#两篇指南改变了哪些决定)未显示稳定收益。下一次换未参与设计的项目，分别检验指南和项目入口的作用 |
 
 ## 反查地图是否漏项
 
