@@ -36,7 +36,7 @@ node .agents/skills/verify-skill-install-crash-recovery/run-check.mjs
 - `CommitMatches`：提交日志存在后，目标结果固定为提交的新版（卸载为不存在），恢复不能给出与提交日志冲突的状态。
 - `OldPreserved`：提交前旧版持续存在于目标位置或备份/回收站。
 - `Settled`：事务日志清除后，目标为新版且已提交，或旧版且未提交；备份目录为空，且不存在部分删除的暂存残余。
-- `RecoveryProgress`：所有 `journal = "valid"` 的可达状态（含递归清理中断留下的部分备份/回收站 `OldPartial` 与部分暂存目录 `NewPartial`）均至少有一个与 `recoverOne` 对应的恢复动作可执行并收敛至 `journal = "none"`。
+- `RecoveryProgress` 检查每个有效日志状态是否符合已列出的恢复条件，含部分备份或回收站 `OldPartial` 与部分暂存目录 `NewPartial`。真实代码矩阵另行检查中断后再次恢复的结果。模型没有证明持续中断时也能最终完成。
 
 ## 已解决的缺陷记录
 
@@ -69,8 +69,8 @@ node .agents/skills/verify-skill-install-crash-recovery/run-check.mjs
 
 不在模型范围内：`adoptSkill`、`migrate`、`restoreBackupSkill`、`archiveSkill`、`relocateBackupDir`、锁竞争与 PID 存活判断、`trySwapStaged` 的 EBUSY 重试/回滚错误路径、写日志前的暂存孤儿目录、文件系统除目录 rename 原子性以外的损坏（位翻转、部分写文件）。
 
-同步提交：`2253bb4ddceb600cbbab644ea5679069b6a50586`。
+同步提交为 `7fd2f58e961b7d63f09adb49c162a7cb02154d4e`。
 
-修改上述覆盖函数后，先运行 `git diff 2253bb4ddceb600cbbab644ea5679069b6a50586 -- scripts/skill-install-copy.mjs` 判断是否需要更新模型、代码矩阵与同步提交。只有确认验证仍描述新代码后，才把同步提交前移到新的 HEAD。
+修改上述覆盖函数后，先运行 `git diff 7fd2f58e961b7d63f09adb49c162a7cb02154d4e -- scripts/skill-install-copy.mjs` 判断是否需要更新模型、代码矩阵与同步提交。只有确认验证仍描述新代码后，才把同步提交前移到新的 HEAD。
 
 维护验证用 `/maintain-formal-verification-skill`。
