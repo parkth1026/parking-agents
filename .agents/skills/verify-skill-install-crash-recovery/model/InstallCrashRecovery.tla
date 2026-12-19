@@ -92,20 +92,22 @@ DeleteBackupCrash ==
 
 \* --- recovery (recoverOne / recoverLocked) ---------------------------------------
 
-\* hasBackup && !valid(backup, j.before) returns null: all recovery actions below
-\* require backup \in {None, Old} and staging \in {None, New}.
+\* Branch-accurate validation in recoverOne:
+\* - pre-backup rollback ignores partial staging (staging \in {New, NewPartial})
+\* - post-commit cleanup ignores partial backup/trash when keepBackup = false (backup \in {Old, OldPartial})
+\* - pre-commit roll-forward, restore-backup, and uninstall commit still require intact Old/New
 
 \* update, crash after journal before backup rename: hasStage && hasTarget
 RecoverRollbackStageComplete ==
     /\ journal = "valid" /\ committed = FALSE /\ op = "update"
-    /\ target = Old /\ backup = None /\ staging = New
+    /\ target = Old /\ backup = None /\ staging \in {New, NewPartial}
     /\ staging' = None
     /\ UNCHANGED << op, target, backup, journal, committed >>
 
-\* Process dies midway inside rmSync(staged, { recursive: true })
+\* Process dies midway inside rmSync(staged, { recursive: true, force: true })
 RecoverRollbackStageCrash ==
     /\ journal = "valid" /\ committed = FALSE /\ op = "update"
-    /\ target = Old /\ backup = None /\ staging = New
+    /\ target = Old /\ backup = None /\ staging \in {New, NewPartial}
     /\ staging' = NewPartial
     /\ UNCHANGED << op, target, backup, journal, committed >>
 
@@ -147,12 +149,26 @@ RecoverUninstallRollback ==
     /\ journal' = "none"
     /\ UNCHANGED << op, target, backup, staging, committed >>
 
-\* uninstall: target None, trash present -> logCommit, then logCommit path cleans trash
+\* uninstall: target None, trash present -> logCommit, then post-commit path cleans trash
 RecoverUninstallCommit ==
     /\ journal = "valid" /\ committed = FALSE /\ op = "uninstall"
     /\ target = None /\ backup = Old /\ staging = None
     /\ committed' = TRUE
     /\ UNCHANGED << op, target, backup, staging, journal >>
+
+\* Post-commit backup/trash cleanup in recoverOne (succeeds)
+RecoverDeleteBackupComplete ==
+    /\ journal = "valid" /\ committed = TRUE /\ staging = None /\ backup \in {Old, OldPartial}
+    /\ ((op = "update" /\ target = New) \/ (op = "uninstall" /\ target = None))
+    /\ backup' = None
+    /\ UNCHANGED << op, target, staging, journal, committed >>
+
+\* Process dies midway inside post-commit rmSync(backup/trash) during recovery
+RecoverDeleteBackupCrash ==
+    /\ journal = "valid" /\ committed = TRUE /\ staging = None /\ backup \in {Old, OldPartial}
+    /\ ((op = "update" /\ target = New) \/ (op = "uninstall" /\ target = None))
+    /\ backup' = OldPartial
+    /\ UNCHANGED << op, target, staging, journal, committed >>
 
 \* recoverLocked unlinks the journal after recoverOne succeeds
 RecoverUnlinkCommittedJournal ==
@@ -177,6 +193,8 @@ Next ==
     \/ RecoverCommitLog
     \/ RecoverUninstallRollback
     \/ RecoverUninstallCommit
+    \/ RecoverDeleteBackupComplete
+    \/ RecoverDeleteBackupCrash
     \/ RecoverUnlinkCommittedJournal
 
 Spec == Init /\ [][Next]_vars
@@ -200,19 +218,16 @@ OldPreserved ==
 Settled ==
     journal = "none" =>
         /\ backup = None
+        /\ staging /= NewPartial
         /\ ((op = "install" => ((target = None /\ ~committed) \/ (target = New /\ committed)))
             /\ (op = "update" => ((target = Old /\ ~committed) \/ (target = New /\ committed)))
             /\ (op = "uninstall" => ((target = Old /\ ~committed) \/ (target = None /\ committed))))
 
-\* FINDING: a crash during recursive cleanup leaves a partial backup or staging tree.
-\* recoverOne pre-checks hasBackup/hasStage with valid(...) and returns null forever, so
-\* the journal can never settle even though the target is already committed/rolled back.
-NoStuckJournal ==
-    journal = "none" \/ ~(backup = OldPartial \/ staging = NewPartial)
-
+\* Every reachable state with an active journal has an enabled recovery progress step,
+\* including states where a previous recursive rmSync crashed mid-cleanup.
 RecoveryProgress ==
-    (journal = "valid" /\ backup /= OldPartial /\ staging /= NewPartial) =>
-        \/ (committed = FALSE /\ backup = None /\ staging = New /\ target = Old /\ op = "update")
+    journal = "valid" =>
+        \/ (committed = FALSE /\ backup = None /\ staging \in {New, NewPartial} /\ target = Old /\ op = "update")
         \/ (committed = FALSE /\ backup = None /\ staging = None /\ target = Old /\ op \in {"update", "uninstall"})
         \/ (committed = FALSE /\ backup = Old /\ staging = New /\ target = None /\ op = "update")
         \/ (committed = FALSE /\ backup = None /\ staging = New /\ target = None /\ op = "install")
@@ -221,7 +236,8 @@ RecoveryProgress ==
             /\ ((op = "install" /\ backup = None) \/ (op = "update" /\ backup = Old)))
         \/ (committed = FALSE /\ op = "uninstall" /\ target = Old /\ backup = None /\ staging = None)
         \/ (committed = FALSE /\ op = "uninstall" /\ target = None /\ backup = Old /\ staging = None)
-        \/ (committed = TRUE /\ backup = Old /\ staging = None)
+        \/ (committed = TRUE /\ backup \in {Old, OldPartial} /\ staging = None
+            /\ ((op = "update" /\ target = New) \/ (op = "uninstall" /\ target = None)))
         \/ (committed = TRUE /\ backup = None /\ staging = None
             /\ ((op = "uninstall" /\ target = None) \/ (op /= "uninstall" /\ target = New)))
 
@@ -232,6 +248,6 @@ Safety ==
     /\ Settled
     /\ RecoveryProgress
 
-Inv == Safety /\ NoStuckJournal
+Inv == Safety
 
 =============================================================================

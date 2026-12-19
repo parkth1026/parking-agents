@@ -826,7 +826,16 @@ function acquireLock(root) {
   mkdirSync(temp, { recursive: true });
   try {
     writeFileSync(join(temp, owner), "", { flag: "wx" });
-    renameSync(temp, lock);
+    let err = tryRename(temp, lock);
+    if (process.platform === "win32") {
+      for (const ms of [20, 40, 80, 160, 320]) {
+        if (!err || !BUSY_CODES.has(err.code) || entryKind(lock) !== "absent") break;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+        if (entryKind(lock) !== "absent") break;
+        err = tryRename(temp, lock);
+      }
+    }
+    if (err) throw err;
   } catch (err) {
     rmSync(temp, { recursive: true, force: true });
     if (entryKind(lock) !== "absent") throw new Error("another installer process holds the lock");
@@ -965,34 +974,50 @@ function recoverOne(root, j) {
     return matches(dir, root, j.name, expected);
   };
   if (isLinkOp && !hasBackup && hasTarget && !sameLink(target, j.link)) return null;
-  if (hasBackup && !valid(backup, j.before)) return null;
-  if (hasStage && !valid(staged, j.after)) return null;
+  const tx = j.staged ?? j.backup;
+  const alreadyCommitted = Boolean(tx && committed(root, tx));
 
   let result = "completed";
   if (j.op === "uninstall") {
     if (hasTarget) return !hasBackup && valid(target, j.before) ? "rolled-back" : null;
-    if (!hasBackup && !committed(root, j.backup)) return null;
+    if (alreadyCommitted) {
+      if (hasBackup) rmSync(backup, { recursive: true, force: true });
+      return "completed";
+    }
+    if (!hasBackup || !valid(backup, j.before)) return null;
+    logCommit(root, j, "completed");
+    rmSync(backup, { recursive: true, force: true });
+    return "completed";
   } else if (hasStage && hasTarget) {
-    if (hasBackup || !valid(target, j.before)) return null;
-    rmSync(staged, { recursive: true });
+    if (hasBackup || alreadyCommitted || !valid(target, j.before)) return null;
+    rmSync(staged, { recursive: true, force: true });
     return "rolled-back";
   } else if (hasStage) {
-    if (backup && !hasBackup) return null;
+    if (alreadyCommitted || !valid(staged, j.after) || (backup && (!hasBackup || !valid(backup, j.before)))) return null;
     renameSync(staged, target);
     result = "rolled-forward";
+    logCommit(root, j, result);
+    if (hasBackup && !j.keepBackup) rmSync(backup, { recursive: true, force: true });
+    return result;
   } else if (hasTarget) {
     if (!valid(target, j.after)) {
-      return !hasBackup && valid(target, j.before) ? "rolled-back" : null;
+      return !alreadyCommitted && !hasBackup && valid(target, j.before) ? "rolled-back" : null;
     }
-  } else if (hasBackup && !committed(root, j.backup)) {
+    if (j.keepBackup) {
+      if (backup && (!hasBackup || !valid(backup, j.before))) return null;
+    } else if (!alreadyCommitted && hasBackup && !valid(backup, j.before)) {
+      return null;
+    }
+    logCommit(root, j, result);
+    if (hasBackup && !j.keepBackup) rmSync(backup, { recursive: true, force: true });
+    return result;
+  } else if (hasBackup && !alreadyCommitted) {
+    if (!valid(backup, j.before)) return null;
     renameSync(backup, target);
     return "restored-backup";
   } else {
     return null;
   }
-  logCommit(root, j, result);
-  if (hasBackup && !j.keepBackup) rmSync(backup, { recursive: true });
-  return result;
 }
 
 function recoverLocked(root) {

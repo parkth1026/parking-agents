@@ -196,7 +196,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
 | product | 5 | 产品与商业评审、调研 | ✓ |
 | third-party | 46 | 上游同步产物，保持上游目录结构：mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor、anti-ai-writing-kit-zh、ssh-easy-link 各 1（共 14 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
-| pub | 20 | 自有对外发布技能 | ✓ |
+| pub | 21 | 自有对外发布技能 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
 | workflow | 15 | aes-* 访谈/工作流家族与通用流程 | ✓ |
 

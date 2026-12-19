@@ -3,6 +3,7 @@
   "privatePaths": [
     ".aes-workflow/",
     ".agents/skills/",
+    ".claude/skills/",
     ".copilot/",
     ".venv/",
     ".vscode/",

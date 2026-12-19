@@ -493,6 +493,17 @@
     },
     {
       "kind": "test",
+      "consumer": "tests/skills/replay-skill-review.mjs",
+      "source": "gh",
+      "skills": [
+        "gh"
+      ],
+      "files": [
+        "skills/third-party/gh/gh/SKILL.md"
+      ]
+    },
+    {
+      "kind": "test",
       "consumer": "package.json",
       "source": "mattpocock-skills",
       "skills": [

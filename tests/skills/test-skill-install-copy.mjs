@@ -1660,3 +1660,157 @@ describe("Issue #269: inspectForeign & adoptSkill", () => {
     assert.equal(existsSync(join(extSrc, RECEIPT_FILE)), false);
   });
 });
+
+describe("lock acquisition backoff and interrupted cleanup recovery", () => {
+  test("rapid back-to-back lock/install/uninstall cycles and active live-PID contention rejection", t => {
+    const targetRoot = hosts.hostA;
+    const skills = Array.from({ length: 6 }, (_, idx) => makeSkill(`rapid-${idx}`));
+    for (let round = 0; round < 3; round += 1) {
+      for (const skill of skills) {
+        assert.equal(installSkill({ targetRoot, skill }).action, "installed");
+      }
+      for (const skill of skills) {
+        assert.equal(uninstallSkill({ targetRoot, name: skill.name, skill }).action, "uninstalled");
+      }
+    }
+
+    if (process.platform === "win32") {
+      const skill = makeSkill("eperm-lock");
+      const origRename = fs.renameSync;
+      let transientFails = 0;
+      const spy = t.mock.method(fs, "renameSync", (from, to) => {
+        if (String(to).endsWith(`${STATE_DIR}\\lock`) || String(to).endsWith(`${STATE_DIR}/lock`)) {
+          if (transientFails < 2) {
+            transientFails += 1;
+            throw Object.assign(new Error("EPERM: transient lock rename"), { code: "EPERM" });
+          }
+        }
+        return origRename(from, to);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.equal(installSkill({ targetRoot, skill }).action, "installed");
+        assert.equal(transientFails, 2);
+      } finally {
+        spy.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.equal(uninstallSkill({ targetRoot, name: skill.name, skill }).action, "uninstalled");
+    }
+
+    const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { windowsHide: true });
+    try {
+      const contender = makeSkill("contended");
+      writeTree(targetRoot, { [`${STATE_DIR}/lock/${holder.pid}-live-abcdef12`]: "" });
+      assert.throws(() => installSkill({ targetRoot, skill: contender }), /another installer process/);
+    } finally {
+      holder.kill();
+      rmSync(join(targetRoot, STATE_DIR, "lock"), { recursive: true, force: true });
+    }
+  });
+
+  test("interrupted cleanup settles partial backup, trash, and staging, while corrupted preserved or uncommitted backup stays pending", () => {
+    // 1) partial backup after committed update (keepBackup: false) settles cleanly
+    {
+      const root = join(srcRoot, "partial-case-1");
+      const skill = makeSkill("p-update");
+      assert.equal(installSkill({ targetRoot: root, skill }).action, "installed");
+      writeFileSync(join(skill.dir, "SKILL.md"), "---\nname: p-update\n---\nv2\n");
+      assert.equal(
+        runCli(["update", "--target", root, "--skill-dir", skill.dir], { SKILL_INSTALL_COPY_CRASH_AT: "after-log" }).status,
+        86,
+      );
+      const backupDir = join(root, STATE_DIR, "backup");
+      const backupId = readdirSync(backupDir)[0];
+      rmSync(join(backupDir, backupId, "SKILL.md"));
+      const rec = recover({ targetRoot: root });
+      assert.deepEqual(rec, { actions: [{ name: "p-update", result: "completed" }], pending: [] });
+      assert.deepEqual(readdirSync(backupDir), []);
+      assert.deepEqual(readdirSync(join(root, STATE_DIR, "journal")), []);
+      assert.match(readFileSync(join(root, "p-update", "SKILL.md"), "utf8"), /v2/);
+    }
+
+    // 2) partial trash after committed uninstall settles cleanly
+    {
+      const root = join(srcRoot, "partial-case-2");
+      const skill = makeSkill("p-uninstall");
+      assert.equal(installSkill({ targetRoot: root, skill }).action, "installed");
+      assert.equal(
+        runCli(["uninstall", "--target", root, "--name", skill.name, "--skill-dir", skill.dir], {
+          SKILL_INSTALL_COPY_CRASH_AT: "after-log",
+        }).status,
+        86,
+      );
+      const trashDir = join(root, STATE_DIR, "trash");
+      const trashId = readdirSync(trashDir)[0];
+      rmSync(join(trashDir, trashId, "SKILL.md"));
+      const rec = recover({ targetRoot: root });
+      assert.deepEqual(rec, { actions: [{ name: "p-uninstall", result: "completed" }], pending: [] });
+      assert.deepEqual(readdirSync(trashDir), []);
+      assert.deepEqual(readdirSync(join(root, STATE_DIR, "journal")), []);
+      assert.equal(existsSync(join(root, "p-uninstall")), false);
+    }
+
+    // 3) partial staging during pre-backup rollback settles cleanly
+    {
+      const root = join(srcRoot, "partial-case-3");
+      const skill = makeSkill("p-stage");
+      assert.equal(installSkill({ targetRoot: root, skill }).action, "installed");
+      writeFileSync(join(skill.dir, "SKILL.md"), "---\nname: p-stage\n---\nv2\n");
+      assert.equal(
+        runCli(["update", "--target", root, "--skill-dir", skill.dir], { SKILL_INSTALL_COPY_CRASH_AT: "after-journal" }).status,
+        86,
+      );
+      const stagingDir = join(root, STATE_DIR, "staging");
+      const stagingId = readdirSync(stagingDir)[0];
+      rmSync(join(stagingDir, stagingId, "SKILL.md"));
+      const rec = recover({ targetRoot: root });
+      assert.deepEqual(rec, { actions: [{ name: "p-stage", result: "rolled-back" }], pending: [] });
+      assert.deepEqual(readdirSync(stagingDir), []);
+      assert.deepEqual(readdirSync(join(root, STATE_DIR, "journal")), []);
+      assert.match(readFileSync(join(root, "p-stage", "SKILL.md"), "utf8"), /v1/);
+    }
+
+    // 4a) corrupted backup when keepBackup: true STILL returns pending (even after logCommit)
+    {
+      const root = join(srcRoot, "partial-case-4a");
+      const skill = makeSkill("p-keep");
+      assert.equal(installSkill({ targetRoot: root, skill }).action, "installed");
+      writeFileSync(join(root, "p-keep", "local.txt"), "user data\n");
+      writeFileSync(join(skill.dir, "SKILL.md"), "---\nname: p-keep\n---\nv2\n");
+      assert.equal(
+        runCli(["update", "--target", root, "--skill-dir", skill.dir, "--force"], {
+          SKILL_INSTALL_COPY_CRASH_AT: "after-log",
+        }).status,
+        86,
+      );
+      const backupDir = join(root, STATE_DIR, "backup");
+      const backupId = readdirSync(backupDir)[0];
+      writeFileSync(join(backupDir, backupId, "tampered.txt"), "corrupted\n");
+      const rec = recover({ targetRoot: root });
+      assert.deepEqual(rec.pending, ["p-keep.json"]);
+      assert.equal(existsSync(join(root, STATE_DIR, "journal", "p-keep.json")), true);
+      assert.equal(readFileSync(join(backupDir, backupId, "local.txt"), "utf8"), "user data\n");
+    }
+
+    // 4b) corrupted backup when !committed and target is missing STILL returns pending
+    {
+      const root = join(srcRoot, "partial-case-4b");
+      const skill = makeSkill("p-uncommitted");
+      assert.equal(installSkill({ targetRoot: root, skill }).action, "installed");
+      writeFileSync(join(skill.dir, "SKILL.md"), "---\nname: p-uncommitted\n---\nv2\n");
+      assert.equal(
+        runCli(["update", "--target", root, "--skill-dir", skill.dir], { SKILL_INSTALL_COPY_CRASH_AT: "after-backup" }).status,
+        86,
+      );
+      rmSync(join(root, STATE_DIR, "staging"), { recursive: true, force: true });
+      const backupDir = join(root, STATE_DIR, "backup");
+      const backupId = readdirSync(backupDir)[0];
+      rmSync(join(backupDir, backupId, "references", "a.md"));
+      const rec = recover({ targetRoot: root });
+      assert.deepEqual(rec.pending, ["p-uncommitted.json"]);
+      assert.equal(existsSync(join(root, STATE_DIR, "journal", "p-uncommitted.json")), true);
+      assert.equal(existsSync(join(root, "p-uncommitted")), false);
+    }
+  });
+});

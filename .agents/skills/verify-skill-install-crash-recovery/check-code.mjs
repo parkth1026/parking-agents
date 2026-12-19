@@ -179,6 +179,27 @@ for (const [point, expectedExists] of [
 {
   const ctx = setup("v1");
   try {
+    crashUninstall(ctx, "after-log");
+    const trashDir = join(ctx.targetRoot, STATE_DIR, "trash");
+    const trashId = readdirSync(trashDir)[0];
+    unlinkSync(join(trashDir, trashId, "SKILL.md")); // simulate crash mid rmSync(trash)
+    const rec = recover({ targetRoot: ctx.targetRoot });
+    assert(
+      rec.pending.length === 0 &&
+        listLeftovers(ctx.targetRoot, "journal").length === 0 &&
+        listLeftovers(ctx.targetRoot, "trash").length === 0 &&
+        !existsSync(join(ctx.targetRoot, "crash-demo")),
+      "partial-trash-after-uninstall-commit",
+      `recovery stuck on committed uninstall: pending=${JSON.stringify(rec.pending)}`,
+    );
+  } finally {
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const ctx = setup("v1");
+  try {
     writeSkill(ctx.srcDir, "v2");
     crashUpdate(ctx, "after-journal");
     const stagingDir = join(ctx.targetRoot, STATE_DIR, "staging");

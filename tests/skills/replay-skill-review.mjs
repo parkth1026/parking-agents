@@ -22,7 +22,7 @@ const cases = [
 ];
 
 try {
-  for (const item of ["package.json", "scripts", "config", "skills/pub/mindmap", "skills/third-party/gh/gh"]) {
+  for (const item of ["package.json", "scripts", "config", "skills/pub/mindmap", dirname("skills/third-party/gh/gh/SKILL.md")]) {
     cpSync(join(repo, item), join(sandbox, item), { recursive: true });
   }
   mkdirSync(join(sandbox, "tests/skills"), { recursive: true });

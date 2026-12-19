@@ -166,6 +166,11 @@ export function buildDeclarations(read) {
   requireFact(shadcn && text(apiTest).includes('skill-icon?name=shadcn'), 'Missing icon test: ' + apiTest);
   add('test', apiTest, 'shadcn', ['shadcn'], [shadcn + '/agents/openai.yaml', shadcn + '/assets/shadcn-small.png']);
 
+  const replayReview = 'tests/skills/replay-skill-review.mjs';
+  const gh = byName.get('gh')?.dir;
+  requireFact(gh && text(replayReview).includes(gh + '/SKILL.md'), 'Missing gh test: ' + replayReview);
+  add('test', replayReview, 'gh', ['gh']);
+
   const groups = ['engineering', 'productivity'].map(group => config.sources[matt].target + '/' + group + '/');
   const checkRepo = JSON.parse(text('package.json')).scripts['check:repo'];
   requireFact(groups.every(group => checkRepo.includes(group.slice(0, -1))), 'check:repo no longer scans both Matt groups');

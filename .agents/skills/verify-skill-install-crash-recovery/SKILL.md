@@ -30,29 +30,26 @@ node .agents/skills/verify-skill-install-crash-recovery/run-check.mjs
 
 ## 验证的属性
 
+`Inv == Safety` 包含以下五条不变量，全部在可达状态图与真实代码崩溃矩阵上通过验证（无不可恢复卡死状态）：
+
 - `TargetWellFormed`：目标目录内容始终是旧版、新版或不存在，不出现损坏状态。
 - `CommitMatches`：提交日志存在后，目标结果固定为提交的新版（卸载为不存在），恢复不能给出与提交日志冲突的状态。
 - `OldPreserved`：提交前旧版持续存在于目标位置或备份/回收站。
-- `Settled`：事务日志清除后，目标为新版且已提交，或旧版且未提交；备份目录为空。
-- `RecoveryProgress`：事务日志存在且未遇到部分清理树时，至少有一个与 `recoverOne` 对应的恢复动作可执行。
-- `NoStuckJournal`：当前找到违例；见下方发现。
+- `Settled`：事务日志清除后，目标为新版且已提交，或旧版且未提交；备份目录为空，且不存在部分删除的暂存残余。
+- `RecoveryProgress`：所有 `journal = "valid"` 的可达状态（含递归清理中断留下的部分备份/回收站 `OldPartial` 与部分暂存目录 `NewPartial`）均至少有一个与 `recoverOne` 对应的恢复动作可执行并收敛至 `journal = "none"`。
 
-## 当前发现（真实代码，不是建模错误）
+## 已解决的缺陷记录
 
-`NoStuckJournal` 与 `check-code.mjs` 两条真实代码用例都失败：
+形式化模型与真实代码矩阵曾检出两类递归清理中断导致的永久 `pending` 缺陷，均已在 `scripts/skill-install-copy.mjs` 的 `recoverOne` 中通过按分支精确校验修复并纳入常驻回归：
 
-1. **提交后清理备份中断导致永久 pending**
-   - 代码：`recoverOne` 在分支判断前执行 `if (hasBackup && !valid(backup, j.before)) return null`。
-   - 触发：更新事务已写 `log.jsonl`，目标已是新版；进程在 `rmSync(backup, { recursive: true })` 中途死亡，留下部分删除的备份目录。
-   - 结果：下次 `recover()` 返回 `pending=["<name>.json"]`，日志永不清理，后续安装被 `withLock` 的 pending 检查阻塞。卸载在 `rmSync(trash)` 中途死亡同理。
-   - 真实复现：`after-log` 崩溃后删除备份目录内一个文件，再调用 `recover()` → `pending=["crash-demo.json"]`。
-2. **回滚删除暂存目录中断导致永久 pending**
-   - 代码：`recoverOne` 预检查 `if (hasStage && !valid(staged, j.after)) return null`。
-   - 触发：更新崩溃在 `after-journal`，恢复走 `rmSync(staged, { recursive: true })` 时再次崩溃，留下部分暂存目录。
-   - 结果：`recover()` 永久 pending；旧版仍在目标位置，无数据丢失，但恢复无法收尾。
-   - TLC 最短反例：`Init(op=update, old)` → `StageNew` → `WriteJournal` → `RecoverRollbackStageCrash`（`staging=new_partial`），违反 `NoStuckJournal`。
+1. **提交后清理备份或回收站中断（`partial-backup-after-commit` / `partial-trash-after-uninstall-commit`）**
+   - 根因：旧版 `recoverOne` 在分支判断前无条件执行 `if (hasBackup && !valid(backup, j.before)) return null`。当更新或卸载已写入 `log.jsonl`、随后进程在 `rmSync(backup/trash)` 中途死亡时，残余部分目录无法通过完整快照校验，导致 `recover()` 永久返回 `pending`。
+   - 修复与契约：`recoverOne` 先判定 `alreadyCommitted = Boolean(tx && committed(root, tx))`。在 `uninstall` 已提交或非卸载 `valid(target, j.after) && !j.keepBackup && alreadyCommitted` 分支中，残余 `backup`/`trash` 仅属提交后待清理残余，直接执行 `rmSync(..., { recursive: true, force: true })` 收尾；而在 `!alreadyCommitted` 或 `j.keepBackup === true`（保留用户备份）时，仍严格要求 `valid(backup, j.before)`，备份损坏则拒绝清理日志并保持 `pending`。
+2. **备份前回滚删除暂存目录中断（`partial-staging-during-rollback`）**
+   - 根因：旧版 `recoverOne` 在分支判断前无条件执行 `if (hasStage && !valid(staged, j.after)) return null`。当更新在 `after-journal` 崩溃、恢复执行 `rmSync(staged)` 中途再次崩溃时，残余部分暂存目录导致后续 `recover()` 永久 `pending`。
+   - 修复与契约：在 `hasStage && hasTarget`（备份前回滚）分支中，只校验 `!hasBackup && !alreadyCommitted && valid(target, j.before)`，不要求待丢弃的 `staged` 完整，直接完成 `rmSync(staged, { recursive: true, force: true })` 并返回 `"rolled-back"`；而在 `hasStage && !hasTarget`（前滚交换）分支中，仍严格校验 `valid(staged, j.after)`。
 
-不要通过放宽上述不变量让检查变绿。修复产品代码由用户授权后进行；修复后更新模型的恢复分支与 `check-code.mjs` 的对应状态，再检查通过。
+不要通过放宽上述不变量让检查变绿。修改恢复逻辑时若触发不变量违例，先按下方步骤核对模型与真实代码。
 
 ## 判断真实缺陷还是建模错误
 

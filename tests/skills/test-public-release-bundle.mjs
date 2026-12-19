@@ -297,6 +297,7 @@ test("Slice 2 (AC-2 & AC-3): Share bundle carries 0o755 .command bits, 0 leaks/A
     assert.equal(hasNamedSubdir(extractedDir, "node_modules"), false, "bundle must contain 0 node_modules");
     assert.equal(hasNamedSubdir(extractedDir, ".git"), false, "bundle must contain 0 .git directories");
     assert.equal(existsSync(join(extractedDir, ".aes-workflow")), false);
+    assert.equal(existsSync(join(extractedDir, ".claude", "skills")), false);
     assert.equal(existsSync(join(extractedDir, "skills", "pub", "aes-glab")), false);
     assert.equal(existsSync(join(extractedDir, "skills", "third-party", "guizang-ppt-skill")), false);
     assert.equal(existsSync(join(extractedDir, "third-party", "upstream")), false);

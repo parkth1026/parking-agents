@@ -51,10 +51,17 @@ if printf '%s\n' "$staged_all" | grep -E '^(skills/|config/(catalog|skill-manife
   fi
 fi
 
-installer_pattern='^(apps/skill-manager/|config/(catalog|skill-manifest|skill-lifecycle|public-release)\.json|scripts/(agent-registry|skill-routing|skill-doctor|skill-tier1-fetch|skill-external-sources|skill-presets|skill-profile|pskills|skill-install-.*|build-skill-manifest|check-public-sanitization|build-share-bundle|install-skills|uninstall-skills|skill-manager|bump-version)\.mjs|tests/(skills/test-install-skills|skills/test-pskills-cli|skills/test-tier1-fetch|skills/test-external-sources|skills/test-presets-and-profile|skills/test-skill-install-copy|skills/test-public-release-bundle|harnesses/test-harness-manifests)\.mjs|[^/]+\.(command|cmd)$|\.githooks/|\.version-bump\.json|(\.claude-plugin|\.codex-plugin|\.cursor-plugin|\.kimi-plugin|\.agents/plugins)/|gemini-extension\.json)'
+if printf '%s\n' "$staged_all" | grep -E '^(skills/|\.agents/skills/|scripts/|tests/|apps/|config/third-party-dependencies\.json$)' >/dev/null; then
+  echo "pre-commit: 第三方依赖声明门禁 → node scripts/check-third-party-deps.mjs"
+  if ! ( cd "$root" && node scripts/check-third-party-deps.mjs ); then
+    failed=1
+  fi
+fi
+
+installer_pattern='^(apps/skill-manager/|config/(catalog|skill-manifest|skill-lifecycle|public-release)\.json|scripts/(agent-registry|skill-routing|skill-doctor|skill-tier1-fetch|skill-external-sources|skill-update-prefetch|skill-presets|skill-profile|pskills|skill-install-.*|build-skill-manifest|check-public-sanitization|build-share-bundle|install-skills|uninstall-skills|skill-manager|bump-version)\.mjs|tests/(skills/test-install-skills|skills/test-pskills-cli|skills/test-tier1-fetch|skills/test-external-sources|skills/test-presets-and-profile|skills/test-update-preview|skills/replay-skill-review|skills/test-skill-install-copy|skills/test-public-release-bundle|harnesses/test-harness-manifests)\.mjs|[^/]+\.(command|cmd)$|\.githooks/|\.version-bump\.json|(\.claude-plugin|\.codex-plugin|\.cursor-plugin|\.kimi-plugin|\.agents/plugins)/|gemini-extension\.json)'
 if printf '%s\n' "$staged_all" | grep -E "$installer_pattern" >/dev/null; then
-  echo "pre-commit: 安装器与工作台门禁 → test:skill-manager + test-install-skills + test-pskills-cli + test:skill-install-copy + test-harness-manifests + bump-version"
-  if ! ( unset $(git rev-parse --local-env-vars) && cd "$root" && npm run -s test:skill-manager && node tests/skills/test-install-skills.mjs >/dev/null && node --test tests/skills/test-pskills-cli.mjs && npm run -s test:skill-install-copy >/dev/null && node --test tests/harnesses/test-harness-manifests.mjs && node scripts/bump-version.mjs --check >/dev/null ); then
+  echo "pre-commit: 安装器与工作台门禁 → test:skill-manager + test-install-skills + test-pskills-cli + test-update-preview + test:skill-install-copy + test-harness-manifests + bump-version"
+  if ! ( unset $(git rev-parse --local-env-vars) && cd "$root" && npm run -s test:skill-manager && node tests/skills/test-install-skills.mjs >/dev/null && node --test tests/skills/test-pskills-cli.mjs && node --test tests/skills/test-update-preview.mjs && npm run -s test:skill-install-copy >/dev/null && node --test tests/harnesses/test-harness-manifests.mjs && node scripts/bump-version.mjs --check >/dev/null ); then
     failed=1
   fi
 fi
