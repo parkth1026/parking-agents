@@ -177,25 +177,7 @@ export function isFormalSkill(skill: RepoSkill | undefined): boolean {
   return Boolean(skill && skill.category !== "deprecated" && skill.category !== "in-progress");
 }
 
-export function selectionVisibility(selected: Set<string>, rows: string[]) {
-  const scope = new Set(rows);
-  const visible: string[] = [];
-  const hidden: string[] = [];
-  for (const name of selected) (scope.has(name) ? visible : hidden).push(name);
-  return { visible, hidden };
-}
-
-export function presetProgress(skills: string[], model: WorkspaceModel) {
-  const names = [...new Set(skills)];
-  if (!names.length) return "空预设";
-  const count = model.targets.length;
-  if (!count) return "未选择目标";
-  const copies = names.map(name => model.statusByName[name]?.ok ?? 0);
-  const complete = copies.filter(n => n === count).length;
-  const installed = copies.reduce((sum, n) => sum + n, 0);
-  const state = !installed ? "未部署" : complete === names.length ? "已装齐" : "部分部署";
-  return `${state} · 技能装齐 ${complete}/${names.length} · 部署目标完成 ${installed}/${names.length * count}`;
-}
+export { selectionVisibility, presetProgress } from "./catalog.mjs";
 
 export function isSkillInstallable(status: SkillComputedStatus | undefined): boolean {
   return status?.state !== "installed" || status.copies.some(c => c.state === "source-changed");

@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { runnerImport } from "vite";
-
-const { module: { selectionVisibility, presetProgress } } = await runnerImport(
-  fileURLToPath(new URL("../src/model.ts", import.meta.url)),
-  { configFile: false },
-);
+import { selectionVisibility, presetProgress } from "../src/catalog.mjs";
 
 test("#289 selections follow visible unique skill IDs across search and collapse", () => {
   const selected = new Set(["A", "B"]);
