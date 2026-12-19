@@ -26,6 +26,8 @@
 
 Issues and specs are tracked in GitHub Issues. See `docs/agents/issue-tracker.md`.
 
+每次认领 Issue（工单）前，先核对用户要解决的问题、当前实现和验收条件。用证据说明问题是否仍存在、拟议改动能否解决它、怎样验证结果。只认领合理且仍需处理的工单。已经解决、重复或前提不成立时，说明依据并跳过。证据不足时先调查。
+
 ### Triage labels
 
 The five canonical triage roles use their default label names. See `docs/agents/triage-labels.md`.
