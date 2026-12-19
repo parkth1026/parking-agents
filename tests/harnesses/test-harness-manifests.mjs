@@ -180,17 +180,16 @@ test("every manifest carrying a version is registered in .version-bump.json", ()
 	}
 });
 
-// --- *.command launchers and .githooks/* must keep 100755 executable mode ----
-
-test("tracked *.command launchers and .githooks/* carry 100755 executable mode in git index", () => {
+test("launchers, pskills and Git hooks keep executable mode", () => {
+	const required = [
+		"manage-skills.command",
+		"install-skills.command",
+		"uninstall-skills.command",
+		"scripts/pskills.mjs",
+		".githooks/pre-commit",
+	];
 	if (!existsSync(join(repoRoot, ".git"))) {
-		const expectedExecutables = [
-			"manage-skills.command",
-			"install-skills.command",
-			"uninstall-skills.command",
-			".githooks/pre-commit",
-		];
-		for (const rel of expectedExecutables) {
+		for (const rel of required) {
 			const abs = join(repoRoot, ...rel.split("/"));
 			assert.ok(existsSync(abs), `${rel} must exist in distribution`);
 			if (process.platform !== "win32") {
@@ -199,12 +198,13 @@ test("tracked *.command launchers and .githooks/* carry 100755 executable mode i
 		}
 		return;
 	}
-	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command", ".githooks/*"], {
+	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command", ".githooks/*", "scripts/pskills.mjs"], {
 		cwd: repoRoot,
 		encoding: "utf8",
 	}).trim();
 	const lines = out ? out.split(/\r?\n/) : [];
-	assert.ok(lines.length >= 4, `expected at least 4 tracked executable scripts, got ${lines.length}`);
+	const tracked = new Set(lines.map(line => line.split("\t")[1]));
+	for (const rel of required) assert.ok(tracked.has(rel), `${rel} must be tracked`);
 	for (const line of lines) {
 		const [meta, filePath] = line.split("\t");
 		const mode = meta.trim().split(/\s+/)[0];

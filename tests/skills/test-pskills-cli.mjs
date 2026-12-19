@@ -131,7 +131,7 @@ test("AC-1: Windows .cmd launchers do not pause or block when invoked with argum
   }
 });
 
-test("AC-1: macOS .command launchers gate all read prompts on zero arguments and propagate exit codes", async () => {
+test("AC-1: macOS .command launchers gate all read prompts on zero arguments", () => {
   const launchers = ["install-skills.command", "uninstall-skills.command", "manage-skills.command"];
 
   for (const name of launchers) {
@@ -159,28 +159,28 @@ test("AC-1: macOS .command launchers gate all read prompts on zero arguments and
     assert.ok(readCount >= 2, `${name} should retain zero-arg double-click read guards`);
     assert.match(content, /exit "\$status"\s*$/, `${name} must propagate exit "$status"`);
   }
+});
 
-  if (process.platform !== "win32") {
-    const posixCases = [
-      { file: "manage-skills.command", args: ["--unknown-flag"], expectedStatus: 2 },
-      { file: "install-skills.command", args: ["--list"], expectedStatus: 0 },
-      { file: "uninstall-skills.command", args: ["--unknown-flag"], expectedStatus: 2 },
-    ];
-    for (const c of posixCases) {
-      const scriptPath = join(repoRoot, c.file);
-      const closedRes = spawnSync("bash", [scriptPath, ...c.args], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 10000,
-      });
-      assert.equal(closedRes.status, c.expectedStatus, `${c.file} exit code mismatch`);
-      assert.doesNotMatch(`${closedRes.stdout}\n${closedRes.stderr}`, /Press any key to close/i);
+test("#288 POSIX .command launchers run directly and propagate exit codes", { skip: process.platform === "win32" }, async t => {
+  const home = mkdtempSync(join(tmpdir(), "pskills launch "));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const options = { cwd: home, env: makeIsolatedEnv(home) };
+  for (const [file, arg, status] of [
+    ["manage-skills.command", "--unknown-flag", 2],
+    ["install-skills.command", "--list", 0],
+    ["uninstall-skills.command", "--unknown-flag", 2],
+  ]) {
+    const script = join(repoRoot, file);
+    const closed = spawnSync(script, [arg], {
+      ...options, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10000,
+    });
+    assert.ifError(closed.error);
+    assert.equal(closed.status, status, `${file}: ${closed.stderr}`);
+    assert.doesNotMatch(`${closed.stdout}\n${closed.stderr}`, /Press any key to close/i);
 
-      const openRes = await spawnWithOpenStdin("bash", [scriptPath, ...c.args], { timeoutMs: 4000 });
-      assert.equal(openRes.timedOut, false, `${c.file} hung on open stdin`);
-      assert.equal(openRes.status, c.expectedStatus);
-    }
+    const open = await spawnWithOpenStdin(script, [arg], options);
+    assert.equal(open.timedOut, false, `${file} hung on open stdin`);
+    assert.equal(open.status, status, `${file}: ${open.stderr}`);
   }
 });
 

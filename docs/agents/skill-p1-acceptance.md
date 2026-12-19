@@ -78,7 +78,22 @@
 | 独立预设用例补齐前 | gh、带本地修改的 mindmap | gh |
 | 补齐并重新加载后 | 两项及回执均未变 | gh 未变，新增 mindmap |
 
-## 复跑命令
+## 在 macOS 验收 #288 AC-7
+
+在完整仓库或解压后的分享包根目录执行。先保留原权限，避免手动补权限掩盖分发错误。需要 Node.js 和 Git。
+
+```sh
+sw_vers
+node --version
+node --test tests/harnesses/test-harness-manifests.mjs tests/skills/test-pskills-cli.mjs &&
+  node skills/pub/manage-skills/run-tests.mjs
+```
+
+1. 确认 `#288 POSIX` 实际运行。它从临时目录直接启动 3 个 `.command` 文件。标准输入关闭和保持打开时，管理、安装、卸载的退出码都应依次为 2、0、2。管理和卸载故意传入无效参数。
+2. 确认两个 `#288 linked` 用例都通过。检查 `bridge checks` 的 `platform` 为 `darwin`，不兼容入口的 `incompatible` 记录为 4 次查询、0 次写入。Windows 专用的 `.cmd` 用例应跳过。
+3. 保存系统版本、Node.js 版本、提交号或分享包摘要和完整输出。任一命令失败或上述用例跳过时，保留原始错误。直接执行脚本的测试不覆盖 Finder 双击和系统授权提示。
+
+## Windows 历史复跑记录
 
 在仓库根目录执行。命令行测试也包含在 42 项核心测试中。下表不累计重叠的用例。
 

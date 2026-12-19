@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -281,7 +282,7 @@ test("Slice 2 (AC-2 & AC-3): Share bundle carries 0o755 .command bits, 0 leaks/A
 
     // 2. Inspect ZIP Central Directory UNIX mode bits
     const cdModes = readZipCentralDirectoryModes(zipPath);
-    for (const launcher of ["manage-skills.command", "install-skills.command", "uninstall-skills.command"]) {
+    for (const launcher of ["manage-skills.command", "install-skills.command", "uninstall-skills.command", "scripts/pskills.mjs"]) {
       const info = cdModes.get(launcher);
       assert.ok(info, `${launcher} must be in share bundle`);
       assert.equal(info.creatorOs, 3, `${launcher} versionMadeBy creatorOs must be UNIX (3)`);
@@ -690,20 +691,8 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
       }
     }
 
-    // Copy prebuilt apps/skill-manager/dist into tmpRepo
-    const copyDirRecursive = (srcDir, dstDir) => {
-      mkdirSync(dstDir, { recursive: true });
-      for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-        const s = join(srcDir, entry.name);
-        const d = join(dstDir, entry.name);
-        if (entry.isDirectory()) copyDirRecursive(s, d);
-        else if (entry.isFile()) writeFileSync(d, readFileSync(s));
-      }
-    };
-    copyDirRecursive(
-      join(repoRoot, "apps", "skill-manager", "dist"),
-      join(tmpRepo, "apps", "skill-manager", "dist"),
-    );
+    const dist = join("apps", "skill-manager", "dist");
+    cpSync(join(repoRoot, dist), join(tmpRepo, dist), { recursive: true });
 
     const git = (args) =>
       spawnSync("git", args, {
@@ -722,9 +711,9 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
     }
     assert.equal(git(["commit", "-m", "clean HEAD snapshot"]).status, 0);
 
-    // 1. Export a .git-less copy (equivalent to git archive HEAD + prebuilt dist) BEFORE dirtying working tree
-    copyDirRecursive(tmpRepo, archiveExportDir);
-    rmSync(join(archiveExportDir, ".git"), { recursive: true, force: true });
+    const exported = git(["checkout-index", "--all", `--prefix=${archiveExportDir.replaceAll("\\", "/")}/`]);
+    assert.equal(exported.status, 0, exported.stderr);
+    cpSync(join(repoRoot, dist), join(archiveExportDir, dist), { recursive: true });
     assert.equal(existsSync(join(archiveExportDir, ".git")), false);
 
     // 2. Dirty AGENTS.md in tmpRepo working tree with uncommitted internal domain canary!
