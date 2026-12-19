@@ -2,7 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -11,6 +13,8 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -636,7 +640,27 @@ test("Codex #6 + Claude P2-2 + Codex #8 regression: .git-less sanitization fallb
   }
 });
 
-test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files from HEAD (ignoring dirty working tree) and npm test passes in both .git-less export and extracted share bundle", async () => {
+function packFrom(cwd, out, envRoot) {
+  const env = { ...process.env, npm_config_offline: "true" };
+  if (envRoot) env.PARKING_AGENTS_REPO_ROOT = envRoot;
+  else delete env.PARKING_AGENTS_REPO_ROOT;
+  const args = ["scripts/pskills.mjs", "pack", "--out", out, "--json"];
+  const result = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8", windowsHide: true });
+  assert.ifError(result.error);
+  assert.ok(result.stdout.trim(), result.stderr);
+  return { status: result.status, report: JSON.parse(result.stdout) };
+}
+
+function fileHash(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function unpackForComparison(zip, dest) {
+  const entries = extractZipArchive(zip, dest);
+  return new Map(entries.map(({ path }) => [path, fileHash(join(dest, path))]));
+}
+
+test("#275 pack reads only HEAD and freshly built assets, and both exports pass npm test", async (t) => {
   const work = mkdtempSync(join(tmpdir(), "slice4-e2e-npm-test-"));
   const tmpRepo = join(work, "git-checkout");
   const archiveExportDir = join(work, "git-archive-export");
@@ -650,14 +674,6 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
     mkdirSync(archiveExportDir, { recursive: true });
     mkdirSync(fakeHomeBundle, { recursive: true });
     mkdirSync(fakeHomeArchive, { recursive: true });
-
-    // Ensure prebuilt dist exists in live repo so we can include it without network npm install
-    const ensureBuild = spawnSync(
-      process.execPath,
-      [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
-      { cwd: repoRoot, encoding: "utf8" },
-    );
-    assert.equal(ensureBuild.status, 0, `${ensureBuild.stdout}\n${ensureBuild.stderr}`);
 
     // Populate tmpRepo from tracked files in repoRoot (using HEAD bytes for dirty AGENTS.md / .agents/skills/parking-mode)
     const lsOut = spawnSync("git", ["--no-optional-locks", "ls-files", "-s", "-z"], {
@@ -691,9 +707,6 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
       }
     }
 
-    const dist = join("apps", "skill-manager", "dist");
-    cpSync(join(repoRoot, dist), join(tmpRepo, dist), { recursive: true });
-
     const git = (args) =>
       spawnSync("git", args, {
         cwd: tmpRepo,
@@ -713,31 +726,96 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
 
     const exported = git(["checkout-index", "--all", `--prefix=${archiveExportDir.replaceAll("\\", "/")}/`]);
     assert.equal(exported.status, 0, exported.stderr);
-    cpSync(join(repoRoot, dist), join(archiveExportDir, dist), { recursive: true });
     assert.equal(existsSync(join(archiveExportDir, ".git")), false);
 
-    // 2. Dirty AGENTS.md in tmpRepo working tree with uncommitted internal domain canary!
-    const dirtyCanary = `UNCOMMITTED_DIRTY_CANARY ${["https://dirty-working-tree", "internal"].join(".")}`;
-    writeFileSync(
-      join(tmpRepo, "AGENTS.md"),
-      `${readFileSync(join(tmpRepo, "AGENTS.md"), "utf8")}\n${dirtyCanary}\n`,
-      "utf8",
-    );
+    const app = "apps/skill-manager";
+    const dist = `${app}/dist`;
+    const modules = join(tmpRepo, app, "node_modules");
+    const localModules = join(repoRoot, app, "node_modules");
+    const lock = join(localModules, ".package-lock.json");
+    const lockBefore = fileHash(lock);
+    const pack = (dest) => {
+      const { status, report } = packFrom(tmpRepo, bundleZip);
+      assert.equal(status, 0, report.error);
+      assert.equal(report.ok, true);
+      return unpackForComparison(bundleZip, dest);
+    };
+    const rejectPack = (cwd, reason, envRoot) => {
+      const prior = fileHash(bundleZip);
+      const { status, report } = packFrom(cwd, bundleZip, envRoot);
+      assert.equal(status, 1, `pack must reject ${cwd} (${reason})`);
+      assert.equal(report.ok, false);
+      assert.match(report.error, reason);
+      assert.equal(fileHash(bundleZip), prior, "Failed pack replaced an existing ZIP");
+    };
 
-    // 3. Pack share bundle from tmpRepo -> must read HEAD (ignoring dirty AGENTS.md!) and succeed
-    const packRes = spawnSync(
-      process.execPath,
-      [join(tmpRepo, "scripts", "build-share-bundle.mjs"), "--out", bundleZip, "--json"],
-      { cwd: tmpRepo, encoding: "utf8" },
-    );
-    assert.equal(packRes.status, 0, `build-share-bundle failed:\n${packRes.stdout}\n${packRes.stderr}`);
-    extractZipArchive(bundleZip, bundleExtractedDir);
-    const bundledAgentsMd = readFileSync(join(bundleExtractedDir, "AGENTS.md"), "utf8");
-    assert.equal(
-      bundledAgentsMd.includes("UNCOMMITTED_DIRTY_CANARY"),
-      false,
-      "Share bundle must read tracked files from HEAD, never leaking uncommitted working-tree edits",
-    );
+    symlinkSync(localModules, modules, process.platform === "win32" ? "junction" : "dir");
+    try {
+      const clean = pack(bundleExtractedDir);
+      assert.equal(clean.get("AGENTS.md"), fileHash(join(archiveExportDir, "AGENTS.md")));
+      cpSync(join(bundleExtractedDir, dist), join(archiveExportDir, dist), { recursive: true });
+      cpSync(join(bundleExtractedDir, dist), join(tmpRepo, dist), { recursive: true });
+      const index = join(tmpRepo, dist, "index.html");
+      const extra = join(tmpRepo, dist, "local-build-note.txt");
+      const config = join(tmpRepo, app, "vite.config.ts");
+      appendFileSync(join(tmpRepo, "AGENTS.md"), "\nUNCOMMITTED_DIRTY_CANARY\n");
+      appendFileSync(index, "\n<!-- local edit -->\n");
+      writeFileSync(extra, "untracked");
+      const dirtyIndex = fileHash(index);
+      await t.test("unchanged source stamp cannot admit a local file or modified HTML", () => {
+        const dirty = pack(join(work, "dirty"));
+        assert.equal(dirty.has(`${dist}/local-build-note.txt`), false, "Local dist file entered the ZIP");
+        assert.equal(dirty.get(`${dist}/index.html`), clean.get(`${dist}/index.html`));
+        assert.deepEqual(dirty, clean);
+        assert.equal(fileHash(index), dirtyIndex);
+        assert.equal(readFileSync(extra, "utf8"), "untracked");
+      });
+      await t.test("uncommitted Vite config is never executed and clean bytes are reproducible", () => {
+        appendFileSync(config, '\nthrow new Error("local config ran");\n');
+        assert.deepEqual(pack(join(work, "dirty-source")), clean);
+        assert.equal(fileHash(index), dirtyIndex);
+        unlinkSync(extra);
+        cpSync(join(bundleExtractedDir, dist, "index.html"), index);
+        cpSync(join(archiveExportDir, app, "vite.config.ts"), config);
+        cpSync(join(archiveExportDir, "AGENTS.md"), join(tmpRepo, "AGENTS.md"));
+        assert.deepEqual(pack(join(work, "restored")), clean);
+        assert.equal(fileHash(lock), lockBefore);
+      });
+    } finally {
+      unlinkSync(modules);
+    }
+
+    await t.test("pack rejects missing or inconsistent dependencies without installing", () => {
+      const hint = /npm --prefix apps\/skill-manager ci/;
+      rejectPack(tmpRepo, hint);
+      assert.equal(existsSync(modules), false);
+      mkdirSync(modules);
+      rejectPack(tmpRepo, hint);
+      for (const field of ["version", "integrity"]) {
+        const installed = JSON.parse(readFileSync(lock, "utf8"));
+        installed.packages["node_modules/vite"][field] = "changed";
+        writeFileSync(join(modules, ".package-lock.json"), JSON.stringify(installed));
+        rejectPack(tmpRepo, /node_modules\/vite.*npm --prefix apps\/skill-manager ci/);
+      }
+    });
+
+    await t.test("pack rejects exports, including inside another repository and before the first commit", () => {
+      rejectPack(archiveExportDir, /Git/i);
+      const draft = join(archiveExportDir, "private-draft.txt");
+      const evidence = join(archiveExportDir, ".audit", "local-evidence.txt");
+      mkdirSync(dirname(evidence), { recursive: true });
+      writeFileSync(draft, "local draft");
+      writeFileSync(evidence, "local evidence");
+      rejectPack(archiveExportDir, /Git/i);
+      unlinkSync(draft);
+      unlinkSync(evidence);
+      rejectPack(archiveExportDir, /Git/i);
+      const nested = join(tmpRepo, "unpacked");
+      cpSync(archiveExportDir, nested, { recursive: true });
+      rejectPack(nested, /Git/i, repoRoot);
+      assert.equal(git(["init", nested]).status, 0);
+      rejectPack(nested, /Git|HEAD/i);
+    });
 
     const runNpmTestAsync = (cwd, homeDir) =>
       new Promise((resolvePromise, reject) => {
@@ -772,21 +850,14 @@ test("Codex #6 + Claude P3-1 regression: build-share-bundle reads tracked files 
         });
       });
 
-    // 4 & 5. Run full `npm test` inside BOTH extracted public share bundle and .git-less archive export
-    const [bundleNpmTest, archiveNpmTest] = await Promise.all([
-      runNpmTestAsync(bundleExtractedDir, fakeHomeBundle),
-      runNpmTestAsync(archiveExportDir, fakeHomeArchive),
-    ]);
-    assert.equal(
-      bundleNpmTest.status,
-      0,
-      `npm test failed inside extracted public share bundle:\n${bundleNpmTest.stdout}\n${bundleNpmTest.stderr}`,
-    );
-    assert.equal(
-      archiveNpmTest.status,
-      0,
-      `npm test failed inside .git-less archive export:\n${archiveNpmTest.stdout}\n${archiveNpmTest.stderr}`,
-    );
+    await t.test("npm test inside both the extracted bundle and the Git-less export", async () => {
+      const [bundle, archive] = await Promise.all([
+        runNpmTestAsync(bundleExtractedDir, fakeHomeBundle),
+        runNpmTestAsync(archiveExportDir, fakeHomeArchive),
+      ]);
+      assert.equal(bundle.status, 0, `npm test failed inside extracted bundle:\n${bundle.stdout}\n${bundle.stderr}`);
+      assert.equal(archive.status, 0, `npm test failed inside Git-less export:\n${archive.stdout}\n${archive.stderr}`);
+    });
   } finally {
     rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
