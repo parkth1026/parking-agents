@@ -125,7 +125,7 @@ function usageText() {
               选项: --set <default|progress|all>  --json
   ui          启动本地回环图形化管理工作台（127.0.0.1）
               选项: --port <0-65535>  --no-open  --rebuild  --build-only
-  pack        打包免编译秒开公开分享包（含预构建 dist、0 敏感信息、0 AGPL-3.0、UNIX 可执行位）
+  pack        从本项目的 Git HEAD 打包，在临时目录构建前端，不使用本地 dist。
               用法: pskills pack [--out <输出.zip>] [--json]
 
 全局选项:

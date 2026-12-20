@@ -3,25 +3,26 @@
  * Friend Share Bundle Packager (#275).
  * Pure zero-dependency Node `.mjs` ZIP builder (`node:zlib` deflateRawSync + CRC-32 + UNIX mode bits).
  *
- * Produces a 100% MIT-compliant, 0-leak, 0-AGPL, 0-node_modules, prebuilt-`dist` `.zip` archive
- * ready for instant <1s launch via `manage-skills.cmd` / `./manage-skills.command`.
+ * Builds the public archive from Git HEAD and freshly compiled frontend assets.
  *
  * Usage:
  *   node scripts/build-share-bundle.mjs [--out <path>] [--json]
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +30,6 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32 as zlibCrc32, deflateRawSync } from "node:zlib";
 import {
-  loadPublicReleaseConfig,
   matchesExcludedPath,
   runSanitizationCheck,
 } from "./check-public-sanitization.mjs";
@@ -103,7 +103,7 @@ function readGitHeadSnapshot(root) {
   for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) {
     delete env[key];
   }
-  const out = execFileSync("git", ["--no-optional-locks", "ls-tree", "-r", "-z", "HEAD"], {
+  const out = execFileSync("git", ["--git-dir=.git", "--no-optional-locks", "ls-tree", "-r", "-z", "HEAD"], {
     cwd: root,
     env,
     encoding: "utf8",
@@ -129,7 +129,7 @@ function readGitHeadSnapshot(root) {
   const uniqueOids = [...new Set(oidByPath.values())];
   const blobByOid = new Map();
   if (uniqueOids.length > 0) {
-    const batchRes = spawnSync("git", ["--no-optional-locks", "cat-file", "--batch"], {
+    const batchRes = spawnSync("git", ["--git-dir=.git", "--no-optional-locks", "cat-file", "--batch"], {
       cwd: root,
       env,
       input: Buffer.from(`${uniqueOids.join("\n")}\n`, "utf8"),
@@ -167,7 +167,7 @@ function readGitHeadSnapshot(root) {
   };
 }
 
-function walkRegularFiles(baseDir, relPrefix) {
+function walkRegularFiles(baseDir) {
   const out = [];
   if (!existsSync(baseDir)) return out;
   const walk = (cur) => {
@@ -179,8 +179,7 @@ function walkRegularFiles(baseDir, relPrefix) {
       if (lst.isDirectory()) {
         walk(abs);
       } else if (lst.isFile()) {
-        const sub = toPosix(relative(baseDir, abs));
-        out.push(relPrefix ? `${relPrefix}/${sub}` : sub);
+        out.push(toPosix(relative(baseDir, abs)));
       }
     }
   };
@@ -378,33 +377,78 @@ function encodeZipArchive(entries) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-function computeSnapshotFrontendHash(trackedPaths, readFileBytes) {
-  const prefix = "apps/skill-manager/";
-  const appRelFiles = trackedPaths
-    .filter((p) => {
-      if (!p.startsWith(prefix)) return false;
-      const sub = p.slice(prefix.length);
-      return (
-        sub === "index.html" ||
-        sub === "package.json" ||
-        sub === "vite.config.ts" ||
-        sub.startsWith("src/")
-      );
-    })
-    .map((p) => p.slice(prefix.length))
-    .sort(byUtf8);
-  if (!appRelFiles.some((sub) => sub.startsWith("src/"))) return null;
-  const outer = createHash("sha256");
-  for (const relPosix of appRelFiles) {
-    const raw = readFileBytes(`${prefix}${relPosix}`);
-    if (!raw) continue;
-    const payload = raw.includes(0)
-      ? raw
-      : Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
-    const digest = createHash("sha256").update(payload).digest("hex");
-    outer.update(`${relPosix}\0${digest}\n`);
+const appPath = "apps/skill-manager";
+const distPath = `${appPath}/dist`;
+
+function checkFrontendDependencies(modules, lockBytes) {
+  try {
+    const expected = JSON.parse(lockBytes).packages;
+    const installed = JSON.parse(readFileSync(join(modules, ".package-lock.json"), "utf8")).packages;
+    if (!expected?.[""] || !installed || typeof installed !== "object" || Array.isArray(installed)) {
+      throw new Error("缺少 packages 记录");
+    }
+    for (const key of new Set([...Object.keys(expected), ...Object.keys(installed)])) {
+      if (!key) continue;
+      const pkg = expected[key];
+      const local = installed[key];
+      if (pkg?.optional === true && local === undefined) continue;
+      if (
+        !pkg?.version || pkg.version !== local?.version ||
+        (!pkg.integrity && pkg.inBundle !== true) ||
+        pkg.integrity !== local.integrity || pkg.inBundle !== local.inBundle
+      ) {
+        throw new Error(key);
+      }
+    }
+  } catch (err) {
+    throw new Error(`前端依赖记录缺失或与 HEAD 不一致（${err.message}），请运行 npm --prefix apps/skill-manager ci`);
   }
-  return outer.digest("hex");
+}
+
+function buildFrontendAssets(repoRoot, paths, readTrackedBlob) {
+  const modules = resolve(repoRoot, appPath, "node_modules");
+  checkFrontendDependencies(modules, readTrackedBlob(`${appPath}/package-lock.json`));
+  const base = realpathSync(tmpdir());
+  const workspace = mkdtempSync(join(base, "share-bundle-head-ui-"));
+  const app = join(workspace, appPath);
+  const link = join(app, "node_modules");
+  const dist = join(app, "dist");
+  try {
+    for (const rel of paths) {
+      if (!rel.startsWith(`${appPath}/`)) continue;
+      const dst = resolve(workspace, rel);
+      if (!dst.startsWith(app + sep)) throw new Error(`无效的前端路径: ${rel}`);
+      mkdirSync(dirname(dst), { recursive: true });
+      writeFileSync(dst, readTrackedBlob(rel));
+    }
+    symlinkSync(modules, link, process.platform === "win32" ? "junction" : "dir");
+    const options = {
+      cwd: app,
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, npm_config_offline: "true" },
+    };
+    const build = process.platform === "win32"
+      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm run build"], options)
+      : spawnSync("npm", ["run", "build"], options);
+    if (build.status !== 0) {
+      throw new Error(`HEAD 前端构建失败，请检查 npm --prefix apps/skill-manager ci 的安装结果\n${build.error ?? build.stdout}\n${build.stderr ?? ""}`);
+    }
+    const hash = computeFrontendSourceHash(app);
+    if (!hash || !existsSync(join(dist, "index.html"))) throw new Error("HEAD 前端源码或构建产物不完整");
+    writeFileSync(join(dist, ".build-stamp"), `${hash}\n`);
+    const assets = new Map();
+    for (const file of walkRegularFiles(dist)) {
+      assets.set(`${distPath}/${file}`, readFileSync(join(dist, file)));
+    }
+    return assets;
+  } finally {
+    if (dirname(workspace) !== base || realpathSync(workspace) !== workspace) {
+      throw new Error(`临时构建目录路径异常: ${workspace}`);
+    }
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 export function buildShareBundle({
@@ -412,115 +456,18 @@ export function buildShareBundle({
   outFile = null,
 } = {}) {
   const destPath = resolve(repoRoot, outFile ?? join("artifacts", "parking-skills-share.zip"));
-
-  // 1. Collect clean public tracked files from HEAD (when in a Git checkout)
-  const hasGit = existsSync(join(repoRoot, ".git"));
-  const headSnap = hasGit ? readGitHeadSnapshot(repoRoot) : null;
-  const trackedPaths = headSnap
-    ? headSnap.trackedPaths
-    : walkRegularFiles(repoRoot, "").filter(
-        (p) =>
-          !p.startsWith("apps/skill-manager/dist/") &&
-          !p.startsWith("artifacts/") &&
-          !p.startsWith(".parking-agents/"),
-      );
-  const execSet = headSnap ? headSnap.execSet : new Set();
-
-  // 2. Build or reuse prebuilt frontend dist matching the EXACT snapshot frontend source hash (HEAD)
-  const appDir = join(repoRoot, "apps", "skill-manager");
-  let activeDistDir = join(appDir, "dist");
-  let tempFrontendWorkspace = null;
-
+  let snapshot;
   try {
-    const snapshotFrontendHash = headSnap
-      ? computeSnapshotFrontendHash(trackedPaths, (rel) => headSnap.readTrackedBlob(rel))
-      : computeFrontendSourceHash(appDir);
-    const worktreeFrontendHash = computeFrontendSourceHash(appDir);
-
-    if (headSnap && snapshotFrontendHash && snapshotFrontendHash !== worktreeFrontendHash) {
-      // Working-tree frontend has uncommitted edits: build clean dist from HEAD snapshot in temp workspace!
-      if (!existsSync(join(appDir, "node_modules"))) {
-        const ensureDeps = spawnSync(
-          process.execPath,
-          [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
-          { cwd: repoRoot, encoding: "utf8" },
-        );
-        if (ensureDeps.status !== 0) {
-          throw new Error(
-            `Failed to prepare apps/skill-manager dependencies:\n${ensureDeps.stdout ?? ""}\n${ensureDeps.stderr ?? ""}`,
-          );
-        }
-      }
-      tempFrontendWorkspace = mkdtempSync(join(tmpdir(), "share-bundle-head-ui-"));
-      const tempAppDir = join(tempFrontendWorkspace, "apps", "skill-manager");
-      for (const rel of trackedPaths) {
-        if (!rel.startsWith("apps/skill-manager/")) continue;
-        const blob = headSnap.readTrackedBlob(rel);
-        if (!blob) continue;
-        const dst = join(tempFrontendWorkspace, ...rel.split("/"));
-        mkdirSync(dirname(dst), { recursive: true });
-        writeFileSync(dst, blob);
-      }
-      symlinkSync(
-        join(appDir, "node_modules"),
-        join(tempAppDir, "node_modules"),
-        process.platform === "win32" ? "junction" : "dir",
-      );
-      const runBuild =
-        process.platform === "win32"
-          ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm run build"], {
-              cwd: tempAppDir,
-              encoding: "utf8",
-              shell: false,
-            })
-          : spawnSync("npm", ["run", "build"], { cwd: tempAppDir, encoding: "utf8", shell: false });
-      if (runBuild.status !== 0) {
-        throw new Error(
-          `Failed to build clean HEAD apps/skill-manager/dist:\n${runBuild.stdout ?? ""}\n${runBuild.stderr ?? ""}`,
-        );
-      }
-      activeDistDir = join(tempAppDir, "dist");
-      writeFileSync(join(activeDistDir, ".build-stamp"), `${computeFrontendSourceHash(tempAppDir)}\n`, "utf8");
-    } else {
-      const buildRes = spawnSync(
-        process.execPath,
-        [join(repoRoot, "scripts", "skill-manager.mjs"), "--build-only"],
-        { cwd: repoRoot, encoding: "utf8" },
-      );
-      if (buildRes.status !== 0) {
-        throw new Error(
-          `Failed to build apps/skill-manager/dist before packaging:\n${buildRes.stdout ?? ""}\n${buildRes.stderr ?? ""}`,
-        );
-      }
-    }
-
-    if (!existsSync(join(activeDistDir, "index.html")) || !existsSync(join(activeDistDir, ".build-stamp"))) {
-      throw new Error("apps/skill-manager/dist/index.html or .build-stamp is missing after build");
-    }
-
-  const readBaseFileBytes = (rel) => {
-    if (rel.startsWith("apps/skill-manager/dist/")) {
-      const sub = rel.slice("apps/skill-manager/dist/".length);
-      const absDist = join(activeDistDir, ...sub.split("/"));
-      return existsSync(absDist) ? readFileSync(absDist) : null;
-    }
-    if (headSnap) {
-      return headSnap.readTrackedBlob(rel);
-    }
-    const abs = join(repoRoot, ...rel.split("/"));
-    const lst = lstatSync(abs, { throwIfNoEntry: false });
-    if (!lst || !lst.isFile() || lst.isSymbolicLink()) return null;
-    return readFileSync(abs);
-  };
-  const readBaseFileText = (rel) => {
-    const b = readBaseFileBytes(rel);
-    return b ? b.toString("utf8") : null;
-  };
-
+    if (!existsSync(join(repoRoot, ".git"))) throw new Error("缺少 .git");
+    snapshot = readGitHeadSnapshot(repoRoot);
+  } catch (err) {
+    throw new Error(`请在本项目的 Git 检出目录打包，并确认 HEAD 有可读提交（${err.message}）`);
+  }
+  const { trackedPaths, execSet, readTrackedBlob } = snapshot;
+  const readBaseFileText = (rel) => readTrackedBlob(rel)?.toString("utf8") ?? null;
   const rawReleaseCfgText = readBaseFileText("config/public-release.json");
-  const rawReleaseCfg = rawReleaseCfgText
-    ? JSON.parse(rawReleaseCfgText)
-    : loadPublicReleaseConfig(repoRoot);
+  if (!rawReleaseCfgText) throw new Error("HEAD 缺少 config/public-release.json");
+  const rawReleaseCfg = JSON.parse(rawReleaseCfgText);
   const cfg = {
     schemaVersion: 1,
     privatePaths: (rawReleaseCfg.privatePaths ?? []).map((s) =>
@@ -533,29 +480,15 @@ export function buildShareBundle({
   };
   const excludedPrefixes = [...cfg.privatePaths, ...cfg.excludedCopyleftPaths];
 
-  const requiredPublicReleaseFiles = [
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md",
-    "config/public-release.json",
-    "scripts/check-public-sanitization.mjs",
-    "scripts/build-share-bundle.mjs",
-    ".github/workflows/ci.yml",
-  ];
-
-  const relPathSet = new Set();
-  for (const rel of [...trackedPaths, ...requiredPublicReleaseFiles]) {
-    if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) continue;
-    if (rel === ".git" || rel.startsWith(".git/")) continue;
-    if (matchesExcludedPath(rel, excludedPrefixes)) continue;
-    if (readBaseFileBytes(rel) !== null) {
-      relPathSet.add(rel);
-    }
-  }
-
-  for (const distRel of walkRegularFiles(activeDistDir, "apps/skill-manager/dist")) {
-    relPathSet.add(distRel);
-  }
-
+  const sourcePaths = trackedPaths.filter((rel) =>
+    !rel.split("/").includes("node_modules") &&
+    rel !== distPath && !rel.startsWith(`${distPath}/`) &&
+    !rel.startsWith(".git/") && rel !== ".git"
+  );
+  const assets = buildFrontendAssets(repoRoot, sourcePaths, readTrackedBlob);
+  const readBaseFileBytes = (rel) => assets.get(rel) ?? readTrackedBlob(rel);
+  const relPathSet = new Set(sourcePaths.filter((rel) => !matchesExcludedPath(rel, excludedPrefixes)));
+  for (const rel of assets.keys()) relPathSet.add(rel);
   const sortedRelPaths = [...relPathSet].sort(byUtf8);
 
   // 3. Build sanitized in-bundle config overrides (publicBundle stamp, catalog, skill-manifest, package.json, upstream & third-party-deps)
@@ -603,7 +536,7 @@ export function buildShareBundle({
     return {
       path: rel,
       bytes,
-      executable: isUnixExecutableEntry(rel, bytes, execSet),
+      executable: !assets.has(rel) && isUnixExecutableEntry(rel, bytes, execSet),
     };
   });
 
@@ -651,11 +584,6 @@ export function buildShareBundle({
     nonThirdPartySkillCount: manifestInfo.skillCount,
     sanitization: { ok: true, hitCount: 0 },
   };
-  } finally {
-    if (tempFrontendWorkspace) {
-      rmSync(tempFrontendWorkspace, { recursive: true, force: true });
-    }
-  }
 }
 
 function parseCli(argv) {
@@ -686,6 +614,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (opts.help) {
+    console.log("从本项目的 Git HEAD 打包，在临时目录构建前端，不使用本地 dist。");
     console.log("用法: node scripts/build-share-bundle.mjs [--out <输出.zip>] [--json]");
     return 0;
   }

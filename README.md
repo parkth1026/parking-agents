@@ -22,8 +22,15 @@ node scripts/pskills.mjs install --preset friends-starter   # 一键安装朋友
 node scripts/pskills.mjs doctor                             # 跨宿主健康诊断与冲突排查 / Cross-agent health check
 node scripts/pskills.mjs add <owner/repo>                   # 体检并安装外部 GitHub 技能源 / Add external GitHub repo
 node scripts/pskills.mjs import skills-profile.json         # 预检并导入朋友分享的配置清单 / Import shared profile
-node scripts/pskills.mjs pack                               # 生成免编译、零敏感词、零 AGPL 的朋友分享包 (.zip)
 ```
+
+收到分享包后，直接使用解压后的文件。转发时发送原始 ZIP，无需重新打包。
+
+**创建分享包 / Create a share bundle**
+
+1. 在本仓库的 Git 根目录确认 `git log -1` 显示要分享的提交。打包器从 `HEAD` 读取源码，在临时目录构建前端。未提交的改动和本地 `dist` 不会进入分享包。
+2. 首次打包或前端依赖变更后，运行 `npm --prefix apps/skill-manager ci`。打包器不会自动安装依赖。
+3. 运行 `node scripts/pskills.mjs pack`，得到 `artifacts/parking-skills-share.zip`。解压目录没有自己的 Git 提交，不能用来打包。
 
 ### 3. 挂载个人或团队私有技能库 / Author Private-Skill Vault Mounting
 
