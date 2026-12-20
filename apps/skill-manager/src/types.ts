@@ -502,6 +502,7 @@ export interface ExternalSourceRecord {
 }
 
 export interface ExternalTargetMutation {
+  heldBack?: string[];
   changes?: FileChange[];
   key: string;
   locationIds: string[];
@@ -590,7 +591,10 @@ export interface PresetDeleteResponse {
   historyEntry?: HistoryRecord | null;
 }
 
+export type InstallationResponse = PresetApplyResponse | ProfileImportResponse;
+
 export interface PresetApplyResponse {
+  summary: { completed: number; heldBack: number };
   ok: boolean;
   dryRun: boolean;
   sync: boolean;
@@ -649,6 +653,7 @@ export interface ProfileExportResponse {
 }
 
 export interface ProfileImportResponse {
+  summary?: { completed: number; heldBack: number };
   ok: boolean;
   blocked: boolean;
   dryRun: boolean;

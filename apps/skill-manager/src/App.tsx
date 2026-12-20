@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   BookOpenIcon,
-  CheckIcon,
   FileTextIcon,
   HistoryIcon,
   LayersIcon,
@@ -14,6 +13,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { api } from "./api";
+import { InstallationResult, type InstallationSummary } from "./components/InstallationResult";
 import { FirstRunOnboarding } from "./components/FirstRunOnboarding";
 import {
   AgentTargetPicker,
@@ -74,7 +74,7 @@ export function App() {
   const [activePresetApply, setActivePresetApply] = useState<SkillPreset | null>(null);
   const [onboardingMode, setOnboardingMode] = useState<"auto" | "open" | "closed">("auto");
   const [onboardingEpoch, setOnboardingEpoch] = useState(0);
-  const [onboardingDoneNotice, setOnboardingDoneNotice] = useState<string | null>(null);
+  const [onboardingDoneNotice, setOnboardingDoneNotice] = useState<InstallationSummary | null>(null);
 
   const agentsInitRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -170,17 +170,7 @@ export function App() {
     [activeSuite, snapshot],
   );
 
-  const hasManagedReceipts = useMemo(
-    () =>
-      Boolean(
-        snapshot?.locations.some(
-          (loc) =>
-            loc.entries.some((e) => e.status === "managed") ||
-            loc.copies.some((c) => c.state !== "absent" && c.state !== "install-missing"),
-        ),
-      ),
-    [snapshot],
-  );
+  const hasManagedReceipts = !model?.isFreshInstall;
   const showOnboarding =
     onboardingMode === "open" || (onboardingMode === "auto" && !hasManagedReceipts);
 
@@ -370,21 +360,21 @@ export function App() {
                   <>
                     {onboardingDoneNotice && !showOnboarding && (
                       <div className="mb-5">
-                        <Alert variant="success">
-                          <CheckIcon className="size-4" />
-                          <AlertTitle>首次开箱配置完成</AlertTitle>
-                          <AlertDescription className="flex items-center justify-between gap-2 flex-wrap">
-                            <span>{onboardingDoneNotice}</span>
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => setOnboardingDoneNotice(null)}
-                            >
-                              <XIcon className="size-3" />
-                              进入主工作台
-                            </Button>
-                          </AlertDescription>
-                        </Alert>
+                        <InstallationResult summary={onboardingDoneNotice} successTitle="首次开箱配置完成" />
+                        {onboardingDoneNotice.skipped > 0 && (
+                          <Button size="xs" variant="outline" onClick={() => {
+                            setOnboardingDoneNotice(null);
+                            setPage("status");
+                          }}>查看本机状态</Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => setOnboardingDoneNotice(null)}
+                        >
+                          <XIcon className="size-3" />
+                          进入主工作台
+                        </Button>
                       </div>
                     )}
                     {showOnboarding && (
@@ -396,10 +386,12 @@ export function App() {
                         setSelectedAgents={setSelectedAgents}
                         hasManagedReceipts={hasManagedReceipts}
                         onDismiss={() => setOnboardingMode("closed")}
-                        onCompleted={async (summary) => {
+                        onNavigateStatus={() => setPage("status")}
+                        onStart={() => setOnboardingMode("open")}
+                        onRefresh={refresh}
+                        onCompleted={(summary) => {
                           setOnboardingMode("closed");
                           setOnboardingDoneNotice(summary);
-                          await refresh();
                         }}
                       />
                     )}

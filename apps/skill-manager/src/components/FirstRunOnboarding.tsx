@@ -11,7 +11,9 @@ import {
   UploadIcon,
   XIcon,
 } from "lucide-react";
-import { ApiError, api } from "~/api";
+import { api } from "~/api";
+import { summarizeInstallation } from "~/catalog.mjs";
+import { confirmationError, InstallationResult, type InstallationSummary } from "./InstallationResult";
 import { ToneBadge } from "~/components/SkillIcons";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
@@ -47,6 +49,9 @@ export function FirstRunOnboarding({
   setSelectedAgents,
   hasManagedReceipts,
   onDismiss,
+  onStart,
+  onRefresh,
+  onNavigateStatus,
   onCompleted,
 }: {
   snapshot: Snapshot;
@@ -55,7 +60,10 @@ export function FirstRunOnboarding({
   setSelectedAgents: React.Dispatch<React.SetStateAction<string[]>>;
   hasManagedReceipts: boolean;
   onDismiss: () => void;
-  onCompleted: (summary: string) => Promise<void>;
+  onStart: () => void;
+  onRefresh: () => Promise<void>;
+  onNavigateStatus: () => void;
+  onCompleted: (summary: InstallationSummary) => void;
 }) {
   const [step, setStep] = useState<WizardStep>(1);
   const [showUndetected, setShowUndetected] = useState(false);
@@ -72,6 +80,7 @@ export function FirstRunOnboarding({
   const [presetPreview, setPresetPreview] = useState<PresetApplyResponse | null>(null);
   const [profilePreview, setProfilePreview] = useState<ProfileImportResponse | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const [failure, setFailure] = useState<InstallationSummary | null>(null);
   const [installing, setInstalling] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -117,6 +126,9 @@ export function FirstRunOnboarding({
       setErrorMsg("请先在第一步勾选至少 1 个目标编程 Agent。");
       return;
     }
+    setFailure(null);
+    setPresetPreview(null);
+    setProfilePreview(null);
     setLoadingPreview(true);
     setErrorMsg(null);
     try {
@@ -149,51 +161,34 @@ export function FirstRunOnboarding({
         setStep(3);
       }
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setErrorMsg(`预检失败：${(err as Error).message}`);
     } finally {
       setLoadingPreview(false);
     }
   };
 
+  const preview = mode === "preset" ? presetPreview : profilePreview;
+  const summary = preview ? summarizeInstallation(preview) : null;
+
   const handleInstallNow = async () => {
+    if (!summary?.canSubmit || !preview?.preview) return;
+    onStart();
     setInstalling(true);
     setErrorMsg(null);
+    setPresetPreview(null);
+    setProfilePreview(null);
     try {
-      if (mode === "preset") {
-        if (!selectedPreset || !presetPreview?.preview) return;
-        const res = await api.applyPreset({
-          id: selectedPreset.id,
-          fillMissing: true,
-          agentIds: selectedAgents,
-          dryRun: false,
-          preview: presetPreview.preview,
-        });
-        await onCompleted(
-          `已按预设「${selectedPreset.title}」将 ${res.skills.length} 个技能安装至 ${res.targets.length} 处去重目录。`,
-        );
-      } else {
-        if (!profilePreview?.preview) return;
-        const res = await api.importProfile({
-          profile: profileText.trim(),
-          agentIds: selectedAgents,
-          dryRun: false,
-          preview: profilePreview.preview,
-        });
-        const count = (res.installedSkills ?? res.builtinSkills).length;
-        await onCompleted(
-          `已从配置清单成功安装 ${count} 个技能至 ${res.targets.length} 处去重目录。`,
-        );
-      }
+      const options = { agentIds: selectedAgents, dryRun: false, preview: preview.preview };
+      const response = "preset" in preview
+        ? await api.applyPreset({ ...options, id: preview.preset.id, fillMissing: true })
+        : await api.importProfile({ ...options, profile: profileText.trim() });
+      const result = summarizeInstallation(response);
+      await onRefresh();
+      if (result.failed) setFailure(result);
+      else onCompleted(result);
     } catch (err) {
-      if (err instanceof ApiError && err.doctor && profilePreview) {
-        setProfilePreview({
-          ...profilePreview,
-          ok: false,
-          blocked: err.doctor.blocked,
-          doctor: err.doctor,
-        });
-      }
-      setErrorMsg((err as Error).message);
+      setErrorMsg(confirmationError(err));
+      await onRefresh();
     } finally {
       setInstalling(false);
     }
@@ -247,9 +242,8 @@ export function FirstRunOnboarding({
     );
   };
 
-  const previewTargets =
-    mode === "preset" ? (presetPreview?.targets ?? []) : (profilePreview?.targets ?? []);
-  const isBlocked = mode === "profile" && Boolean(profilePreview?.blocked);
+  const shown = summary ?? failure;
+  const previewTargets = preview?.targets ?? [];
 
   return (
     <section
@@ -639,17 +633,12 @@ export function FirstRunOnboarding({
         <div className="pt-4 flex flex-col gap-4 text-xs">
           {mode === "preset" && presetPreview && (
             <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-2.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <ShieldCheckIcon className="size-4 text-[#177245]" />
-                  <span className="font-semibold text-[13.5px] text-[#1a1918]">
-                    预设方案：{presetPreview.preset.title}（共 {presetPreview.skills.length} 个技能）
-                  </span>
-                  <ToneBadge tone="ok">内置清单已核验</ToneBadge>
-                </div>
-                <ToneBadge tone="info">
-                  已选 {selectedAgents.length} 个 Agent → 物理去重写 {presetPreview.targets.length} 处目录
-                </ToneBadge>
+              <div className="flex items-center gap-2 flex-wrap">
+                {!summary?.failed && <ShieldCheckIcon className="size-4 text-[#177245]" />}
+                <span className="font-semibold text-[13.5px] text-[#1a1918]">
+                  预设方案：{presetPreview.preset.title}（共 {presetPreview.skills.length} 个技能）
+                </span>
+                {!summary?.failed && <ToneBadge tone="ok">预设已核验</ToneBadge>}
               </div>
               <div className="flex flex-wrap gap-1">
                 {presetPreview.skills.map((name) => (
@@ -663,22 +652,17 @@ export function FirstRunOnboarding({
 
           {mode === "profile" && profilePreview && (
             <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <ShieldCheckIcon className="size-4 text-[#177245]" />
-                  <span className="font-semibold text-[13.5px] text-[#1a1918]">
-                    清单预检与静态体检摘要
-                  </span>
-                  <ToneBadge tone="muted">{profilePreview.format}</ToneBadge>
-                  {profilePreview.blocked ? (
-                    <ToneBadge tone="bad">静态体检阻断</ToneBadge>
-                  ) : (
-                    <ToneBadge tone="ok">哈希与预检通过</ToneBadge>
-                  )}
-                </div>
-                <ToneBadge tone="info">
-                  已选 {selectedAgents.length} 个 Agent → 物理去重写 {profilePreview.targets.length} 处目录
-                </ToneBadge>
+              <div className="flex items-center gap-2 flex-wrap">
+                {!summary?.failed && <ShieldCheckIcon className="size-4 text-[#177245]" />}
+                <span className="font-semibold text-[13.5px] text-[#1a1918]">
+                  清单预检与静态体检摘要
+                </span>
+                <ToneBadge tone="muted">{profilePreview.format}</ToneBadge>
+                {summary?.failed ? (
+                  <ToneBadge tone="bad">{profilePreview.blocked ? "静态体检阻断" : "预检失败"}</ToneBadge>
+                ) : (
+                  <ToneBadge tone="ok">哈希与预检通过</ToneBadge>
+                )}
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -709,22 +693,6 @@ export function FirstRunOnboarding({
                     ))}
                   </div>
                 </div>
-              )}
-
-              {(profilePreview.skippedBuiltins?.length ?? 0) > 0 && (
-                <Alert variant="warning">
-                  <AlertTriangleIcon className="size-4" />
-                  <AlertTitle>
-                    已跳过 {profilePreview.skippedBuiltins!.length} 个当前环境未收录的内置技能
-                  </AlertTitle>
-                  <AlertDescription>
-                    {profilePreview.skippedBuiltins!.map((sk) => (
-                      <div key={sk.name}>
-                        <code className="path">{sk.name}</code>：{sk.reason}
-                      </div>
-                    ))}
-                  </AlertDescription>
-                </Alert>
               )}
 
               {profilePreview.externalSources.length > 0 && (
@@ -758,10 +726,11 @@ export function FirstRunOnboarding({
             </div>
           )}
 
+          {shown && <InstallationResult summary={shown} successTitle="首次开箱配置完成" />}
           {previewTargets.length > 0 && (
             <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-2">
               <div className="font-semibold text-[#1a1918]">
-                物理去重目标目录写入预览 ({previewTargets.length} 处)
+                目标目录明细
               </div>
               <div className="flex flex-col gap-1.5">
                 {previewTargets.map((t) => (
@@ -774,9 +743,6 @@ export function FirstRunOnboarding({
                       {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
                       {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新副本</ToneBadge>}
                       {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
-                      {t.skippedConflict.length > 0 && (
-                        <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
-                      )}
                     </div>
                   </div>
                 ))}
@@ -798,10 +764,13 @@ export function FirstRunOnboarding({
               <ArrowLeftIcon className="size-3.5" />
               上一步
             </Button>
+            {(!summary?.canSubmit && !installing) && (
+              <Button size="sm" variant="outline" onClick={onNavigateStatus}>查看本机状态</Button>
+            )}
             <Button
               size="sm"
               className="rounded-lg"
-              disabled={installing || isBlocked}
+              disabled={installing || !summary?.canSubmit}
               onClick={() => void handleInstallNow()}
             >
               {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}

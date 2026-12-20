@@ -14,6 +14,8 @@ import {
   UploadIcon,
 } from "lucide-react";
 import { ApiError, api } from "~/api";
+import { summarizeInstallation } from "~/catalog.mjs";
+import { confirmationError, InstallationResult } from "./InstallationResult";
 import { copyLabels } from "~/model";
 import { CopyDetails } from "~/components/CopyDetails";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
@@ -2249,6 +2251,7 @@ export function PresetApplySheet({
 }) {
   const [mode, setMode] = useState<"fill" | "refresh" | "sync">("fill");
   const [preview, setPreview] = useState<PresetApplyResponse | null>(null);
+  const [retry, setRetry] = useState(0);
   const [appliedRes, setAppliedRes] = useState<PresetApplyResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [installing, setInstalling] = useState(false);
@@ -2257,6 +2260,7 @@ export function PresetApplySheet({
 
   useEffect(() => {
     if (appliedRes) return;
+    setPreview(null);
     let active = true;
     setLoading(true);
     setErrorMsg(null);
@@ -2274,7 +2278,7 @@ export function PresetApplySheet({
       .catch((err: Error) => {
         if (active) {
           setPreview(null);
-          setErrorMsg(err.message);
+          setErrorMsg(`预检失败：${err.message}`);
         }
       })
       .finally(() => {
@@ -2283,12 +2287,13 @@ export function PresetApplySheet({
     return () => {
       active = false;
     };
-  }, [preset.id, selectedAgents, mode, appliedRes]);
+  }, [preset.id, selectedAgents, mode, appliedRes, retry]);
 
   const handleConfirm = async () => {
-    if (!preview?.preview) return;
+    if (!preview?.preview || !summary?.canSubmit) return;
     setInstalling(true);
     setErrorMsg(null);
+    setPreview(null);
     try {
       const res = await api.applyPreset({
         id: preset.id,
@@ -2298,20 +2303,19 @@ export function PresetApplySheet({
         dryRun: false,
         preview: preview.preview,
       });
-      setAppliedRes(res);
       await onApplied();
+      setAppliedRes(res);
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setErrorMsg(confirmationError(err));
+      await onApplied();
     } finally {
       setInstalling(false);
     }
   };
 
   const shown = appliedRes ?? preview;
-  const totalChanges = (shown?.targets ?? []).reduce(
-    (acc, t) => acc + t.created.length + t.repaired.length + t.removed.length,
-    0,
-  );
+  const summary = shown ? summarizeInstallation(shown) : null;
+  const totalChanges = summary?.completed ?? 0;
 
   return (
     <Sheet
@@ -2333,8 +2337,8 @@ export function PresetApplySheet({
             </ToneBadge>
           </SheetTitle>
           <SheetDescription>
-            包含 {preset.skillCount} 个技能，将按物理目录去重写入所选 {selectedAgents.length} 个 Agent（
-            {formatAgentNames(selectedAgents, model.agentById) || "未选择"}）。
+            预设包含 {preset.skillCount} 个技能。已选 {selectedAgents.length} 个 Agent（
+            {formatAgentNames(selectedAgents, model.agentById) || "未选择"}）。共享目录只计一次。
           </SheetDescription>
         </SheetHeader>
 
@@ -2378,22 +2382,13 @@ export function PresetApplySheet({
           {errorMsg && (
             <Alert variant="error">
               <AlertTriangleIcon className="size-4" />
-              <AlertTitle>预设预览或安装失败</AlertTitle>
+              <AlertTitle>预设操作异常</AlertTitle>
               <AlertDescription>{errorMsg}</AlertDescription>
+              <Button disabled={installing} onClick={() => setRetry(n => n + 1)}>重新预览</Button>
             </Alert>
           )}
 
-          {appliedRes && (
-            <Alert variant="info">
-              <CheckIcon className="size-4" />
-              <AlertTitle>预设应用完成</AlertTitle>
-              <AlertDescription>
-                已将预设 <b>{preset.title}</b> 同步至 {appliedRes.targets.length} 处目标技能目录。
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {shown?.targets.length === 0 && <p>所选目录已装齐，无需补齐。</p>}
+          {summary && <InstallationResult summary={summary} successTitle="预设应用完成" />}
           {shown?.targets.map((t) => (
             <div
               key={t.key}
@@ -2401,16 +2396,12 @@ export function PresetApplySheet({
             >
               <code className="path font-semibold text-[#1a1918]">{t.display}</code>
               {t.created.length > 0 && <span className="break-all">补齐 {t.created.join("、")}</span>}
-              {t.skipped.map(row => <p key={row.name} className="text-amber-800">{row.name} · {formatSkipReason(row.reason)}</p>)}
               <FileChanges changes={t.changes} />
               <div className="flex items-center gap-1.5 flex-wrap">
                 {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
                 {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
                 {t.removed.length > 0 && <ToneBadge tone="warn">-{t.removed.length} 移除</ToneBadge>}
                 {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已就绪</ToneBadge>}
-                {t.skippedConflict.length > 0 && (
-                  <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
-                )}
               </div>
             </div>
           ))}
@@ -2425,11 +2416,11 @@ export function PresetApplySheet({
                 取消
               </Button>
               <Button
-                disabled={loading || installing || !preview || totalChanges === 0}
+                disabled={loading || installing || !summary?.canSubmit}
                 onClick={() => void handleConfirm()}
               >
                 {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
-                {totalChanges === 0 ? "无可执行变更" : `确认安装预设 · ${totalChanges} 项变更`}
+                {!summary || summary.failed ? "确认安装预设" : totalChanges === 0 ? "无可执行变更" : `确认安装预设 · ${totalChanges} 项变更`}
               </Button>
             </>
           )}
@@ -2550,14 +2541,18 @@ export function ProfileSheet({
       setImportPreview(res);
     } catch (err) {
       setImportPreview(null);
-      setImportErr((err as Error).message);
+      setImportErr(`预检失败：${(err as Error).message}`);
     } finally {
       setLoadingImportPreview(false);
     }
   };
 
+  const importResponse = importedRes ?? importPreview;
+  const importSummary = importResponse ? summarizeInstallation(importResponse) : null;
+
   const handleConfirmImport = async () => {
-    if (!importPreview || importPreview.blocked || !importPreview.preview) return;
+    if (!importPreview?.preview || !importSummary?.canSubmit) return;
+    setImportPreview(null);
     setImporting(true);
     setImportErr(null);
     try {
@@ -2565,13 +2560,11 @@ export function ProfileSheet({
         ...buildImportPayload(false),
         preview: importPreview.preview,
       });
-      setImportedRes(res);
       await onApplied();
+      setImportedRes(res);
     } catch (err) {
-      if (err instanceof ApiError && err.doctor && importPreview) {
-        setImportPreview({ ...importPreview, ok: false, blocked: err.doctor.blocked, doctor: err.doctor });
-      }
-      setImportErr((err as Error).message);
+      setImportErr(confirmationError(err));
+      await onApplied();
     } finally {
       setImporting(false);
     }
@@ -2806,24 +2799,12 @@ export function ProfileSheet({
               {importErr && (
                 <Alert variant="error">
                   <AlertTriangleIcon className="size-4" />
-                  <AlertTitle>预检拦截（目标目录零写入）</AlertTitle>
+                  <AlertTitle>清单导入异常</AlertTitle>
                   <AlertDescription>{importErr}</AlertDescription>
                 </Alert>
               )}
 
-              {importedRes && (
-                <Alert variant="info">
-                  <CheckIcon className="size-4" />
-                  <AlertTitle>配置清单导入完成</AlertTitle>
-                  <AlertDescription>
-                    已成功安装 {(importedRes.installedSkills ?? []).length} 个锁定版本技能
-                    {(importedRes.presetsImported?.length ?? 0) > 0
-                      ? `，并同步 ${importedRes.presetsImported!.length} 个自定义预设`
-                      : ""}
-                    。
-                  </AlertDescription>
-                </Alert>
-              )}
+              {importSummary && <InstallationResult summary={importSummary} successTitle="配置清单导入完成" />}
 
               {importPreview && (
                 <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-3">
@@ -2831,8 +2812,8 @@ export function ProfileSheet({
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-semibold text-[13px] text-[#1a1918]">导入预检报告</span>
                       <ToneBadge tone="muted">{importPreview.format}</ToneBadge>
-                      {importPreview.blocked ? (
-                        <ToneBadge tone="bad">静态体检阻断</ToneBadge>
+                      {importSummary?.failed ? (
+                        <ToneBadge tone="bad">{importPreview.blocked ? "静态体检阻断" : "预检失败"}</ToneBadge>
                       ) : (
                         <ToneBadge tone="ok">哈希与预检通过</ToneBadge>
                       )}
@@ -2850,22 +2831,6 @@ export function ProfileSheet({
                         ))}
                       </div>
                     </div>
-                  )}
-
-                  {(importPreview.skippedBuiltins?.length ?? 0) > 0 && (
-                    <Alert variant="warning">
-                      <AlertTriangleIcon className="size-4" />
-                      <AlertTitle>
-                        已跳过 {importPreview.skippedBuiltins!.length} 个当前环境未收录的内置技能
-                      </AlertTitle>
-                      <AlertDescription>
-                        {importPreview.skippedBuiltins!.map((sk) => (
-                          <div key={sk.name}>
-                            <code className="path">{sk.name}</code>：{sk.reason}
-                          </div>
-                        ))}
-                      </AlertDescription>
-                    </Alert>
                   )}
 
                   {importPreview.externalSources.length > 0 && (
@@ -2908,7 +2873,7 @@ export function ProfileSheet({
 
                   {!importPreview.blocked && importPreview.targets.length > 0 && (
                     <div className="flex flex-col gap-1.5">
-                      <div className="sec-title">目标目录写入预览 ({importPreview.targets.length} 处)</div>
+                      <div className="sec-title">目标目录明细</div>
                       {importPreview.targets.map((t) => (
                         <div key={t.key} className="flex items-center justify-between gap-2 flex-wrap">
                           <code className="path font-medium text-[#1a1918]">{t.display}</code>
@@ -2917,9 +2882,6 @@ export function ProfileSheet({
                             {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
                             {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
                             {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
-                            {t.skippedConflict.length > 0 && (
-                              <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
-                            )}
                           </div>
                         </div>
                       ))}
@@ -2944,7 +2906,7 @@ export function ProfileSheet({
                 取消
               </Button>
               <Button
-                disabled={busy || !importPreview || importPreview.blocked}
+                disabled={busy || !importSummary?.canSubmit}
                 onClick={() => void handleConfirmImport()}
               >
                 {importing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
