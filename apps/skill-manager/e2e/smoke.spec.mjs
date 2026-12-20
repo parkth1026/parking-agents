@@ -432,6 +432,7 @@ test("Issue #273: 场景预设组展示与自定义预设创建/应用/删除，
     await expect(page.getByText("按预设安装 · E2E 精简预设")).toBeVisible();
     await page.getByRole("button", { name: /确认安装预设/ }).click();
     await expect(page.getByText("预设应用完成")).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "预设应用完成" })).toContainText(/新建\s*2\s*份/);
     await page.getByRole("button", { name: "完成", exact: true }).click();
 
     expect(existsSync(join(home, ".agents", "skills", "gh", ".skill-receipt.json"))).toBe(true);
@@ -461,6 +462,8 @@ test("Issue #273: 场景预设组展示与自定义预设创建/应用/删除，
     await expect(page.getByText("哈希与预检通过")).toBeVisible();
     await page.getByRole("button", { name: "2. 确认导入安装" }).click();
     await expect(page.getByText("配置清单导入完成")).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "配置清单导入完成" })).toContainText(/新建\s*2\s*份/);
+    await expect(page.getByText("导入预检报告")).toHaveCount(0);
     await page.getByRole("button", { name: "完成", exact: true }).click();
 
     expect(existsSync(join(home, ".agents", "skills", "mindmap", ".skill-receipt.json"))).toBe(true);
@@ -533,6 +536,7 @@ test("Issue #274 AC-1: 全新空白目录自动展示首次开箱 3 步向导完
     await wizard.getByRole("button", { name: "一键完成安装" }).click();
 
     await expect(wizard).toHaveCount(0);
+    await expect(page.getByRole("alert").filter({ hasText: "首次开箱配置完成" })).toContainText(/新建\s*4\s*份/);
     expect(existsSync(join(home, ".agents", "skills", "gh", ".skill-receipt.json"))).toBe(true);
     expect(existsSync(join(home, ".claude", "skills", "gh", ".skill-receipt.json"))).toBe(true);
     expect(existsSync(join(home, ".agents", "skills", "mindmap", ".skill-receipt.json"))).toBe(true);
@@ -839,6 +843,184 @@ function installForTest(agents, skills) {
   expect(cli.status, cli.stderr || cli.stdout).toBe(0);
   expect(JSON.parse(cli.stdout).ok).toBe(true);
 }
+
+const feedback = test.extend({
+  workspace: async ({ page }, use) => {
+    const sb = makeSandbox();
+    const home = process.env.PARKING_AGENTS_HOME;
+    let srv;
+    try {
+      const { saveCustomPreset } = await import("../../../scripts/skill-presets.mjs");
+      saveCustomPreset({ id: "pair", title: "双目录", skills: ["gh", "mindmap"], home });
+      const { startServer } = await import("../server/server.mjs");
+      srv = await startServer({ port: 0, open: false, trackRuntime: false });
+      const wizard = page.getByRole("region", { name: "首次开箱向导" });
+      const preview = async () => {
+        await wizard.getByRole("button", { name: "下一步：选择技能方案" }).click();
+        await wizard.locator('[data-onboarding-preset="pair"]').click();
+        await wizard.getByRole("button", { name: "下一步：预览与体检" }).click();
+      };
+      await use({ home, url: srv.url, wizard, preview });
+    } finally {
+      if (srv) await new Promise(done => srv.server.close(done));
+      sb.cleanup();
+    }
+  },
+});
+
+feedback("#267 同名外来技能不算受管安装，补齐后显示冲突，再次预览不提交空操作", async ({ page, workspace }) => {
+  const { home, url, wizard, preview } = workspace;
+  const foreign = join(home, ".agents", "skills", "gh");
+  mkdirSync(foreign, { recursive: true });
+  const original = "---\nname: gh\ndescription: Local\n---\n# Keep this\n";
+  writeFileSync(join(foreign, "SKILL.md"), original);
+  let writes = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/presets/apply") && !request.postDataJSON().dryRun) writes++;
+  });
+  await page.goto(url);
+  await expect(wizard).toBeVisible();
+  await preview();
+  const install = wizard.getByRole("button", { name: "一键完成安装" });
+  await expect(wizard).toContainText(/gh.*(未接管|回执)/);
+  expect(skillFiles(home, ".claude", "gh")).toBeNull();
+  await install.click();
+  const notice = page.getByRole("alert").filter({ hasText: /新建\s*3\s*份/ });
+  await expect(notice).toContainText(/跳过\s*1/);
+  await expect(notice).toContainText("~/.agents/skills");
+  await expect(notice).toContainText(/gh.*(未接管|回执)/);
+  await expect(page.locator('article[data-preset="pair"]')).toContainText("部署目标完成 3/4");
+  await page.getByRole("button", { name: "查看本机状态", exact: true }).click();
+  await expect(page.getByRole("navigation").getByRole("button", { name: /本机状态/ })).toHaveAttribute("aria-current", "page");
+  const copies = () => [skillFiles(home, ".claude", "gh"), skillFiles(home, ".claude", "mindmap"), skillFiles(home, ".agents", "mindmap")];
+  const before = copies();
+  expect(before.every(Boolean)).toBe(true);
+  await page.getByRole("button", { name: "开箱向导", exact: true }).click();
+  await preview();
+  await expect(wizard).toContainText(/无可执行变更|无需写入|没有可写入/);
+  await expect(wizard).toContainText(/gh.*(未接管|回执)/);
+  await expect(wizard.getByRole("button", { name: /一键完成安装/, disabled: false })).toHaveCount(0);
+  await wizard.getByRole("button", { name: /本机状态/ }).click();
+  await expect(page.getByRole("navigation").getByRole("button", { name: /本机状态/ })).toHaveAttribute("aria-current", "page");
+  expect(writes).toBe(1);
+  expect(copies()).toEqual(before);
+  expect(readdirSync(foreign)).toEqual(["SKILL.md"]);
+  expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe(original);
+});
+
+feedback("#267 已装齐的预设不再提交，零副本清单仍可保存预设", async ({ page, workspace }) => {
+  const { url, home, wizard, preview } = workspace;
+  installForTest("codex,claude", "gh,mindmap");
+  await page.goto(url);
+  await page.getByRole("button", { name: "开箱向导", exact: true }).click();
+  await preview();
+  await expect(wizard).toContainText(/无需补齐|无可执行变更|无需写入/);
+  await expect(wizard).not.toContainText("写 0 处目录");
+  await expect(wizard.getByRole("button", { name: /一键完成安装/, disabled: false })).toHaveCount(0);
+  await wizard.getByRole("button", { name: "收起向导" }).click();
+  await page.getByRole("button", { name: "导出 / 导入清单" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByRole("tab", { name: /导入清单/ }).click();
+  await sheet.getByLabel("配置清单 JSON").fill(JSON.stringify({
+    kind: "parking-skills-profile", schemaVersion: 1, builtinSkills: [], externalSources: [],
+    presets: [{ id: "friends", title: "新朋友", skills: ["gh"] }],
+  }));
+  await sheet.getByRole("button", { name: "1. 预检与预览" }).click();
+  await expect(sheet).toContainText("新朋友");
+  await sheet.getByRole("button", { name: "2. 确认导入安装" }).click();
+  await expect(sheet.getByRole("alert")).toContainText(/1\s*个(自定义)?预设/);
+  await expect(sheet).not.toContainText("成功安装 0");
+  const store = JSON.parse(readFileSync(join(home, ".parking-agents", "presets.json"), "utf8"));
+  expect(store.presets.find(p => p.id === "friends").skills).toEqual(["gh"]);
+});
+
+feedback("#267 导入确认后响应中断，实际已写入时提示核实，不能断言零写入", async ({ page, workspace }) => {
+  const { home, url } = workspace;
+  await page.goto(url);
+  await page.getByRole("button", { name: "导出 / 导入清单" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByRole("tab", { name: /导入清单/ }).click();
+  await sheet.getByLabel("配置清单 JSON").fill(JSON.stringify({
+    kind: "parking-skills-profile", schemaVersion: 1, builtinSkills: ["gh"], externalSources: [], presets: [],
+  }));
+  await sheet.getByRole("button", { name: "1. 预检与预览" }).click();
+  await expect(sheet.getByText("哈希与预检通过")).toBeVisible();
+  await page.route("**/api/profile/import", async route => {
+    const response = await route.fetch();
+    expect((await response.json()).summary.completed).toBe(2);
+    await route.abort("failed");
+  }, { times: 1 });
+  const rescan = page.waitForResponse("**/api/state");
+  await sheet.getByRole("button", { name: "2. 确认导入安装" }).click();
+  expect((await rescan).ok()).toBe(true);
+  await expect(sheet.getByRole("alert")).toBeVisible();
+  for (const host of [".claude", ".agents"]) expect(skillFiles(home, host, "gh")).toBeTruthy();
+  await expect(sheet).not.toContainText("零写入");
+  await expect(sheet).toContainText(/无法确认|结果未知|核实|未能确认/);
+  await expect(sheet.getByRole("button", { name: /确认导入安装/, disabled: false })).toHaveCount(0);
+});
+
+feedback("#267 HTTP 200 但顶层失败时，向导保留失败的技能和目录", async ({ page, workspace }) => {
+  const { url, wizard, preview } = workspace;
+  await page.goto(url);
+  await preview();
+  const confirm = wizard.getByRole("button", { name: "一键完成安装" });
+  await expect(confirm).toBeEnabled();
+  await page.route("**/api/presets/apply", route => route.fulfill({
+    status: 200,
+    json: {
+      ok: false, dryRun: false, skills: ["gh", "mindmap"], summary: { completed: 0, heldBack: 0 },
+      targets: ["~/.agents/skills", "~/.claude/skills"].map(display => ({
+        key: display, display, ok: true, error: null, created: [], repaired: [], kept: [], removed: [],
+        skippedConflict: [], skippedSource: ["gh", "mindmap"],
+        skipped: ["gh", "mindmap"].map(name => ({ name, kind: "source", reason: "缺少发布文件" })),
+      })),
+    },
+  }), { times: 1 });
+  await confirm.click();
+  await expect(wizard).toContainText("缺少发布文件");
+  await expect(wizard).toContainText("~/.agents/skills");
+  await expect(page.getByText("首次开箱配置完成")).toHaveCount(0);
+});
+
+feedback("#267 更新预设保留原副本，整组对齐只在确认后移除预设外副本", async ({ page, workspace }) => {
+  const { home, url } = workspace;
+  installForTest("codex,claude", "gh");
+  installForTest("codex", "simplify");
+  const extra = () => skillFiles(home, ".agents", "simplify");
+  const original = extra();
+  expect(original).toBeTruthy();
+  await page.goto(url);
+  const open = page.locator('article[data-preset="pair"]').getByRole("button", { name: "按预设预览安装" });
+  const sheet = page.getByRole("dialog");
+  const notice = sheet.getByRole("alert");
+  await open.click();
+  await sheet.getByRole("radio", { name: /补齐并更新已有副本/ }).check();
+  await expect(notice).toContainText("保持不变 2 份");
+  await sheet.getByRole("button", { name: "确认安装预设 · 2 项变更" }).click();
+  await expect(notice).toContainText("本次变更 2 处目录，新建 2 份");
+  await expect(notice).toContainText("保持不变 2 份");
+  await sheet.getByRole("button", { name: "完成", exact: true }).click();
+  const slots = () => [".agents", ".claude"].flatMap(host => ["gh", "mindmap"].map(name => skillFiles(home, host, name)));
+  const before = slots();
+  expect(before.every(Boolean)).toBe(true);
+  for (const confirm of [false, true]) {
+    await open.click();
+    await sheet.getByRole("radio", { name: /整组对齐/ }).check();
+    await expect(notice).toContainText("移除 1 份");
+    expect(extra()).toEqual(original);
+    if (!confirm) {
+      await sheet.getByRole("button", { name: "取消" }).click();
+      expect(extra()).toEqual(original);
+      continue;
+    }
+    await sheet.getByRole("button", { name: "确认安装预设 · 1 项变更" }).click();
+    await expect(notice).toContainText("本次变更 1 处目录，新建 0 份，更新 0 份，移除 1 份");
+    await expect(notice).toContainText("保持不变 4 份");
+  }
+  expect(extra()).toBeNull();
+  expect(slots()).toEqual(before);
+});
 
 test("#289 跨筛选的选择和共享目录只执行一次，取消卸载保留所有回执", async ({ page }, testInfo) => {
   test.setTimeout(90000);
