@@ -1,0 +1,26 @@
+{
+  "skill": "token-monitor",
+  "runs": [
+    {
+      "date": "2026-12-20",
+      "iteration_ref": "portable-local",
+      "gates": {
+        "synthetic": {
+          "checks": 80,
+          "failed": 0
+        },
+        "token_monitor": {
+          "version": "0.110.0",
+          "checks": 80,
+          "failed": 0
+        },
+        "model_evaluation": "not_run"
+      },
+      "evidence_mode": "offline",
+      "commands": [
+        "node run-tests.mjs",
+        "node run-tests.mjs --monitor <trusted-source>"
+      ]
+    }
+  ]
+}

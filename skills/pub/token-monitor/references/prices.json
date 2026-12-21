@@ -1,0 +1,225 @@
+{
+  "date": "2026-12-20",
+  "validUntil": "2027-01-12",
+  "monthlyListUSD": {"claude-pro": 20},
+  "sources": {
+    "codex": "https://developers.openai.com/api/docs/pricing",
+    "claude": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "antigravity": "https://aistudio.google.com/docs/pricing"
+  },
+  "rates": {
+    "gemini-helium": {
+      "base": [1.5, 0.075, null, null, 7.5]
+    },
+    "gemini-4-carbon": {
+      "base": [
+        4,
+        0.2,
+        null,
+        null,
+        20
+      ]
+    },
+    "gemini-4-neon": {
+      "base": [
+        3,
+        0.15,
+        null,
+        null,
+        15
+      ]
+    },
+    "gemini-4-hydrogen": {
+      "base": [
+        1.5,
+        0.075,
+        null,
+        null,
+        7.5
+      ]
+    },
+    "gpt-6.3-astra": {
+      "base": [
+        8,
+        0.4,
+        10,
+        20,
+        40
+      ],
+      "above": 272000,
+      "long": [
+        16,
+        0.8,
+        20,
+        40,
+        60
+      ]
+    },
+    "gpt-6.2-astra": {
+      "base": [
+        8,
+        0.4,
+        10,
+        20,
+        40
+      ],
+      "above": 272000,
+      "long": [
+        16,
+        0.8,
+        20,
+        40,
+        60
+      ]
+    },
+    "gpt-6.2-sol": {
+      "base": [
+        2,
+        0.1,
+        2.5,
+        5,
+        10
+      ],
+      "above": 272000,
+      "long": [
+        4,
+        0.2,
+        5,
+        10,
+        15
+      ]
+    },
+    "gpt-6.1-terra": {
+      "base": [
+        1,
+        0.05,
+        1.25,
+        2.5,
+        5
+      ],
+      "above": 272000,
+      "long": [
+        2,
+        0.1,
+        2.5,
+        5,
+        7.5
+      ]
+    },
+    "gpt-6-luna": {
+      "base": [
+        0.1,
+        0.01,
+        0.125,
+        0.25,
+        0.5
+      ],
+      "above": 272000,
+      "long": [
+        0.2,
+        0.02,
+        0.25,
+        0.5,
+        0.75
+      ]
+    },
+    "claude-opus-5-5": {
+      "base": [
+        4,
+        0.2,
+        5,
+        8,
+        20
+      ]
+    },
+    "claude-sonnet-5-5": {
+      "base": [
+        2,
+        0.1,
+        2.5,
+        4,
+        10
+      ]
+    },
+    "claude-opus-5": {
+      "base": [
+        5,
+        0.5,
+        6.25,
+        10,
+        25
+      ]
+    },
+    "claude-opus-4-8": {
+      "base": [
+        5,
+        0.5,
+        6.25,
+        10,
+        25
+      ]
+    },
+    "claude-opus-4-7": {
+      "base": [
+        5,
+        0.5,
+        6.25,
+        10,
+        25
+      ]
+    },
+    "claude-opus-4-6": {
+      "base": [
+        5,
+        0.5,
+        6.25,
+        10,
+        25
+      ]
+    },
+    "claude-sonnet-5": {
+      "base": [
+        2,
+        0.2,
+        2.5,
+        4,
+        10
+      ]
+    },
+    "claude-sonnet-4-6": {
+      "base": [
+        3,
+        0.3,
+        3.75,
+        6,
+        15
+      ]
+    },
+    "claude-fable-5-2": {
+      "base": [
+        8,
+        0.4,
+        10,
+        16,
+        40
+      ]
+    },
+    "claude-haiku-5-5": {
+      "base": [
+        0.1,
+        0.01,
+        0.125,
+        0.2,
+        0.5
+      ],
+      "above": 100000,
+      "long": [
+        0.5,
+        0.05,
+        0.625,
+        1,
+        2.5
+      ]
+    }
+  }
+}

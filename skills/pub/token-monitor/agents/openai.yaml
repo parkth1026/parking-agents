@@ -1,0 +1,6 @@
+interface:
+  display_name: "Token Monitor 用量分析"
+  short_description: "基于 Token Monitor 分析 Codex、Claude 和 Antigravity 的用量、成本与配额"
+  default_prompt: "用 $token-monitor 分析指定账号本周的模型用量、API 等价费用和剩余额度。比较订阅性价比，说明数据来源和估值限制。"
+policy:
+  allow_implicit_invocation: true

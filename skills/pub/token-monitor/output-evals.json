@@ -1,0 +1,40 @@
+{
+  "skill": "token-monitor",
+  "evals": [
+    {
+      "name": "partial",
+      "prompt": "一个账号没有快照，保留另一个账号的估值。",
+      "assertions": [
+        "Claude Pro | $20.00",
+        "Codex（缺失）",
+        "NO_CURRENT_WINDOW",
+        "**合计** | — | — | — | —"
+      ]
+    },
+    {
+      "name": "weekly",
+      "prompt": "把三个测试账号的周额度按每月 4.35 周、每年 52.2 周汇总。",
+      "assertions": [
+        "$420.00 | $100.00 | $435.00 | 1.04×",
+        "$5,040.00 | $5,220.00 | 1.04×"
+      ]
+    },
+    {
+      "name": "prices",
+      "prompt": "查看缓存和长文本价格，保留小数精度。",
+      "assertions": [
+        "GPT-6.3 Astra ＞272,000 | $16.00",
+        "Gemini Helium | $1.50 | $0.075",
+        "Gemini Carbon | $4.00 | $0.20"
+      ]
+    },
+    {
+      "name": "neon",
+      "prompt": "观察单模型采样，保留停滞和回升。",
+      "assertions": [
+        "Neon 20.00%",
+        "Neon | 3 | 3 | $0.30 | 0 | 1 | 1"
+      ]
+    }
+  ]
+}

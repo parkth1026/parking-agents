@@ -1,0 +1,12 @@
+{
+  "skill": "token-monitor",
+  "date": "2026-12-20",
+  "mode": "static-name-only",
+  "description": "检测名称和中文别名的字面匹配，不代表宿主触发率。",
+  "cases": 10,
+  "matched": 10,
+  "model_evaluation": "not_run",
+  "valid_probes": 0,
+  "invalid_probes": 0,
+  "rounds": []
+}

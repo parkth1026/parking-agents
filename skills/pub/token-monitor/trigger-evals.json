@@ -1,0 +1,55 @@
+{
+  "skill": "token-monitor",
+  "queries": [
+    {
+      "id": 1,
+      "text": "$token-monitor 本周额度还有多少",
+      "should_trigger": true
+    },
+    {
+      "id": 2,
+      "text": "请用 $token-monitor 看三个账号",
+      "should_trigger": true
+    },
+    {
+      "id": 3,
+      "text": "配额周期推算",
+      "should_trigger": true
+    },
+    {
+      "id": 4,
+      "text": "用 token-monitor 看 Neon 占比",
+      "should_trigger": true
+    },
+    {
+      "id": 5,
+      "text": "/token-monitor 查看常用模型价格",
+      "should_trigger": true
+    },
+    {
+      "id": 6,
+      "text": "统计本月会员费用",
+      "should_trigger": false
+    },
+    {
+      "id": 7,
+      "text": "重置系统密码",
+      "should_trigger": false
+    },
+    {
+      "id": 8,
+      "text": "算上周的 Token 数",
+      "should_trigger": false
+    },
+    {
+      "id": 9,
+      "text": "token-monitor-backup",
+      "should_trigger": false
+    },
+    {
+      "id": 10,
+      "text": "仅比较模型推理速度",
+      "should_trigger": false
+    }
+  ]
+}

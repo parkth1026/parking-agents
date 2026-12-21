@@ -1,0 +1,9 @@
+{
+  "accounts": {
+    "<accountRef>": {
+      "plan": "claude-pro",
+      "monthlyUSD": null,
+      "history": false
+    }
+  }
+}
