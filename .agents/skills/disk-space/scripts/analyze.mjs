@@ -15,7 +15,7 @@ import { resolveDust } from "./lib/dust-bin.mjs";
 import { fmtBytes, fmtInt, fmtPct, padEnd, padStart, parseSize } from "./lib/format.mjs";
 import { loadRules } from "./lib/local-rules.mjs";
 import { existsSafe, expandEnv, isUnder, linkInfo, readdirSafe, samePath, toNative, toPosix } from "./lib/paths.mjs";
-import { probeLocations, rulesForPlatform, TIERS } from "./lib/rules.mjs";
+import { cleanText, probeLocations, rulesForPlatform, TIERS } from "./lib/rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -151,8 +151,8 @@ const { totals } = totalsByTier(counted);
 const warnings = [...new Set([...scan.warnings, ...probeWarnings, ...ruleWarnings])];
 // 报告里的路径用本机分隔符，Agent 可以原样贴进命令
 const nativeRow = (r) => ({ ...r, path: toNative(r.path) });
-// 「不动」级里继承来的只是容器内部，不列；直接命中的（AppData 这种）照列
-const listed = tagged.filter((r) => r.tier !== "keep" || !r.inherited).sort((a, b) => b.bytes - a.bytes);
+// 全部行按大小列。继承来的「不动」项（AppData\Local）是容器的内部结构，下钻要靠它找到下一层，不能藏
+const listed = [...tagged].sort((a, b) => b.bytes - a.bytes);
 const report = {
   tool: { bin: dust.bin, version: dust.version },
   roots,
@@ -163,7 +163,7 @@ const report = {
   localRules: { path: localPath, count: localCount },
   rows: listed.slice(0, args.show).map(nativeRow),
   rowsOmitted: Math.max(0, listed.length - args.show),
-  groups: groups.map((g) => ({ id: g.rule.id, tier: g.tier, what: g.rule.what, bytes: g.bytes, count: g.items.length, note: g.rule.note, clean: g.rule.clean, items: g.items.map((it) => ({ ...it, path: toNative(it.path) })) })),
+  groups: groups.map((g) => ({ id: g.rule.id, tier: g.tier, what: g.rule.what, bytes: g.bytes, count: g.items.length, note: g.rule.note, clean: cleanText(g.rule, g.items.map((it) => it.path)), items: g.items.map((it) => ({ ...it, path: toNative(it.path) })) })),
   probes: probes.map(nativeRow),
   probesSkippedOffDrive,
   links,
@@ -181,7 +181,7 @@ console.log(`扫描 ${roots.length} 个路径，用时 ${seconds.toFixed(1)} s�
 console.log(`合计 ${fmtBytes(scan.totalBytes)}（磁盘占用），${fmtInt(tagged.length)} 行进入名单。`);
 for (const w of warnings) console.log(`提示：${w}`);
 
-console.log(`\n一、空间去向（前 ${report.rows.length} 项，按大小；「不动」只列直接命中的，继承的不列）`);
+console.log(`\n一、空间去向（前 ${report.rows.length} 项，按大小；「不动←规则名」是从上一级继承的「不动」，是容器内部，下钻从它进）`);
 console.log("  深度        大小    占比  分级        路径");
 for (const r of report.rows) {
   const tag = r.rule ? (r.inherited ? `${TIERS[r.tier].label}←${r.rule.id}` : `${TIERS[r.tier].label} ${r.rule.id}`) : "—";
@@ -197,7 +197,7 @@ for (const g of shownGroups) {
   console.log(`  ${W(fmtBytes(g.bytes), 10, padStart)}  ${W(fmtInt(g.count), 5, padStart)} 个  ${TIERS[g.tier].label}  ${W(g.id, gid, padEnd)}  ${g.what}`);
 }
 for (const g of shownGroups) {
-  console.log(`    ${g.id}：${g.note}${g.clean ? ` 清理方式：${typeof g.clean === "string" ? g.clean : g.clean[process.platform === "win32" ? "win32" : "posix"]}` : ""}`);
+  console.log(`    ${g.id}：${g.note}${g.clean ? ` 清理方式：${g.clean}` : ""}`);
 }
 
 console.log("\n三、已知位置探测（扫描树里没有的）");

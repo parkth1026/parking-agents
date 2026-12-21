@@ -49,10 +49,10 @@ vhdx 的位置：`%LOCALAPPDATA%\Docker\wsl\` 下。
 ### 回收站
 
 ```powershell
-Clear-RecycleBin -DriveLetter C -Force
+Clear-RecycleBin -DriveLetter <盘符> -Force
 ```
 
-清空后不可恢复。先让用户知道里面有没有要的东西。
+每块盘各清一次，盘符用该项所在的盘。清空后不可恢复。先让用户知道里面有没有要的东西。
 
 ## dust 量不到的占用
 

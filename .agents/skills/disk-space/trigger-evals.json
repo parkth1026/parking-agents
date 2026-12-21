@@ -1,0 +1,25 @@
+{
+  "skill": "disk-space",
+  "queries": [
+    { "id": "q1", "text": "用 disk-space 看一下我的 D 盘为什么满了，先别删任何东西", "should_trigger": true },
+    { "id": "q2", "text": "/disk-space C 盘又红了，256G 只剩 8G，空间被谁占了", "should_trigger": true },
+    { "id": "q3", "text": "$disk-space 给我出一份清理建议，我想从 C 盘腾 20G 出来", "should_trigger": true },
+    { "id": "q4", "text": "用磁盘空间技能分析一下 G:\\GIT 这个目录，哪些大目录适合搬到别的盘", "should_trigger": true },
+    { "id": "q5", "text": "跑一下 disk-space，看看这台机器哪块盘快满了", "should_trigger": true },
+    { "id": "q6", "text": "磁盘空间那个技能说要先盘点，帮我对 E 盘做个盘点", "should_trigger": true },
+    { "id": "q7", "text": "用 disk-space 把 C:\\Users\\parking\\.cache 里的东西分一下类，哪些能直接删", "should_trigger": true },
+    { "id": "q8", "text": "帮我量一下 D:\\VM 占了多少空间，记得先用 disk-space 把 dust 准备好", "should_trigger": true },
+    { "id": "q9", "text": "拿磁盘空间技能的迁移方案，把 HuggingFace 缓存搬到 D 盘，先出方案别动", "should_trigger": true },
+    { "id": "q10", "text": "G 盘太满了，用 disk-space 看看各个项目的 node_modules 一共占了多少", "should_trigger": true },
+    { "id": "q11", "text": "C 盘又满了，帮我看看空间被谁占了，先别删", "should_trigger": false },
+    { "id": "q12", "text": "G 盘只剩 30G 了，帮我想想哪些大文件可以挪到别的盘", "should_trigger": false },
+    { "id": "q13", "text": "百度网盘的空间快满了，帮我看看哪些文件占了容量", "should_trigger": false },
+    { "id": "q14", "text": "内存占用一直 90% 以上，帮我看看是哪个进程占的", "should_trigger": false },
+    { "id": "q15", "text": "docker 的构建缓存太大了，docker builder prune 这个命令怎么写", "should_trigger": false },
+    { "id": "q16", "text": "这个 git 仓库太大了，历史里有个 500M 的视频，帮我从历史里删掉", "should_trigger": false },
+    { "id": "q17", "text": "手机 256G 不够用了，微信里的图片视频缓存怎么清", "should_trigger": false },
+    { "id": "q18", "text": "清理一下这段 Python 代码里的死代码和没用到的 import", "should_trigger": false },
+    { "id": "q19", "text": "把这份《C 盘磁盘空间分析报告》翻译成英文", "should_trigger": false },
+    { "id": "q20", "text": "帮我把这个 4K 视频压缩到 500M 以内", "should_trigger": false }
+  ]
+}

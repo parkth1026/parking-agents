@@ -7,7 +7,7 @@
 //   what     它是什么（报告里显示）
 //   tier     safe 可再生 | tool 走工具 | ask 需确认 | keep 不动
 //   note     删了会怎样 / 为什么这样分级
-//   clean    推荐的清理方式（文字，给 Agent 组命令用）；或 { win32, posix }
+//   clean    推荐的清理方式（文字，给 Agent 组命令用）；或 { win32, posix }；文字里的 {drive} 在报告里换成该项所在的盘符
 //   match    匹配对象或其数组（任一命中即命中）：
 //              name     目录或文件名（字符串不分大小写，或正则）
 //              parent   父目录名
@@ -18,6 +18,8 @@
 //   relocate 迁移提示 { class: plain | config | app | reinstall, how }
 //
 // 没命中任何规则的路径，从最近的命中规则的祖先继承分级；所以放进「不动」目录里的东西默认也是「不动」。
+
+import { toPosix } from "./paths.mjs";
 
 export const TIERS = {
   safe: { label: "可再生", order: 3, summary: "缓存、构建产物、临时文件；删了只是下次重建或重新下载" },
@@ -114,7 +116,7 @@ export const BUILTIN_RULES = [
   {
     id: "win-recycle-bin", os: WIN, what: "回收站", tier: "ask",
     note: "清空后不可恢复。",
-    clean: "Clear-RecycleBin -DriveLetter C -Force",
+    clean: "Clear-RecycleBin -DriveLetter {drive} -Force",
     match: { name: "$Recycle.Bin" },
   },
   {
@@ -181,9 +183,9 @@ export const BUILTIN_RULES = [
   },
   {
     id: "npm-cache", what: "npm 下载缓存", tier: "safe",
-    note: "`npm cache clean --force`。",
+    note: "`npm cache clean --force`。改过 cache 目录的机器上，它可能被挪到别的盘的根目录（2026-12-22 实测：`G:\\npm-cache` 10.2 GiB）。",
     clean: "npm cache clean --force",
-    match: [{ name: "npm-cache", under: "%LOCALAPPDATA%/" }, { name: "_cacache", parent: ".npm" }],
+    match: [{ name: "npm-cache" }, { name: "_cacache", parent: ".npm" }],
     probe: { win32: ["%LOCALAPPDATA%\\npm-cache"], posix: ["~/.npm"] },
     relocate: { class: "config", how: "`npm config set cache <目录>`" },
   },
@@ -195,9 +197,9 @@ export const BUILTIN_RULES = [
   },
   {
     id: "pnpm-store", what: "pnpm 全局包仓", tier: "safe",
-    note: "项目里的 node_modules 多是指向这里的硬链接，两边都删才真正省空间。`pnpm store prune` 只删没人引用的包。",
+    note: "项目里的 node_modules 多是指向这里的硬链接，两边都删才真正省空间。`pnpm store prune` 只删没人引用的包。项目在别的盘上时，pnpm 会在那块盘的根目录另建 `.pnpm-store`（2026-12-22 实测：`G:\\.pnpm-store` 24.6 GiB）。",
     clean: "pnpm store prune",
-    match: { name: "store", parent: "pnpm" },
+    match: [{ name: "store", parent: "pnpm" }, { name: ".pnpm-store" }],
     probe: { win32: ["%LOCALAPPDATA%\\pnpm\\store"], posix: ["~/.local/share/pnpm/store"] },
   },
   {
@@ -584,4 +586,12 @@ export function probeLocations(rules, platform = process.platform) {
     }
   }
   return out;
+}
+
+/** 规则的清理方式文字。`{drive}` 换成各项所在的盘符（回收站按盘清），跨多块盘时每块盘各写一条 */
+export function cleanText(rule, paths = [], platform = process.platform) {
+  const text = typeof rule?.clean === "string" ? rule.clean : rule?.clean?.[platform === "win32" ? "win32" : "posix"];
+  if (!text?.includes("{drive}")) return text ?? null;
+  const drives = [...new Set(paths.map((p) => (/^[A-Za-z]/.exec(toPosix(String(p)))?.[0] ?? "").toUpperCase()).filter(Boolean))];
+  return drives.length ? drives.map((d) => text.replaceAll("{drive}", d)).join("；") : text;
 }

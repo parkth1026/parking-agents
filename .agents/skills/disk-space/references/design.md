@@ -32,8 +32,8 @@
 | AC-1 | `quick-validate.mjs` 对本技能 PASS | script |
 | AC-2 | 路由表与 `playbooks/` 一一对应；SKILL.md 引用的 references 存在；`.claude` stub 的 name 与 description 与正文一致 | script |
 | AC-3 | 内置规则表合法：id 唯一且 kebab-case，tier、os、match、probe、relocate 字段合法定义 | script |
-| AC-4 | 分级逻辑：直接命中优先于继承；多条命中取更保守的分级；parent、under、sibling 约束生效；嵌套实例不重复计 | script |
-| AC-5 | analyze：合计等于 dust 的根大小，第 1 层各项之和等于合计；分级合计正确；行按大小降序；`--depth` 生效；`--json` 的 `rows` 受 `--show` 截断时 `rowsOmitted` 说明少了几行；已知位置只量所扫的盘上的，别的盘上的列进 `probesSkippedOffDrive`；扫描树里任意深度的目录联接都被列出；路径不存在退出码 2 | script |
+| AC-4 | 分级逻辑：直接命中优先于继承；多条命中取更保守的分级；parent、under、sibling 约束生效；嵌套实例不重复计；迁到别的盘的缓存目录（盘根 `.pnpm-store`、任意位置的 `npm-cache`）照常命中；`clean` 里的 `{drive}` 换成该项所在的盘符 | script |
+| AC-5 | analyze：合计等于 dust 的根大小，第 1 层各项之和等于合计；分级合计正确；行按大小降序；继承「不动」的行照列并标 `inherited`（下钻靠它找到容器内部）；`--depth` 生效；`--json` 的 `rows` 受 `--show` 截断时 `rowsOmitted` 说明少了几行；已知位置只量所扫的盘上的，别的盘上的列进 `probesSkippedOffDrive`；扫描根的直接子项与名单内任意深度的目录联接都被列出；路径不存在退出码 2 | script |
 | AC-6 | 本机规则解析链：`$SKILL_ENV` 指向文件即读它，指向目录读 `<目录>/disk-space.json`；同 id 覆盖内置；坏文件警告且不崩溃 | script |
 | AC-7 | measure：文件长度合计与文件数逐字节正确；`--cold N` 给出旧字节与占比；最新修改可读 | script |
 | AC-8 | clean：不加 `--yes` 只预览，预览时 `--json` 也给出将删什么；盘根与共享根（含 `\\?\C:` 写法）、UNC 路径、用户主目录、链接、「走工具」与「不动」两级被拒且整体不删；别名写法（8.3 短名、subst 盘）绕不过拒绝，按名字命中与按真实路径复核两条路各有用例；本机规则文件没被采用时整体拒绝并说明原因；清单里下级随上级删、不重复计；`--yes` 删除含只读文件的目录；重跑幂等 | script |
@@ -57,3 +57,4 @@
 | 2026-12-22 | 把未闭环的项修完：黄金输入移进 `fixtures/`（`tree.json`、`rules-iso.json`）；AC-11 自动安装改用安装器替身实测（装上并验证、失败后换下一种、说成功却找不到、超时不叠加第二个安装器、`--dry-run`、`--method` 不适用），去掉「超时即停」后用例确实变红；AC-12 把 dust 藏起来实测，装没装 dust 的机器上都跑；新增 AC-14：robocopy 搬运、校验、改名建联接、删 .old，命令取自知识文档；`repo-conventions.md` 的 `$SKILL_ENV` 解析链更新为一域一文件 | run-tests 107 过 0 败 | — |
 | 2026-12-22 | 第二轮独立复核（新报 1 条 P1、5 条 P2、6 条 P3）后修：`clean.mjs` 在本机规则文件没被采用时整体拒绝（原先静默丢掉全部「不动」规则照常放行）；`validateRules` 拒绝空字符串、空白字符串与空数组字段的 `match`（`{ancestor: ""}` 原先匹配一切）；`clean.mjs --json` 在预览时也输出 JSON；安装器替身改成默认拒绝（只放行「装上」的那一个 dust），并要求 `sh()` 带着两道不搜当前目录的护栏，macOS 与 Linux 上也藏得住 dust；注册表 PATH 里的相对条目不再用于启动；`measure.mjs` 对 0 字节文件计 1 个文件；`analyze --json` 加 `rowsOmitted`；新增用例：规则文件坏掉、subst 盘别名（按名字与按真实路径各一条）、当前目录里有假的 dust、0 字节文件、空字符串与空数组匹配器 | run-tests 121 过 0 败 | — |
 | 2026-12-22 | 造评测样本时发现并修两处：`analyze` 的已知位置探测原先不管扫描根在哪都去量系统缓存，还会计进合计（扫 `D:\projects` 会把 `C:\WINDOWS` 下的缓存算进来，样本上还误报「无权限」），现在只量所扫的盘上的位置，别的盘上的列进 `probesSkippedOffDrive`；目录联接原先只查扫描根的直接子项，按盘符扫描时深层的全漏掉，现在扫描树里任意深度都查。新增 `evals/make-disk-sample.mjs`（造磁盘样本）与 `evals/check-run.mjs`（核对样本有没有被改动） | run-tests 123 过 0 败 | — |
+| 2026-12-22 | 真机正向实跑（C 盘 323 GiB 40 s、G 盘 7.5 TiB 12 分钟）后修三处：「空间去向」原先把继承「不动」的行全滤掉，扫 `AppData`（114 GiB）时看不到 `Local`（57 GiB），下钻断了，现在全部行按大小列；回收站的清理命令写死 `-DriveLetter C`，在 G 盘上是错的，现在 `clean` 里写 `{drive}`、报告时按项所在盘符展开；`G:\npm-cache`（10.2 GiB）与 `G:\.pnpm-store`（24.6 GiB）没命中规则（都是迁到别的盘的缓存），去掉 `npm-cache` 的 `under` 限制、给 `pnpm-store` 加 `.pnpm-store`。survey 写明多 TB 盘的用时 | run-tests 127 过 0 败 | — |

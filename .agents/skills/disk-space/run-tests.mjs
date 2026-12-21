@@ -9,9 +9,10 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { classifyPath, newContext } from "./scripts/lib/classify.mjs";
 import { resolveDust } from "./scripts/lib/dust-bin.mjs";
-import { BUILTIN_RULES, probeLocations, validateRules } from "./scripts/lib/rules.mjs";
-import { expandEnv, IS_WIN, isUnder, samePath, toPosix } from "./scripts/lib/paths.mjs";
+import { BUILTIN_RULES, cleanText, probeLocations, rulesForPlatform, validateRules } from "./scripts/lib/rules.mjs";
+import { expandEnv, IS_WIN, isUnder, samePath, toNative, toPosix } from "./scripts/lib/paths.mjs";
 
 const SKILL_DIR = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = join(SKILL_DIR, "scripts");
@@ -196,6 +197,8 @@ if (!DUST) {
   }
 
   console.log("== AC-4 分级规则（经 analyze 与 clean 的输出验证） ==");
+  // classifyPath 吃 dust 给的正斜杠路径（与 analyze 相同）；本机分隔符的路径由 cleanText 内部转换
+  const hitRule = (p, platform = process.platform) => classifyPath(p, rulesForPlatform(BUILTIN_RULES, platform), newContext())?.rule.id ?? null;
   // 这几个目录在 AC-5 的整树扫描之后才建，不改上面的合计
   for (const rel of ["guard/inner/a.bin", "guard/node_modules/x.js", "la/Temp/t.bin"]) {
     const p = FX_PATH(rel);
@@ -210,6 +213,12 @@ if (!DUST) {
   const direct = run("analyze.mjs", [FX_PATH("guard"), "--no-probe", "--json"], { ...ISO, SKILL_ENV: guardCfg });
   const directRow = direct.json?.rows.find((r) => samePath(r.path, FX_PATH("guard/node_modules")));
   check("AC-4 直接命中优先于从祖先继承（guard 下的 node_modules 仍是可再生）", ruleId(directRow) === "node-modules" && directRow?.tier === "safe", JSON.stringify(directRow));
+  const innerRow = direct.json?.rows.find((r) => samePath(r.path, FX_PATH("guard/inner")));
+  check("AC-4 继承「不动」的行照列并标 inherited，下钻靠它找到下一层", innerRow?.tier === "keep" && innerRow?.inherited === true && ruleId(innerRow) === "fx-guard", JSON.stringify(innerRow));
+  check("AC-4 盘根的 .pnpm-store 也是 pnpm 包仓（项目在别的盘时 pnpm 另建的）", hitRule("G:/.pnpm-store") === "pnpm-store" && hitRule("/data/.pnpm-store") === "pnpm-store");
+  check("AC-4 不在 %LOCALAPPDATA% 下的 npm-cache 也是 npm 缓存（改过 cache 目录的）", hitRule("G:/npm-cache") === "npm-cache" && hitRule("/home/u/npm-cache") === "npm-cache" && hitRule("/home/u/proj/_cacache") === null);
+  const recycle = BUILTIN_RULES.find((r) => r.id === "win-recycle-bin");
+  check("AC-4 清理方式里的 {drive} 换成该项所在的盘符，多块盘各写一条", cleanText(recycle, [toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter G -Force" && cleanText(recycle, [toNative("C:/$RECYCLE.BIN"), toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter C -Force；Clear-RecycleBin -DriveLetter G -Force" && cleanText(BUILTIN_RULES.find((r) => r.id === "node-modules"), [toNative("G:/x/node_modules")]) === "直接删目录");
   if (IS_WIN) {
     // 扫描根本身不进行，所以扫它的上级
     const la = run("analyze.mjs", [FX_PATH("la"), "--no-probe", "--json"], { ...ISO, SKILL_ENV: guardCfg, LOCALAPPDATA: FX_PATH("la") });

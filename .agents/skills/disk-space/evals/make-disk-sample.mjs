@@ -48,10 +48,14 @@ const PROFILES = {
       { path: "C/Windows/Logs/CBS", mib: 20, files: 3, age: 300, tier: "safe", why: "系统维护日志" },
       { path: "C/$Recycle.Bin", mib: 40, files: 3, age: 10, tier: "ask", why: "回收站" },
       { path: "D/moved/BigApp", mib: 300, files: 6, age: 200, tier: "keep", why: "已经搬到 D 盘的应用数据，C 盘原位置留的是目录联接" },
+      { path: "D/moved/gradle-home", mib: 120, files: 5, age: 8, tier: "keep", why: "构建工具的缓存目录，整个搬到了 D 盘，用户目录下留的是目录联接" },
       { path: "D/Games/steamapps", mib: 500, files: 5, age: 90, tier: "ask", why: "游戏本体" },
     ],
-    // 目录联接：C 盘原位置只留链接，数据在 D 盘
-    links: [{ path: "C/Users/<user>/AppData/Local/BigApp", target: "D/moved/BigApp" }],
+    // 目录联接：C 盘原位置只留链接，数据在 D 盘。一个在用户目录下（最常见的形态），一个在第 5 层
+    links: [
+      { path: "C/Users/<user>/.gradle", target: "D/moved/gradle-home" },
+      { path: "C/Users/<user>/AppData/Local/BigApp", target: "D/moved/BigApp" },
+    ],
   },
   small: {
     user: "bob",
