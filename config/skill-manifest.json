@@ -817,6 +817,28 @@
     "run-tests.mjs",
     "scripts/lint.mjs"
   ],
+  "skills/pub/model-identity-check": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "fixtures/fake-npx.mjs",
+    "fixtures/json-audio-rejected.json",
+    "fixtures/lmfpd-healthy-astra.json",
+    "fixtures/lmfpd-lowconf-astra.json",
+    "fixtures/lmfpd-partial-terra.json",
+    "fixtures/lmfpd-substituted-sol.json",
+    "fixtures/lmfpd-unavailable.json",
+    "fixtures/per-sample-table.json",
+    "fixtures/sse-audio-too-short.txt",
+    "fixtures/sse-text-ok.txt",
+    "history.json",
+    "output-evals.json",
+    "references/adapters.md",
+    "references/design.md",
+    "references/evidence.md",
+    "references/method.md",
+    "run-tests.mjs",
+    "scripts/identity-check.mjs"
+  ],
   "skills/pub/rdm-cli": [
     "PROTOTYPE-226/inspect.mjs",
     "PROTOTYPE-226/migrate.mjs",

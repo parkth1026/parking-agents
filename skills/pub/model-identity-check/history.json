@@ -1,0 +1,83 @@
+{
+  "skill": "model-identity-check",
+  "runs": [
+    {
+      "date": "2026-12-22T03:46:32+08:00",
+      "iteration_ref": "<repo-root>/evals/model-identity-check-workspace/iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 0.7556,
+          "mean_ms": 300884.6667,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.5111,
+          "mean_ms": 129537.3333,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    },
+    {
+      "date": "2026-12-22T03:46:42+08:00",
+      "iteration_ref": "<repo-root>/evals/model-identity-check-workspace/iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 0.7778,
+          "mean_ms": 300884.6667,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.5556,
+          "mean_ms": 129537.3333,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "supersedes": "runs[0]",
+      "current_best": true
+    },
+    {
+      "date": "2026-12-22T03:58:54+08:00",
+      "iteration_ref": "<repo-root>/evals/model-identity-check-workspace/iteration-2",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 0.9444,
+          "mean_ms": 209572,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.5873,
+          "mean_ms": 132292,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": {
+        "evals_total": 3,
+        "won": 1,
+        "lost": 0,
+        "tie": 2,
+        "detail": [
+          {
+            "eval": "eval-四账号身份裁决与处置",
+            "result": "won"
+          },
+          {
+            "eval": "eval-被替换账号的历史影响范围界定",
+            "result": "tie"
+          },
+          {
+            "eval": "eval-跨厂商计划审阅与泄露排查",
+            "result": "tie"
+          }
+        ]
+      },
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[2]"
+}

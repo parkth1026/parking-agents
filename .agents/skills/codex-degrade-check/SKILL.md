@@ -39,7 +39,7 @@ node .agents/skills/codex-degrade-check/scripts/risk-check.mjs
 **证据层结论**
 - **`FLAG_CONFIRMED`**：出现了能归属到当前账号的官方机制证据。逐条报告 `evidence.confirmed`。网络安全分流的官方恢复途径是在 chatgpt.com/cyber 完成身份验证。
 - **`NO_DISCLOSED_FLAG`**：现场探针没有被分流，日志窗口内也没有能归属到当前账号的事件。只能说“没有发现公开的分流”，并且必须转述 `evidence.blindSpots` 里的三个盲区：
-  - 静默替换不可见；
+  - 静默替换不可见；要核对“请求的模型是否就是实际服务的模型”，用 `model-identity-check` 做指纹；
   - exec 看不到身份验证事件；
   - 日志只保留很短的时间。
 - **`NO_EVIDENCE_FOUND_PASSIVE_ONLY`**：只做了被动检查。建议征得同意后补跑 `--probe`。

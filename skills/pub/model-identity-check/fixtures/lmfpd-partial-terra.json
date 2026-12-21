@@ -1,0 +1,198 @@
+{
+ "schema": "fpd-detection-v1",
+ "created_at": "2026-12-21T13:27:05.390Z",
+ "request": {
+  "transport": "codex-cli",
+  "model": "gpt-6.1-terra",
+  "effort": "low",
+  "count": 3,
+  "parallel": 3,
+  "repeat": 1,
+  "retries": 1,
+  "timeout_seconds": 120
+ },
+ "bank": {
+  "reference_sha256": "a23cfd6349d2bf7527143707ed755c856edcc27429489796b480c98d211e1b42",
+  "models": 84
+ },
+ "completed_rounds": 1,
+ "scored_rounds": 1,
+ "rounds": [
+  {
+   "index": 1,
+   "startedAt": 1797859625391,
+   "finishedAt": 1797859868596,
+   "samples": [
+    {
+     "state": "complete",
+     "error": null,
+     "previousAttempts": [
+      {
+       "error": "Timed out after 120s waiting for codex exec."
+      }
+     ]
+    },
+    {
+     "state": "failed",
+     "error": "Too few valid numbers: 158; need at least 172.",
+     "previousAttempts": [
+      {
+       "error": "Timed out after 120s waiting for codex exec."
+      }
+     ]
+    },
+    {
+     "state": "failed",
+     "error": "Timed out after 120s waiting for codex exec.",
+     "previousAttempts": [
+      {
+       "error": "Timed out after 120s waiting for codex exec."
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "outputs": [
+  {
+   "text": "47, 312, 8, 191, 274, 63, 145, 329, 116, 251, 34, 207, 88, 354, 169, 22, 298, 131, 76, 243, 11, 185, 320, 54, 227, 103, 278, 39, 154, 346, 92, 215, 67, 289, 124, 3, 238, 177, 305, 49, 264, 14, 198, 333, 81, 156, 271, 28, 219, 110, 351, 164, 57, 246, 136, 309, 73, 287, 19, 202, 342, 95, 231, 44, 317, 128, 7, 260, 174, 52, 296, 118, 326, 85, 149, 279, 31, 214, 101, 344, 162, 68, 236, 13, 188, 304, 59, 273, 122, 337, 46, 258, 90, 193, 25, 311, 140, 4, 225, 83, 276, 159, 348, 72, 247, 107, 299, 36, 181, 315, 65, 234, 17, 286, 129, 53, 340, 98, 205, 151, 323, 41, 268, 112, 294, 78, 330, 23, 196, 143, 352, 61, 217, 9, 283, 172, 48, 306, 87, 255, 134, 319, 26, 210, 75, 345, 155, 302, 115, 229, 64, 280, 18, 167, 327, 93, 241, 35, 194, 138, 314, 58, 271, 121, 332, 84, 204, 10, 249, 160, 289, 43, 175, 307, 69, 232, 100, 350, 127, 266, 21, 218, 146, 324, 56, 297, 113, 190, 79, 339, 30, 242, 157, 275, 12, 208, 91, 318, 166, 51, 263, 135, 303, 71, 226, 24, 284, 109, 347, 154, 37, 212, 97, 328, 165, 270, 6, 239, 141, 316, 82, 201, 45, 256, 133, 349, 70, 187, 299, 119, 277, 32, 224, 153, 308, 86, 244, 20, 173, 321, 62, 295, 104, 230, 137, 335, 50, 182, 265, 114, 288, 29, 216, 158, 341, 80, 199, 5, 252, 126, 310, 74, 228, 161, 336, 40, 292, 123, 180, 338, 96, 240, 15, 269, 117, 282, 66, 325, 108, 200, 27, 253, 142, 355, 33, 206, 130, 278, 89, 223, 152, 300, 55, 170, 281, 94, 237, 16, 326, 102, 261, 147, 334, 60, 203, 105, 285, 171, 120, 313, 38, 250, 148, 339, 77, 221, 125, 346, 99, 235, 168, 290, 42, 197, 106, 254, 178, 291",
+   "expected_count": 328
+  },
+  {
+   "text": "",
+   "expected_count": 311
+  },
+  {
+   "text": "",
+   "expected_count": 309
+  }
+ ],
+ "analysis": {
+  "probability": null,
+  "probability_status": "unavailable",
+  "used_outputs": 1,
+  "diagnostics": [
+   {
+    "index": 0,
+    "parsed_numbers": 328,
+    "minimum_numbers": 181,
+    "accepted": true,
+    "raw_out_of_range_count": 0
+   },
+   {
+    "index": 1,
+    "parsed_numbers": 0,
+    "minimum_numbers": 172,
+    "accepted": false,
+    "raw_out_of_range_count": 0
+   },
+   {
+    "index": 2,
+    "parsed_numbers": 0,
+    "minimum_numbers": 170,
+    "accepted": false,
+    "raw_out_of_range_count": 0
+   }
+  ],
+  "sequence": {
+   "autocorrelation": -0.6521267060027811,
+   "small_step_share": 0,
+   "model_like": true
+  },
+  "method": "shared-ranker-partial-v1",
+  "model_version": {
+   "base_sha256": "aeeb8aa7f355a0b5d41c2b299cbeef7821ef06a4a1d7a2c2d1f63ef3dab8e1bf"
+  },
+  "decision": "partial",
+  "prediction": "gpt-5.6-luna",
+  "prediction_name": "gpt-5.6-luna",
+  "family_prediction": "gpt",
+  "family_prediction_name": "GPT",
+  "results": [
+   {
+    "model": "gpt-5.6-luna",
+    "score": 4.095667597879745,
+    "probability": null
+   },
+   {
+    "model": "gpt-5.6-terra",
+    "score": 2.2540601993017217,
+    "probability": null
+   },
+   {
+    "model": "deepseek-v4.1-flash",
+    "score": 1.5483622145241738,
+    "probability": null
+   },
+   {
+    "model": "gpt-6-luna",
+    "score": 1.4268282352646013,
+    "probability": null
+   },
+   {
+    "model": "gpt-6-astra",
+    "score": 1.3608593396816626,
+    "probability": null
+   },
+   {
+    "model": "gpt-5.5",
+    "score": 1.319998948958647,
+    "probability": null
+   },
+   {
+    "model": "gpt-5.4",
+    "score": 1.268503009026514,
+    "probability": null
+   },
+   {
+    "model": "gpt-5.6-sol",
+    "score": 1.2409105806047562,
+    "probability": null
+   },
+   {
+    "model": "deepseek-v4.1-flash-1017",
+    "score": 1.1582016346198916,
+    "probability": null
+   },
+   {
+    "model": "deepseek-v4-pro",
+    "score": 0.9935629261987602,
+    "probability": null
+   },
+   {
+    "model": "gpt-6.1-terra",
+    "score": 0.9414203917944317,
+    "probability": null
+   },
+   {
+    "model": "ergo-1.0",
+    "score": 0.9332745873405768,
+    "probability": null
+   },
+   {
+    "model": "gpt-6-sol",
+    "score": 0.9191420683539324,
+    "probability": null
+   },
+   {
+    "model": "minimax-m3.1-flash",
+    "score": 0.8826078564132448,
+    "probability": null
+   },
+   {
+    "model": "step-5-preview",
+    "score": 0.8519389356539195,
+    "probability": null
+   }
+  ],
+  "ranking_score": 4.095667597879745,
+  "calibration": null,
+  "evidence": {
+   "insufficient": true,
+   "label": "Partial sample ranking",
+   "reason": "Ranked 1 valid sample. Confidence requires three valid samples.",
+   "threshold": null,
+   "method": "partial-sample-ranking"
+  }
+ }
+}
