@@ -7,7 +7,7 @@
 
 需要环境值（路径、凭据）的技能遵守统一约定，随技能分发到任何宿主仓库都成立：
 
-- 解析链：`$SKILL_ENV` > `~/.config/parking-agents/skill-env.json` > 技能内缺省值；解析逻辑一份为准，放 `scripts/lib/` 共享。
+- 解析链：`$SKILL_ENV`（指向文件 → 该文件即本域配置；指向目录 → `<目录>/<域名>.json`）> `~/.config/parking-agents/<域名>.json`（一域一文件，文件名即归属）> 技能内缺省值。解析逻辑在一个技能内只写一份，放 `scripts/lib/`，随技能分发。早期的单文件 `~/.config/parking-agents/skill-env.json` 按 `<域名>` 键分域，部分老技能还在读；新技能不读它：整读那个文件会拿到别的域的真实值。
 - 真实环境值不进 git；技能目录内 `config.json` 只放占位说明（键名、格式、示例值），不放假真值。
 - 零配置技能（全 CLI 参数 + 目录约定）不接这条链，也无需 `config.json`。
 
