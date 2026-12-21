@@ -10,6 +10,7 @@ export const stripTs = (s) => String(s ?? '').replace(/\d{2}:\d{2}:\d{2}(?:\.\d+
 export const normText = (s, { timestamps = false } = {}) => stripWs(timestamps ? stripTs(s) : s);
 export const unescapeXml = (s) => s.replace(/&#xA;|&#10;/g, '\n').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 export const stripTags = (s) => unescapeXml(s.replace(/<br\s*\/>/g, '\n').replace(/<[^>]+>/g, ''));
+export const docTitle = (r) => unescapeXml(((r?.data?.document?.content || '').match(/<title[^>]*>([\s\S]*?)<\/title>/) || [])[1] || '').replace(/<[^>]+>/g, '').trim();
 export const countAll = (s, needle) => (needle ? String(s ?? '').split(needle).length - 1 : 0);
 
 // 首个差异及两侧窗口；完全一致返回 null
@@ -42,7 +43,9 @@ export function parseWordReplaceMessage(msg) {
   const m = s.match(/Succeeded:\s*(.*?)(?:;\s*Failed:\s*(.*))?$/s);
   if (!m) return null;
   const split = (x) => String(x ?? '').split(/,\s*/).map((w) => w.trim()).filter(Boolean);
-  return { succeeded: split(m[1]), failed: split(m[2]) };
+  const failed = split(m[2]);
+  if (failed.length === 1 && /^none$/i.test(failed[0])) failed.length = 0;
+  return { succeeded: split(m[1]), failed };
 }
 
 // ---------- 域词表 fail-closed ----------
@@ -191,6 +194,21 @@ export function compareState(exp, live) {
 }
 
 // ---------- apply 日志里的失败 ----------
+export function mergeApplyLog(prev, next) {
+  const out = { ...(prev || {}), ...(next || {}) };
+  if (prev?.speakers && !next?.speakers) out.speakers = prev.speakers;
+  return out;
+}
+
+// 完成态：只有可写产物逐字一致（无失败未补）且无只读章节/关键词残留，才叫飞书改完。
+export function completionState({ mismatch = 0, bad = 0, aiBad = 0, pendingTodo = 0, summaryMatch = true, readonlyResidual = 0 } = {}) {
+  const failedCount = mismatch + bad + aiBad + pendingTodo + (summaryMatch ? 0 : 1);
+  const parts = [];
+  if (readonlyResidual) parts.push(`只读产物（章节/关键词）残留 ${readonlyResidual} 处`);
+  if (failedCount) parts.push(`校验未过 ${failedCount} 项`);
+  return { complete: !failedCount && !readonlyResidual, failedCount, readonlyResidual, status: !failedCount && !readonlyResidual ? 'COMPLETE' : `INCOMPLETE（${parts.join('；')}）` };
+}
+
 export function failuresOf(log) {
   const out = { miaoji: [], miaojiUnknown: false, docx: [], ai: [] };
   if (!log) return out;

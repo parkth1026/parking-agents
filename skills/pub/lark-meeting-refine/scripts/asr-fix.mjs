@@ -28,7 +28,8 @@
 //
 // 替换清单 replacements.json：[{"id","old","new","grade":"A|B|C","why"}]，时间戳等说明字段原样带入对照表。
 //   grade=B 的条目必须带 evidence：{"type":"audio","ts":"HH:MM:SS"}（plan 对 recheck 缓存核对两路读法）或 {"type":"ctx","why":"…"}。
-//   退出码：apply 有失败或需拆半的条目时为 2；verify 期望态不一致或有失败未补时为 1；plan 有 B 级证据未通过时为 1。
+//   退出码：apply 有失败或需拆半的条目时为 2；verify 期望态不一致或有失败未补时为 1，仅有只读章节/关键词残留时为 3；
+//   report 生成完成态时 0（COMPLETE）或 3（INCOMPLETE）；plan 有 B 级证据未通过时为 1。
 // 总结级纠偏 ai-edits.json：{"summary_file":"x.md","todos":[{"todo_id","content","is_done"}],
 //   "doc_edits":[{"id","doc":"minutes-doc|transcript-doc","old","new","allow_multi"}]}（字段均可选；格式见 references/fix-asr.md）。
 // 域文件（词表/名册，可选）：--env > $SKILL_ENV（目录→<目录>/lark-meeting-refine.json；文件→该文件）
@@ -43,6 +44,7 @@ import { minuteToken, docToken } from './tokens.mjs';
 import {
   stripWs, normText, stripTags, countAll, firstDiff, crossSentence, parseWordReplaceMessage, glossaryConfirmed, checkEvidence,
   residualCount, expectedState, compareState, failuresOf, docxNodes, locateAll, windowOf, parseIds, renameSpeakerLabels, speakerLabelMap,
+  docTitle, mergeApplyLog, completionState,
 } from './asr-core.mjs';
 
 // ---------- 参数 ----------
@@ -114,7 +116,7 @@ const applySubs = (s, subs) => subs.reduce((acc, [a, b]) => (a ? acc.split(a).jo
 // 用户通常粘的是 docx 链接。docx 标题形如「智能纪要：<会议标题> 2026年12月8日」「文字记录：新录音 2026年12月8日」：
 // 取日期在本人的妙记里按 ±1 天搜（会议标题可用时再按关键词搜一次），逐条用 note +detail 核对两份 docx 的 token。
 const docCache = new Map(); // docx token → docs +fetch --detail full 的结果；解析与留底共用一次拉取
-const docTitle = (r) => unescapeXml(((r?.data?.document?.content || '').match(/<title[^>]*>([\s\S]*?)<\/title>/) || [])[1] || '').replace(/<[^>]+>/g, '').trim();
+// docTitle 由 asr-core 提供（避免 prepare --minutes <docx> 路径漏导入 unescapeXml）。
 function minuteOwnsDoc(minuteTok, docTok) {
   try {
     const m0 = lark(['minutes', '+detail', '--minute-tokens', minuteTok]).data?.minutes?.[0];
@@ -799,7 +801,7 @@ function buildAiEdits(artifacts, spec) {
 }
 function writeChapterText(dir, edits) {
   if (!edits.chapters.length && !edits.keywordsChanged) return;
-  const lines = ['# 妙记章节/关键词修正文本（接口只读，需在页面手工粘贴）', ''];
+  const lines = ['# 妙记章节/关键词修正文本（接口只读，交用户手工粘贴；不要用浏览器代改）', ''];
   edits.chapters.forEach((c) => lines.push(`## ${c.title}`, '', `- 概述：${c.summary_content}`, ''));
   if (edits.keywordsChanged) lines.push('## 关键词', '', edits.keywords.join('、'), '');
   writeText(path.join(dir, '妙记章节修正文本.md'), `${lines.join('\n')}\n`);
@@ -858,7 +860,7 @@ function cmdPayload() {
   if (edits.summaryChanged) writeText(path.join(dir, 'summary.new.md'), edits.summary);
   if (edits.todos.length) writeJson(path.join(dir, 'todos.update.json'), edits.todos);
   writeChapterText(dir, edits);
-  console.log(`妙记总结：${edits.summaryChanged ? `${(b.artifacts.summary || '').length} → ${edits.summary.length} 字` : '无变化'}；待办：更新 ${edits.todos.length} 条；章节：${edits.chapters.length} 章需手工改；关键词：${edits.keywordsChanged ? '需手工改' : '无变化'}`);
+  console.log(`妙记总结：${edits.summaryChanged ? `${(b.artifacts.summary || '').length} → ${edits.summary.length} 字` : '无变化'}；待办：更新 ${edits.todos.length} 条；章节：${edits.chapters.length} 章交用户手工粘贴；关键词：${edits.keywordsChanged ? '交用户手工粘贴' : '无变化'}`);
   console.log('载荷按产物包快照预览；apply --yes 时按写时实况重算。');
 }
 function cmdApply() {
@@ -919,8 +921,8 @@ function cmdApply() {
   if (words.length) {
     const res = lark(['minutes', '+word-replace', '--minute-token', b.manifest.minute_token, '--replace-words', JSON.stringify(words)]);
     const msg = res?.data?.message || '';
-    const failed = (msg.match(/Failed:\s*(.+?)(?:\.|$)/) || [])[1];
-    const retry = words.filter((w) => failed && failed.includes(w.source_word)).map((w) => ({ source_word: noSpaceVariant(w.source_word), target_word: noSpaceVariant(w.target_word) })).filter((w) => w.source_word !== w.target_word);
+    const failed = parseWordReplaceMessage(msg)?.failed || [];
+    const retry = words.filter((w) => failed.includes(w.source_word)).map((w) => ({ source_word: noSpaceVariant(w.source_word), target_word: noSpaceVariant(w.target_word) })).filter((w) => w.source_word !== w.target_word);
     let retryMsg = '';
     if (retry.length) retryMsg = lark(['minutes', '+word-replace', '--minute-token', b.manifest.minute_token, '--replace-words', JSON.stringify(retry)])?.data?.message || '';
     log.miaojiWords = { message: msg, retry: retry.length ? { words: retry, message: retryMsg } : null };
@@ -950,7 +952,7 @@ function cmdApply() {
     }
   }
   writeChapterText(dir, edits);
-  console.log(`妙记总结：${summaryText ? (ai?.summary ? '已按纠偏全文替换' : '已替换') : '无变化'}；待办：更新 ${specTodos.length + aiTodos.length} 条；章节：${edits.chapters.length} 章需手工改；关键词：${edits.keywordsChanged ? '需手工改' : '无变化'}（文本已落盘）`);
+  console.log(`妙记总结：${summaryText ? (ai?.summary ? '已按纠偏全文替换' : '已替换') : '无变化'}；待办：更新 ${specTodos.length + aiTodos.length} 条；章节：${edits.chapters.length} 章交用户手工粘贴；关键词：${edits.keywordsChanged ? '交用户手工粘贴' : '无变化'}（文本已落盘）`);
   // 3) docx：逐条行内替换（保真：cite、样式 span、br、block id 不动）
   for (const op of docxOps) {
     const tok = b.manifest.docs[op.doc];
@@ -983,10 +985,12 @@ function cmdApply() {
       console.log(`docx ${d.doc} ${d.id}（总结级）：重发 ${r.data?.result || (r.ok ? 'ok' : '仍失败')}`);
     } catch (e) { console.log(`docx ${d.doc} ${d.id}（总结级）：重发仍失败 ${String(e.message).slice(0, 120)}`); }
   }
-  writeJson(path.join(dir, 'apply-log.json'), log);
+  const logPath = path.join(dir, 'apply-log.json');
+  const prevLog = (() => { try { return fs.existsSync(logPath) ? readJson(logPath) : null; } catch { return null; } })();
+  writeJson(logPath, mergeApplyLog(prevLog, log));
   // 失败记账：任一操作没成，末尾列清单并以退出码 2 结束（2026-12-09 前：只打印一行、退出码 0，靠手工查日志才发现）
   const fails = failureLines(log);
-  console.log(`写回日志：${path.join(dir, 'apply-log.json')}`);
+  console.log(`写回日志：${logPath}`);
   if (fails.length) {
     console.log(`\n✗ 需要处理 ${fails.length} 项（不处理则 verify 退出码为 1）：\n  ${fails.join('\n  ')}`);
     console.log('补写方法：snapshot --dir <本目录> --out <新目录> 拉实况 → 把未完成的条目写成新清单 → apply --dir <新目录> --spec <新清单> --yes → verify --dir <本目录> --done "<已补的编号>"。');
@@ -1094,11 +1098,15 @@ function cmdVerify() {
   // 只有 apply 写过总结（日志里有 summary 结果）才拿写回文本比；payload 干跑也会落 summary.new.md，不能拿它当「已写」
   const summaryMatch = !log?.summary || !fs.existsSync(summaryFile) || fs.readFileSync(summaryFile, 'utf8').trim() === (after.artifacts.artifacts.summary || '').trim();
   const revisions = { 'transcript-doc': [b.manifest.revisions['transcript-doc'], after.transcriptDoc.revision_id], 'minutes-doc': [b.manifest.revisions['minutes-doc'], after.minutesDoc.revision_id] };
+  const readonlyResidual = count((v) => v.status === '只读残留');
+  const comp = completionState({ mismatch: mism.length, bad: bad.length, aiBad: aiBad.length, pendingTodo, summaryMatch, readonlyResidual });
+  const speakerBinding = log?.speakers?.pairs?.length ? `${log.speakers.pairs.map((p) => `${p.from} → ${p.to_user_id}`).join('、')}${log.speakers.after?.length ? `；回读：${log.speakers.after.join('、')}` : ''}` : '无记录';
   const report = [
     '# 回读校验', '',
+    `- 完成状态：${comp.status}`,
     `- 期望态比对（留底 + 已成功的操作）：${postTexts.filter((t) => !READONLY_KEYS.includes(t.key)).map((t) => `${t.label} ${mism.some((m) => m.startsWith(`${t.label}：`)) ? '✗' : '✓'}`).join(' / ')}`,
     ...mism.map((m) => `  - ${m}`),
-    `- 清单 ${rows.length} 条：已改 ${count((v) => v.status === '已改')} 处；失败未补 ${count((v) => v.status === '失败未补')} 处；未写回 ${count((v) => v.status === '未写回')} 处；残留 ${count((v) => v.status === '残留')} 处；只读产物（章节/关键词）残留 ${count((v) => v.status === '只读残留')} 处${done.size ? `；--done ${[...done].join(',')}` : ''}`,
+    `- 清单 ${rows.length} 条：已改 ${count((v) => v.status === '已改')} 处；失败未补 ${count((v) => v.status === '失败未补')} 处；未写回 ${count((v) => v.status === '未写回')} 处；残留 ${count((v) => v.status === '残留')} 处；只读产物（章节/关键词）残留 ${readonlyResidual} 处${done.size ? `；--done ${[...done].join(',')}` : ''}`,
     ...bad.map((l) => `  ${l}`),
     ...aiBad.map((l) => `  ${l}`),
     `- 总结级纠偏（ai-edits）：docx ${aiRows.length} 条，未成 ${aiBad.length} 条；妙记总结${log?.summary ? (summaryMatch ? '已全文写回且逐字一致' : '✗ 与写回文本不一致') : '未写回'}；待办写入${pendingTodo ? `✗ ${pendingTodo} 次返回未更新` : '无异常'}`,
@@ -1106,13 +1114,14 @@ function cmdVerify() {
     `- 结构计数差异：${struct.length ? struct.map((s) => `${s.doc} ${s.tag} ${s.before}→${s.after}`).join('；') + '（<b> 增多为加粗 run 拆分，渲染不变）' : '无'}`,
     `- 残留「说话人 N」：${speakerLeft}`,
     `- 说话人标签改名（已计入期望态）：${Object.keys(speakerMap).length ? Object.entries(speakerMap).map(([a, z]) => `${a} → ${z}`).join('、') : '无'}${lbl.conflicts.length ? `；✗ 对不上：${lbl.conflicts.join('、')}` : ''}`,
+    `- 说话人绑定：${speakerBinding}`,
     `- 日志里记为失败、实况已改（补写做过了但没登记）：${undeclared.length ? `${undeclared.join('、')} → 重跑时加 --done "${undeclared.join(',')}"` : '无'}`,
-    '- 只读产物的残留需在妙记页面手工改；派生图片（AI 白板、配图）须另看。下一步：report --dir 生成交付报告。',
+    '- 只读章节/关键词残留交用户按 `妙记章节修正文本.md` 手工粘贴（本技能不使用浏览器）；派生图片（AI 白板、配图）须另看。下一步：report --dir 生成交付报告。',
   ];
   writeText(path.join(dir, 'verify.md'), `${report.join('\n')}\n`);
-  writeJson(path.join(dir, 'verify.json'), { at: new Date().toISOString(), mism, rows, aiRows, revisions, speakerLeft, speakerMap, summaryWritten: !!log?.summary, summaryMatch, pendingTodo, readonlyKeys: READONLY_KEYS, labels: LABEL });
+  writeJson(path.join(dir, 'verify.json'), { at: new Date().toISOString(), complete: comp.complete, status: comp.status, failedCount: comp.failedCount, readonlyResidual, mism, rows, aiRows, revisions, speakerLeft, speakerMap, speakers: log?.speakers || null, summaryWritten: !!log?.summary, summaryMatch, pendingTodo, readonlyKeys: READONLY_KEYS, labels: LABEL });
   console.log(report.join('\n'));
-  process.exit(mism.length || bad.length || aiBad.length || pendingTodo || !summaryMatch ? 1 : 0);
+  process.exit(comp.failedCount ? 1 : comp.readonlyResidual ? 3 : 0);
 }
 
 // ---------- speakers：查询与绑定妙记说话人（免疫 Git Bash MSYS 路径转换） ----------
@@ -1286,11 +1295,24 @@ function cmdReport() {
   const v = readJson(vp);
   const log = fs.existsSync(path.join(dir, 'apply-log.json')) ? readJson(path.join(dir, 'apply-log.json')) : null;
   const T = { 已改: '已改', 残留: '未改（残留）', 失败未补: '未改（失败未补）', 未写回: '未改（未写回）', 只读残留: '未改（只读，需手工粘贴）', 未采用: '未改（B 级证据未通过）' };
+  const rowsFailed = (v.rows || []).reduce((s, r) => s + Object.values(r.keys || {}).filter((k) => ['残留', '失败未补', '未写回'].includes(k.status)).length, 0);
+  const aiFailed = (v.aiRows || []).filter((r) => r.status !== '已改').length;
+  const readonlyResidual = typeof v.readonlyResidual === 'number' ? v.readonlyResidual : (v.rows || []).reduce((s, r) => s + Object.values(r.keys || {}).filter((k) => k.status === '只读残留').length, 0);
+  const comp = typeof v.complete === 'boolean' && typeof v.status === 'string' && typeof v.failedCount === 'number'
+    ? { complete: v.complete, status: v.status, failedCount: v.failedCount, readonlyResidual }
+    : completionState({ mismatch: (v.mism || []).length, bad: rowsFailed, aiBad: aiFailed, pendingTodo: v.pendingTodo || 0, summaryMatch: v.summaryMatch !== false, readonlyResidual });
+  const speakerBinding = v.speakers?.pairs?.length
+    ? `${v.speakers.pairs.map((p) => `${p.from} → ${p.to_user_id}`).join('、')}${v.speakers.after?.length ? `；回读：${v.speakers.after.join('、')}` : ''}`
+    : log?.speakers?.pairs?.length
+      ? `${log.speakers.pairs.map((p) => `${p.from} → ${p.to_user_id}`).join('、')}${log.speakers.after?.length ? `；回读：${log.speakers.after.join('、')}` : ''}`
+      : '无记录';
   const L = ['# 写回报告', '', `- 产物包：\`${dir}\`｜写回时间：${log?.at || '未写回'}`,
+    `- 完成状态：${comp.status}`,
     `- docx 版本：文字记录 ${v.revisions['transcript-doc'][0]} → ${v.revisions['transcript-doc'][1]}；智能纪要 ${v.revisions['minutes-doc'][0]} → ${v.revisions['minutes-doc'][1]}`,
     `- 期望态比对：${v.mism.length ? '有不一致' : '可写产物全部与期望态一致'}${v.mism.length ? `\n  - ${v.mism.join('\n  - ')}` : ''}`,
-    `- 残留「说话人 N」：${v.speakerLeft}${v.speakerLeft ? '（写回前先绑定说话人）' : ''}`, ''];
-  const sections = [['妙记逐字稿', ['miaoji-transcript']], ['文字记录 docx', ['transcript-doc']], ['智能纪要 docx', ['minutes-doc']], ['妙记总结', ['summary']], ['妙记待办', ['todo']], ['妙记章节 / 关键词（只读）', READONLY_KEYS]];
+    `- 残留「说话人 N」：${v.speakerLeft}${v.speakerLeft ? '（写回前先绑定说话人）' : ''}`,
+    `- 说话人绑定：${speakerBinding}`, ''];
+  const sections = [['妙记逐字稿', ['miaoji-transcript']], ['文字记录 docx', ['transcript-doc']], ['智能纪要 docx', ['minutes-doc']], ['妙记总结', ['summary']], ['妙记待办', ['todo']], ['妙记章节 / 关键词（只读，需手工粘贴）', READONLY_KEYS]];
   for (const [title, keys] of sections) {
     const rows = v.rows.filter((r) => keys.some((k) => r.keys[k]));
     const stat = {};
@@ -1315,6 +1337,7 @@ function cmdReport() {
   const text = `${L.join('\n')}\n`;
   writeText(path.join(dir, '写回报告.md'), text);
   console.log(text);
+  if (!comp.complete) process.exit(3);
 }
 
 // ---------- fill-ts：给缺时间戳的条目补段首时间与说话人（只读飞书；只写 --out） ----------

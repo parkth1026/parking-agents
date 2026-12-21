@@ -14,7 +14,7 @@
 | 3 | 智能纪要 docx | 同上 | 同上 | 同上；`# 总结` 是第二处「总结」 |
 | 4 | 妙记总结 | `minutes +detail --summary` | `minutes +summary`（PUT，全量替换） | 读实况 → 替换 → 整体写回 |
 | 5 | 妙记待办 | `minutes +detail --todo` | `minutes +todo`（批量 update） | 带 todo_id、content、is_done |
-| 6 | 妙记章节、关键词 | `--chapter` / `--keyword` | **只读，无写接口** | 脚本落修正文本，页面手工粘贴 |
+| 6 | 妙记章节、关键词 | `--chapter` / `--keyword` | **只读，无写接口** | 脚本落 `妙记章节修正文本.md`；交用户手工粘贴；本技能禁用浏览器，未改不计完成 |
 | 7 | 派生图片：AI 白板、配图 | `docs +media-download` / `whiteboard +export` | 白板只能整板重建 | 看图逐张核；重建须用户确认 |
 
 导出的 `transcript.txt` 开头有页眉（时间、时长、Keywords），页眉里的关键词属于第 6 处，不计入逐字稿。
@@ -69,9 +69,9 @@
 
    同一次输出里还会提示「妙记跨句」：old 跨过「句末标点 + 空格」，妙记的词替换匹配不上。按提示拆成两条，各配新词，`targets` 写 `["miaoji-transcript"]`。
 8. **总结级纠偏**（词替换修不了 AI 概括偏差时）：写 `ai-edits.json`（字段见第 5 节）。两处「总结」都要看：妙记总结，和智能纪要 docx 的 `# 总结`。做法：用修正稿里核出的偏差逐条对照两处总结；妙记总结全文从 `payload` 生成的 `summary.new.md` 起步改写；docx 的每条 `old` 用 `nodes --find "词"` 取 docx 里的原文（数字两侧无空格，与 markdown 导出不同）。
-9. **用户确认后写回**：先绑定说话人（如需，`speakers --dir <工作目录> --bind "Speaker 1=ou_xxx;Speaker 2=ou_yyy" --yes`，默认干跑；绑定会记入 `apply-log.json`）。写前可先 `snapshot` 确认实况没被别人改过。再 `apply --dir --yes [--ai-edits ai-edits.json]`（默认只打印）。写回顺序 = 妙记逐字稿 → 妙记总结 / 待办 → docx 词替换 → docx 总结级改写；章节 / 关键词只落文本。带 `--ai-edits` 时脚本先对**写时实况**断言（每条恰好命中 1 次、待办 id 存在、妙记总结自留底后未变），任何一条不过就整体不写。docx 返回失败的操作自动重发一次；仍有失败时退出码 2，末尾列失败清单和补跑方法（第 4 节第 10 条）。
-10. **回读校验**：`verify --dir [--done "id,id"]`。把「留底 + 已成功的操作」算成期望态，与实况逐字比对；逐条逐处给状态（已改 / 未采用 / 只读残留 / 未写回 / 残留 / 失败未补）。期望态不一致、有残留或失败未补时退出码 1。日志里记为失败、实况已改的条目，重跑时用 `--done` 声明。说话人绑定的标签改名自动计入期望态。
-11. **报告与回填**：`report --dir` 生成 `写回报告.md`，按位置逐块列「已改 / 未改 / 残留」（妙记逐字稿 / 文字记录 docx / 智能纪要 docx / 妙记总结 / 妙记待办 / 章节 / 总结级纠偏 / 派生图），每条改动逐行列全。新证实的错字模式回填域文件词表，**必须带 `evidence`**。
+9. **用户确认后写回**：先绑定说话人（如需，`speakers --dir <工作目录> --bind "Speaker 1=ou_xxx;Speaker 2=ou_yyy" --yes`，默认干跑；绑定会记入 `apply-log.json`，后续 `apply` 会保留该记录）。写前可先 `snapshot` 确认实况没被别人改过。再 `apply --dir --yes [--ai-edits ai-edits.json]`（默认只打印）。写回顺序 = 妙记逐字稿 → 妙记总结 / 待办 → docx 词替换 → docx 总结级改写；章节 / 关键词只落 `妙记章节修正文本.md`，交用户手工粘贴。带 `--ai-edits` 时脚本先对**写时实况**断言（每条恰好命中 1 次、待办 id 存在、妙记总结自留底后未变），任何一条不过就整体不写。docx 返回失败的操作自动重发一次；仍有失败时退出码 2，末尾列失败清单和补跑方法（第 4 节第 10 条）。
+10. **回读校验**：`verify --dir [--done "id,id"]`。把「留底 + 已成功的操作」算成期望态，与实况逐字比对；逐条逐处给状态（已改 / 未采用 / 只读残留 / 未写回 / 残留 / 失败未补）。退出码：0 = `COMPLETE`；1 = 期望态不一致或有失败未补；**3 = 仅只读章节/关键词残留，`INCOMPLETE`**。日志里记为失败、实况已改的条目，重跑时用 `--done` 声明。说话人绑定的标签改名自动计入期望态，绑定记录在报告中输出。
+11. **报告与回填**：`report --dir` 生成 `写回报告.md`，首部输出完成状态（`COMPLETE` / `INCOMPLETE`）与说话人绑定，按位置逐块列「已改 / 未改 / 残留」（妙记逐字稿 / 文字记录 docx / 智能纪要 docx / 妙记总结 / 妙记待办 / 章节 / 总结级纠偏 / 派生图），每条改动逐行列全。`report` 退出码：0 = 完整；3 = 不完整（含只读残留或失败未补）。新证实的错字模式回填域文件词表，**必须带 `evidence`**，否则下次只当候选。
 
 ## 3. 证据分级
 
@@ -105,7 +105,7 @@
 2. `minutes +summary`：PUT 全量替换，必须先读实况再改再写，不拼接旧文本。
 3. `minutes +todo`：每条 `{"operation":"update","todo_id","content","is_done"}`。
 4. `docs +update --command str_replace`：全局跨 block；保留 cite、样式 span、br、block id；标题里的加粗 run 可能被拆成两段（`<b>` 计数增多，渲染不变）；每次调用 = 一个 revision。
-5. 章节与关键词只读：CLI 与官方开放接口都没有写入口，只能页面手工改。
+5. 章节与关键词只读：CLI 与官方开放接口都没有写入口。**本技能只用 lark-cli 开放能力，不使用浏览器、Playwright/CDP 或电脑控制代改**；脚本落 `妙记章节修正文本.md`，交用户手工粘贴。`verify` / `report` 把残留记为 `INCOMPLETE`（退出码 3），未改完不得称飞书已改完。
 6. Windows：经 shell 传中文和引号易被转义，`.cmd` 入口也不能无 shell 直接调用。脚本一律用 node 直调 lark-cli 包入口，参数按数组传。`lark-cli api GET /open-apis/...` 在 Git Bash 下必须 `MSYS_NO_PATHCONV=1`，`speakers` 子命令已内置。
 7. 白板：只能 `whiteboard +export --output-type raw` → 改 → `whiteboard +update --input_format raw --overwrite` 整板重建。执行前必须得到用户确认。
 8. 产物包不可变：`prepare` / `fetch` 见到 `manifest.json` 就拒绝覆盖。要重留底就换 `--out`。
@@ -117,6 +117,7 @@
 11. 去空格重试可能没有返回消息。脚本按未成功处理，并在失败清单里提示用 `ctx --find` 看实况。
 12. 说话人绑定后，飞书的 `speaker_id` 会整体换掉，名单顺序也会变。`verify` 按段位置对照留底与实况的段首标签，把改名计入期望态。
 13. 回读判据用期望态比对，不用「旧词残留 > 0」。旧判据有三类误报：新词包含旧词（俊明→谢俊明）、追加式改写（现有工具复用→现有工具复用（未实测））、次轮已补写但首轮日志记为失败。
+14. **工具返回解析与完成态**（2026-12-22 修复）：`word-replace` 的 `Failed: none.` 表示无失败，解析器归为 `[]`（不得把 `none` 当失败词导致 `apply` 退出码 2）；`apply` 写 `apply-log.json` 时保留先前 `speakers --bind` 的 `speakers` 记录。`verify` / `report` 在仅有只读章节/关键词残留时输出 `INCOMPLETE` 并退出码 3；`verify` 校验不过退出码 1；只有退出码 0 才可报飞书改完。
 
 ## 5. 文件格式
 

@@ -111,6 +111,15 @@ try {
   // word-replace 消息：词里可含句点与全角逗号
   eq('消息解析', core.parseWordReplaceMessage('Succeeded: 甲, 41730.9, 不需要AP，; Failed: 乙, 丙. Do not reprocess words that already succeeded.'), { succeeded: ['甲', '41730.9', '不需要AP，'], failed: ['乙', '丙'] });
   eq('空消息', core.parseWordReplaceMessage(''), null);
+  eq('Failed none 不算失败', core.parseWordReplaceMessage('Succeeded: 甲; Failed: none.'), { succeeded: ['甲'], failed: [] });
+  eq('Failed none 不记账', core.failuresOf({ miaojiWords: { message: 'Succeeded: 甲; Failed: none.' } }).miaoji, []);
+  eq('docx 标题解析', core.docTitle({ data: { document: { content: '<title>智能纪要：项目&#39;会 2026年12月21日</title>' } } }), "智能纪要：项目'会 2026年12月21日");
+  eq('apply 日志保留说话人绑定', core.mergeApplyLog({ speakers: { pairs: [{ from: 'Speaker 1', to_user_id: 'ou_x' }] } }, { mode: 'live' }).speakers?.pairs?.[0]?.to_user_id, 'ou_x');
+  eq('完成态', [core.completionState({ readonlyResidual: 6 }), core.completionState({}), core.completionState({ mismatch: 1 })], [
+    { complete: false, failedCount: 0, readonlyResidual: 6, status: 'INCOMPLETE（只读产物（章节/关键词）残留 6 处）' },
+    { complete: true, failedCount: 0, readonlyResidual: 0, status: 'COMPLETE' },
+    { complete: false, failedCount: 1, readonlyResidual: 0, status: 'INCOMPLETE（校验未过 1 项）' },
+  ]);
   // 失败记账：重试没有返回消息按未成功处理；跳过的（跨标签）单列
   const f0 = core.failuresOf({ miaojiWords: { message: 'Succeeded: 甲; Failed: 乙. Do not reprocess words that already succeeded.', retry: { words: [{ source_word: '乙', target_word: '丁' }], message: '' } }, docx: [{ doc: 'transcript-doc', id: 'T1', pattern: '甲', ok: true }, { doc: 'transcript-doc', id: 'T2', pattern: '乙', ok: false }, { doc: 'minutes-doc', id: 'T3', skipped: 'pattern 跨标签，需 block 级编辑' }], aiEdits: { docEdits: [{ id: 'S1', doc: 'minutes-doc', old: 'a', new: 'b', ok: false }] } });
   eq('失败记账', { miaoji: f0.miaoji, docx: f0.docx.map((d) => d.id), ai: f0.ai.map((d) => d.id), unknown: f0.miaojiUnknown }, { miaoji: ['乙'], docx: ['T2'], ai: ['S1'], unknown: true });
@@ -191,7 +200,8 @@ try {
   // report：用冻结的 verify.json / apply-log.json 合成一轮写回后的目录
   const d8 = path.join(tmp, 'b8'); fs.mkdirSync(d8);
   for (const [src, dst] of [[path.join(fx, 'bundle', 'manifest.json'), 'manifest.json'], [path.join(fx, 'report', 'verify.json'), 'verify.json'], [path.join(fx, 'report', 'apply-log.json'), 'apply-log.json']]) fs.copyFileSync(src, path.join(d8, dst));
-  run(['report', '--dir', d8]);
+  r = runStatus(['report', '--dir', d8]);
+  if (r.status !== 3) fail(`FAIL [report 不完整退出码]: status ${r.status}；${r.out.slice(0, 200)}`);
   compare(d8, '写回报告.md', 'report.md');
 
   // ---------- 6. 同音扫描：合成包的分组（需域环境 asr.python 里有 pypinyin + jieba；没有则打印 SKIP） ----------
