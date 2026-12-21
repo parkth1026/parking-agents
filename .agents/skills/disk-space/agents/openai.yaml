@@ -1,0 +1,7 @@
+interface:
+  display_name: "disk-space"
+  short_description: "磁盘空间分析与清理、迁移建议：dust 量占用，经验规则分级，先出方案后执行"
+  default_prompt: "使用 $disk-space 分析这块盘的空间去向，给出清理或迁移建议。"
+
+policy:
+  allow_implicit_invocation: true

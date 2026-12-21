@@ -1,0 +1,8 @@
+{
+  "$comment": "run-tests.mjs 的黄金输入：测试期间经 $SKILL_ENV 传入的本机规则",
+  "rules": [
+    { "id": "win-appdata", "what": "测试覆盖", "note": "夹具在 AppData 下，取消继承", "tier": "keep", "match": { "name": "__disk-space-test-no-appdata__" } },
+    { "id": "fx-keep", "what": "测试保留目录", "note": "clean.mjs 的别名用例用", "tier": "keep", "match": { "name": "keepme" } },
+    { "id": "fx-tool", "what": "测试走工具目录", "note": "clean.mjs 拒绝手删", "tier": "tool", "match": { "name": "tooldir" } }
+  ]
+}
