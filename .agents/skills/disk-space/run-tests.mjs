@@ -107,6 +107,9 @@ const FX_PATH = (rel) => join(FX, rel);
 writeFileSync(join(OUT, "data.bin"), Buffer.alloc(TREE.outsideBlocks * K, 1));
 symlinkSync(OUT, FX_PATH("link-out"), IS_WIN ? "junction" : "dir");
 symlinkSync(FX_PATH("keepme"), FX_PATH("link-inside"), IS_WIN ? "junction" : "dir");
+// 第 4 层还有一个指向扫描根之外的：按盘符扫描时迁走的目录都在深层
+mkdirSync(FX_PATH("deep/a/b"), { recursive: true });
+symlinkSync(OUT, FX_PATH("deep/a/b/link-deep"), IS_WIN ? "junction" : "dir");
 
 const DUST = resolveDust();
 
@@ -187,6 +190,7 @@ if (!DUST) {
     check("AC-5 指向扫描根之外的目录链接被列出并带目标", a.json.links.some((l) => samePath(l.link, FX_PATH("link-out")) && samePath(l.target, OUT)), JSON.stringify(a.json.links));
     check("AC-5 指向扫描根内部的链接不列（不是搬迁）", !a.json.links.some((l) => samePath(l.link, FX_PATH("link-inside"))), JSON.stringify(a.json.links));
     check("AC-5 目录链接在扫描树里不展开", !a.json.rows.some((r) => samePath(r.path, FX_PATH("link-out")) && r.bytes >= B(6)));
+    check("AC-5 深层的目录联接也被列出并带目标", a.json.links.some((l) => samePath(l.link, FX_PATH("deep/a/b/link-deep")) && samePath(l.target, OUT)), JSON.stringify(a.json.links));
     const bad = run("analyze.mjs", [join(TMP, "nope")], ISO);
     check("AC-5 路径不存在退出码 2", bad.status === 2, String(bad.status));
   }
@@ -260,6 +264,15 @@ if (!DUST) {
   const okMatch = run("analyze.mjs", [FX_PATH("guard"), "--no-probe", "--json"], { ...ISO, SKILL_ENV: asFile });
   const okRow = okMatch.json?.rows.find((r) => samePath(r.path, FX_PATH("guard/inner")));
   check("AC-6 match 写成对象时照常生效", okMatch.json?.warnings.length === 0 && okMatch.json.localRules.count === 1 && ruleId(okRow) === "fx-all", `${JSON.stringify(okMatch.json?.warnings)} ${JSON.stringify(okRow)}`);
+  // 已知位置只量所扫的盘上的：别的盘上的位置列进 probesSkippedOffDrive，不去量
+  const otherRoot = IS_WIN ? "ZYXWVUTSRQPONMLKJIHGFED".split("").map((l) => `${l}:\\`).find((p) => existsSync(p) && p.slice(0, 2).toUpperCase() !== toPosix(FX).slice(0, 2).toUpperCase()) : null;
+  if (IS_WIN && !otherRoot) skip("AC-5 别的盘上的已知位置不量", "本机只有一个盘");
+  else {
+    const farCfg = join(HOME, "far-probe.json");
+    writeFileSync(farCfg, JSON.stringify({ rules: [...NO_PROBE, { id: "fx-far", what: "测试", note: "测试", tier: "safe", probe: { win32: [join(otherRoot ?? "C:", "Windows")], posix: ["/tmp/__disk-space-no-such-dir__"] } }] }));
+    const far = run("analyze.mjs", [FX_PATH("proj"), "--json"], { ...ISO, SKILL_ENV: farCfg });
+    check(IS_WIN ? "AC-5 不在所扫的盘上的已知位置不量，列进 probesSkippedOffDrive" : "AC-5 不存在的已知位置不量", IS_WIN ? far.json?.probesSkippedOffDrive.length === 1 && far.json.probes.length === 0 && far.json.warnings.length === 0 : far.json?.probesSkippedOffDrive.length === 0 && far.json.probes.length === 0, JSON.stringify({ skipped: far.json?.probesSkippedOffDrive, probes: far.json?.probes, warnings: far.json?.warnings }));
+  }
   const nest = run("measure.mjs", [FX_PATH("proj"), FX_PATH("proj/target"), "--json"], ISO);
   const nestRows = Object.fromEntries((nest.json?.rows ?? []).map((r) => [toPosix(r.path), r]));
   check("AC-6 measure 的路径互相包含时也能各自量出", nestRows[toPosix(FX_PATH("proj"))]?.apparentBytes === B(46) && nestRows[toPosix(FX_PATH("proj/target"))]?.apparentBytes === B(30), JSON.stringify(nest.json?.rows));

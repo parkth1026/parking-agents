@@ -89,12 +89,24 @@ const groups = groupInstances(tagged);
 // 已知位置：落在本次扫描的某个根之下、且不是链接的不再量（根的大小已经含着它，重量一遍是白花时间）。
 // 符号链接与目录联接在扫描上级时不会展开，所以照样单独量，并记下它指向哪里。
 const rootKeys = roots.map((r) => toPosix(r));
+// 盘符：Windows 上取路径开头的盘符（大写），其他平台是空串
+const driveOf = (p) => (/^[A-Za-z]:/.exec(toPosix(p))?.[0] ?? "").toUpperCase();
+const rootDrives = new Set(roots.map(driveOf));
 const probes = [];
 const probeWarnings = [];
+const probesSkippedOffDrive = [];
 if (args.probe) {
-  const locs = probeLocations(rules)
+  const all = probeLocations(rules)
     .map((l) => ({ ...l, abs: expandEnv(l.path), link: null }))
-    .filter((l) => l.abs && existsSafe(l.abs))
+    .filter((l) => l.abs);
+  // 只量所扫的盘上的位置：扫 D:\projects 时，C:\WINDOWS 下的缓存与这次无关，量了还会把别的盘的占用算进合计
+  const sameDrive = (p) => {
+    const d = driveOf(p);
+    return !d || rootDrives.has("") || rootDrives.has(d);
+  };
+  probesSkippedOffDrive.push(...all.filter((l) => !sameDrive(l.abs)).map((l) => toNative(l.abs)));
+  const locs = all
+    .filter((l) => sameDrive(l.abs) && existsSafe(l.abs))
     .map((l) => ({ ...l, link: linkInfo(l.abs) }));
   const sized = batchSizes(
     dust.bin,
@@ -108,21 +120,22 @@ if (args.probe) {
   }
 }
 
-// 各根的直接子项里的符号链接与目录联接：dust 扫描时只算链接本身，它们指向的数据在扫描里看不到。
+// 符号链接与目录联接：dust 扫描时只算链接本身，它们指向的数据在扫描里看不到，所以单独列出来。
+// 两处都查：各根的直接子项（不在 dust 名单里也查得到），以及扫描树里任意深度的节点（按盘符扫描时，迁走的目录在第好几层）。
 // 只列指向扫描根之外的：那才是搬迁；指向根内部的只是系统或应用自己的入口。
 const links = [];
+const noteLink = (p) => {
+  const info = linkInfo(p);
+  if (info && !links.some((l) => samePath(l.link, info.link)) && !(info.target && roots.some((r) => isUnder(info.target, r)))) links.push(info);
+};
 for (const root of roots) {
-  let entries = [];
   try {
-    entries = readdirSafe(root);
+    for (const e of readdirSafe(root)) noteLink(join(root, e));
   } catch {
     continue;
   }
-  for (const e of entries) {
-    const info = linkInfo(join(root, e));
-    if (info && !(info.target && roots.some((r) => isUnder(info.target, r)))) links.push(info);
-  }
 }
+for (const r of scan.rows) noteLink(toNative(r.path));
 
 // 「不动」级是容器或本体，不进合计：否则 AppData 这样的容器会把里面所有可清项都压掉
 const groupRows = groups.filter((g) => g.tier !== "keep").flatMap((g) => g.items.map((it) => ({ path: it.path, bytes: it.bytes, tier: g.tier })));
@@ -130,8 +143,6 @@ const groupRows = groups.filter((g) => g.tier !== "keep").flatMap((g) => g.items
 const targetCounted = (p) =>
   probes.some((o) => o !== p && !o.unreadable && samePath(o.path, p.link)) || groupRows.some((r) => samePath(r.path, p.link));
 // 链接指向另一块盘时，它的占用不在本次扫描的盘上，不进合计，单独报
-const driveOf = (p) => (/^[A-Za-z]:/.exec(toPosix(p))?.[0] ?? "").toUpperCase();
-const rootDrives = new Set(roots.map(driveOf));
 const offDrive = (p) => Boolean(p.link && driveOf(p.link) && rootDrives.size && !rootDrives.has(driveOf(p.link)));
 const probeRows = probes.filter((p) => !p.unreadable && !offDrive(p) && !(p.link && targetCounted(p))).map((p) => ({ path: p.path, bytes: p.bytes, tier: p.tier }));
 const counted = [...groupRows, ...probeRows];
@@ -154,6 +165,7 @@ const report = {
   rowsOmitted: Math.max(0, listed.length - args.show),
   groups: groups.map((g) => ({ id: g.rule.id, tier: g.tier, what: g.rule.what, bytes: g.bytes, count: g.items.length, note: g.rule.note, clean: g.rule.clean, items: g.items.map((it) => ({ ...it, path: toNative(it.path) })) })),
   probes: probes.map(nativeRow),
+  probesSkippedOffDrive,
   links,
   offDriveProbes: offDriveProbes.map(nativeRow),
   totals,
@@ -196,6 +208,7 @@ for (const p of readable) {
 }
 const unreadable = report.probes.filter((p) => p.unreadable);
 if (unreadable.length) console.log(`  量不到（无权限）：${unreadable.map((p) => p.path).join("、")}`);
+if (report.probesSkippedOffDrive.length) console.log(`  另有 ${report.probesSkippedOffDrive.length} 个已知位置不在所扫的盘上，没有量：${report.probesSkippedOffDrive.join("、")}`);
 
 if (links.length) {
   console.log(`\n四、目录联接与符号链接（指向扫描根之外的；数据在目标处，不在本目录）`);
