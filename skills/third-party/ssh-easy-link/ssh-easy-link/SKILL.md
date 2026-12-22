@@ -3,7 +3,7 @@ name: ssh-easy-link
 description: 用单文件 ssh-easy-link（Windows dist/ssh-easy-link.exe、Linux dist/ssh-easy-link-linux-x64、macOS dist/ssh-easy-link-darwin-arm64）执行跨平台 OpenSSH 免密配对与双向管理：发起端连接列表、快速探活、完整测试、改名、改地址端口账号、重信指纹、重新配对、删除、接管手写配置；被连接端 sshd 开关、开机自启、密码登录与零钥匙拦截、防火墙来源收窄、端口修改、授权钥匙增删；v2 文件备份与恢复；本地回环网页界面与 SchemaVersion=2 的 --json CLI；可选 rdm-cli 前置台账发现。不用于跨网环回端口映射隧道或纯 RDM 台账查询。
 ---
 
-# ssh-easy-link（3.x）
+# ssh-easy-link（0.3.x）
 
 Go 单文件程序，内嵌本地网页界面与 `--json` CLI（`SchemaVersion=2`），无外部运行时依赖。同一个程序按角色在两台电脑上运行：
 

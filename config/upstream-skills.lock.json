@@ -2194,21 +2194,21 @@
       }
     },
     "ssh-easy-link": {
-      "commit": "66e7e6f37d08cfb3dc3d8e2dbe4e077a9bd48fbb",
-      "tag": "v3.0.0",
+      "commit": "695afa663c2aa464f6c2671cc9eb6255bd73ee2c",
+      "tag": "skill-v0.3.0",
       "source": "https://github.com/parkth1026/ssh-easy-link.git",
       "subdir": ".",
       "materializedLinks": [],
       "adapterVersion": 5,
       "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
-      "configHash": "744a2e3ecc4a95002e42dd6fa1ebc5be41d50def2716498a3d78d1117eefe85b",
+      "configHash": "6632b1c6445badce4d930bb56572253eeaee7fdac27705dd77d17fe40c7f4753",
       "files": {
-        "skills/third-party/ssh-easy-link/UPSTREAM.md": "be1e9a8226b3833d8dccd64c2838741d345afadedd511a5756bd9b66dfe1b4fd",
+        "skills/third-party/ssh-easy-link/UPSTREAM.md": "71befed3d4ee8ac7e48f6705ec38f6ec949ad4bd1a14ef1515ea5b9ddc5c641a",
         "skills/third-party/ssh-easy-link/ssh-easy-link/LICENSE": "bb081c1179ce21e8eb90ac32cead0d12685925eb7999b516918047f94780bcbb",
-        "skills/third-party/ssh-easy-link/ssh-easy-link/SKILL.md": "acb42bc518d07b201de0b6d6e1e3b5b4586d482c522c7d626585a3abaa8e7bc3",
-        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-darwin-arm64": "b9e54d0d7e9e02a120e19cb34aa62b4c53d3ded3931c461a1552e429867b98f1",
-        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-linux-x64": "078d86761cae6747fcc5ace4aaed78735fb374cf31bc417af923960b7dbc1486",
-        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link.exe": "b12cfd63c0c7101ba64e53dac0e2bc81122f7861457e0ff62db86b531dfe61c1",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/SKILL.md": "b41695821b8f9a7b4e697d9b4415f3b4115424044438d03ea01d9780d45fd84d",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-darwin-arm64": "648a2b9b10d2912cbc70f49b1909f3e5f033bb0d576c41422d0f6a0c124ac441",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-linux-x64": "d82d84e344e3d723fe469cb26d7ee589400f0b023937351571d48f15d0aec1c6",
+        "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link.exe": "219a78da164d8685d50c614c0b79e1922d112764d83aebfe3b72644bf0478343",
         "skills/third-party/ssh-easy-link/ssh-easy-link/docs/real-machine-checklist.md": "af20b3096f374d81ce880bf69b86061cf2af4f286e5168dcc8a14111aab44fed"
       }
     }

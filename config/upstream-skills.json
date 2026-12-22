@@ -313,7 +313,8 @@
       "url": "https://github.com/parkth1026/ssh-easy-link.git",
       "subdir": ".",
       "paths": ["SKILL.md", "docs/real-machine-checklist.md", "dist/ssh-easy-link.exe", "dist/ssh-easy-link-linux-x64", "dist/ssh-easy-link-darwin-arm64", "LICENSE"],
-      "ref": "66e7e6f37d08cfb3dc3d8e2dbe4e077a9bd48fbb",
+      "ref": "695afa663c2aa464f6c2671cc9eb6255bd73ee2c",
+      "tagPattern": "skill-v*",
       "skillsRoot": ".",
       "archive": false,
       "target": "skills/third-party/ssh-easy-link",
@@ -321,8 +322,9 @@
         "repair": "Local web API route example /api/hosts/{alias}/repair in security section, not a slash command"
       },
       "limitations": [
-        "Locked to skill release tag v3.0.0 on refs/heads/skill-release (built via dist.skill); archive is disabled to avoid duplicating 26.25 MiB of prebuilt single-file binaries in third-party/upstream/.",
-        "Ships prebuilt single-file binaries for Windows x64 (dist/ssh-easy-link.exe), Linux x64 (dist/ssh-easy-link-linux-x64), and macOS arm64 (dist/ssh-easy-link-darwin-arm64); requires system OpenSSH client (and sshd on Windows/Linux accept hosts)."
+        "Locked to skill-package tag skill-v0.3.0: the tag line whose tree root is the skill itself (SKILL.md, dist binaries, docs, LICENSE). Upstream rewrote its history on 2026-12-15 and the earlier v3.0.0 commit is no longer reachable; the default branch carries only Go sources with dist/ ignored, so the CLI and the skill can only be taken together from skill-v* tags. Archive is disabled to avoid duplicating 26.25 MiB of prebuilt single-file binaries in third-party/upstream/.",
+        "Ships prebuilt single-file binaries for Windows x64 (dist/ssh-easy-link.exe), Linux x64 (dist/ssh-easy-link-linux-x64), and macOS arm64 (dist/ssh-easy-link-darwin-arm64); requires system OpenSSH client (and sshd on Windows/Linux accept hosts).",
+        "status cannot rank skill-vX.Y.Z tags: its semver matcher accepts only @ or / before the version, so latestTag is reported as null for this source. Check `git ls-remote --tags https://github.com/parkth1026/ssh-easy-link.git 'skill-v*'` before an upgrade."
       ]
     }
   }
