@@ -225,6 +225,17 @@ if (!DUST) {
   }
   const recycle = BUILTIN_RULES.find((r) => r.id === "win-recycle-bin");
   check("AC-4 清理方式里的 {drive} 换成该项所在的盘符，多块盘各写一条", cleanText(recycle, [toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter G -Force" && cleanText(recycle, [toNative("C:/$RECYCLE.BIN"), toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter C -Force；Clear-RecycleBin -DriveLetter G -Force" && cleanText(BUILTIN_RULES.find((r) => r.id === "node-modules"), [toNative("G:/x/node_modules")]) === "直接删目录");
+  // UE 工程产物：在 AC-5 整树扫描之后建，不改上面的合计
+  const ue = (rel) => FX_PATH(`ueproj/${rel}`);
+  for (const rel of ["Game.uproject", "Plugins/P/P.uplugin", "Intermediate/x.bin", "Plugins/P/Intermediate/x.bin", "DerivedDataCache/x.bin", "Saved/Cooked/x.bin", "Saved/Packages/x.bin", "Saved/StagedBuilds/x.bin", "Saved/VideoCaptures/x.bin"]) {
+    mkdirSync(dirname(ue(rel)), { recursive: true });
+    writeFileSync(ue(rel), rel.endsWith(".bin") ? Buffer.alloc(K, 1) : "{}");
+  }
+  mkdirSync(FX_PATH("other/Intermediate"), { recursive: true });
+  writeFileSync(FX_PATH("other/Intermediate/x.bin"), Buffer.alloc(K, 1));
+  mkdirSync(FX_PATH("srcengine/Engine/Intermediate"), { recursive: true });
+  check("AC-4 UE 工程产物：工程 / 插件 / 引擎的 Intermediate、DerivedDataCache、Cooked 可再生，StagedBuilds / Packages / VideoCaptures 需确认，没有 .uproject 也不在 Engine 下的 Intermediate 不命中",
+    hitRule(toPosix(ue("Intermediate"))) === "ue-intermediate" && hitRule(toPosix(ue("Plugins/P/Intermediate"))) === "ue-intermediate" && hitRule(toPosix(FX_PATH("srcengine/Engine/Intermediate"))) === "ue-intermediate" && hitRule(toPosix(ue("DerivedDataCache"))) === "ue-ddc" && hitRule(toPosix(ue("Saved/Cooked"))) === "ue-saved-cooked" && hitRule(toPosix(ue("Saved/Packages"))) === "ue-saved-staged" && hitRule(toPosix(ue("Saved/StagedBuilds"))) === "ue-saved-staged" && hitRule(toPosix(ue("Saved/VideoCaptures"))) === "ue-saved-media" && hitRule(toPosix(FX_PATH("other/Intermediate"))) !== "ue-intermediate");
   if (IS_WIN) {
     // 扫描根本身不进行，所以扫它的上级
     const la = run("analyze.mjs", [FX_PATH("la"), "--no-probe", "--json"], { ...ISO, SKILL_ENV: guardCfg, LOCALAPPDATA: FX_PATH("la") });

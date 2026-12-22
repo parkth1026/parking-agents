@@ -177,7 +177,7 @@ export const BUILTIN_RULES = [
   // ───── 开发缓存与构建产物（跨平台）─────
   {
     id: "node-modules", what: "项目依赖", tier: "safe",
-    note: "删后 `npm ci` / `pnpm install --frozen-lockfile` 重建，需要 lockfile。pnpm 项目的依赖是指向全局 store 的硬链接，dust 只计一次。",
+    note: "删后 `npm ci` / `pnpm install --frozen-lockfile` 重建，需要 lockfile。pnpm 项目的依赖是指向全局 store 的硬链接：dust 只在 macOS / Linux 按 inode 去重，Windows 上每个链接各算一次（2026-12-22 实测：10 MiB 文件 2 个链接报 20 MiB），估算偏高，以删后实测为准。",
     clean: "直接删目录",
     match: { name: "node_modules" },
   },
@@ -208,7 +208,7 @@ export const BUILTIN_RULES = [
   },
   {
     id: "pnpm-store", what: "pnpm 全局包仓", tier: "safe",
-    note: "项目里的 node_modules 多是指向这里的硬链接，两边都删才真正省空间。`pnpm store prune` 只删没人引用的包。项目在别的盘上时，pnpm 会在那块盘的根目录另建 `.pnpm-store`（2026-12-22 实测：`G:\\.pnpm-store` 24.6 GiB）。",
+    note: "项目里的 node_modules 多是指向这里的硬链接，两边都删才真正省空间。`pnpm store prune` 只删没人引用的包。项目在别的盘上时，pnpm 会在那块盘的根目录另建 `.pnpm-store`（2026-12-22 实测：`G:\\.pnpm-store` 24.6 GiB）。不要搬到别的盘：硬链接不能跨卷，搬后原盘项目的 `pnpm install` 退化成完整复制。",
     clean: "pnpm store prune",
     match: [{ name: "store", parent: "pnpm" }, { name: ".pnpm-store" }],
     probe: { win32: ["%LOCALAPPDATA%\\pnpm\\store"], posix: ["~/.local/share/pnpm/store"] },
@@ -294,6 +294,38 @@ export const BUILTIN_RULES = [
     note: "下次 dotnet build 重建。",
     clean: "直接删目录",
     match: { name: ["bin", "obj"], sibling: /\.csproj$/i },
+  },
+  // Unreal Engine 工程产物。2026-12-22 真机实测：3.1 TiB 的 Perforce 工作区里 Intermediate 369 GiB、Saved 374 GiB、DerivedDataCache 37 GiB。
+  // 以 .uproject / .uplugin 为邻，避免命中别的引擎或工具的同名目录
+  {
+    id: "ue-intermediate", what: "UE 编译中间文件", tier: "safe",
+    note: "工程与插件根下的 Intermediate（旁边有 .uproject / .uplugin）和引擎的 Engine\\Intermediate。主要是 Build\\Win64 下的编译中间件。删后打开工程重新编译，大工程数十分钟；源码引擎是整个引擎重编，数小时。没有硬链接，估算与实腾一致（2026-12-22 实测删 567 GiB 实腾 567 GiB）。",
+    clean: "直接删目录",
+    match: [{ name: "Intermediate", sibling: [/\.uproject$/i, /\.uplugin$/i] }, { name: "Intermediate", parent: "Engine" }],
+  },
+  {
+    id: "ue-ddc", what: "UE 派生数据缓存", tier: "safe",
+    note: "DerivedDataCache 及按引擎分的 DerivedDataCacheNeon51 这类目录，存着色器等派生数据。删后首次打开工程重算；旧引擎版本的可以单独删。",
+    clean: "直接删目录",
+    match: { name: /^DerivedDataCache/i },
+  },
+  {
+    id: "ue-saved-cooked", what: "UE cook 产物", tier: "safe",
+    note: "Saved\\Cooked 是 cook 的输出，重新 cook 可重建（每工程 30–60 分钟）。",
+    clean: "直接删目录",
+    match: { name: "Cooked", parent: "Saved" },
+  },
+  {
+    id: "ue-saved-staged", what: "UE 打包好的构建", tier: "ask",
+    note: "Saved\\StagedBuilds、Saved\\Packages 是历次打包的成品（exe、dll、pak 与 Manifest_*.txt），常有多个旧版本和同名 zip。保留最新版，其余由用户挑。",
+    clean: "用户确认后删旧版本",
+    match: { name: ["StagedBuilds", "Packages"], parent: "Saved" },
+  },
+  {
+    id: "ue-saved-media", what: "UE 录屏与渲染视频", tier: "ask",
+    note: "Saved\\VideoCaptures、Saved\\MovieRenders 是用户生成的视频，不可重建。要省空间就迁走。",
+    clean: "用户确认后删或迁走",
+    match: { name: ["VideoCaptures", "MovieRenders"], parent: "Saved" },
   },
   {
     id: "gradle-caches", what: "Gradle 缓存", tier: "safe",

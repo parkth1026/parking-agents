@@ -54,6 +54,20 @@ Clear-RecycleBin -DriveLetter <盘符> -Force
 
 每块盘各清一次，盘符用该项所在的盘。清空后不可恢复。先让用户知道里面有没有要的东西。
 
+### Perforce 工作区里的 UE 构建产物
+
+删 `Intermediate`、`Saved`、`DerivedDataCache` 之前做两道检查。
+
+1. 没有进程在用：UnrealEditor、ShaderCompileWorker、UnrealBuildTool、Zenserver。
+2. 没被服务器跟踪。多数工作区用 `P4IGNORE` 排除这些目录，但误提交过的生成文件会留在里面，删了工作区就与服务器不一致。
+   ```bash
+   p4 set                                              # P4USER、P4IGNORE；P4CLIENT 默认是主机名，可能不是真实存在的 client
+   p4 -ztag clients -u <P4USER>                        # 字段是小写的 client 与 Root，找 Root 等于工作区根的那个
+   p4 -ztag -c <client> client -o                     # 确认 Root
+   p4 -c <client> have "//.../Intermediate/..."       # 没有输出就是没跟踪；have 不接受 -s、-m，输出多就用 head 截
+   ```
+   清单里含被跟踪文件的目录整项剔除。2026-12-22 实测：`G:\P4_SH` 3 TiB 的工作区里只有 `neon\adt-scene-sample\Meet_MS1__2` 一个工程有 22 个误提交的生成文件。
+
 ## dust 量不到的占用
 
 非管理员扫盘符根时，下面这些文件和目录读不到，报告的合计会小于「已用」。逐项查，结果并入清单。
@@ -74,7 +88,7 @@ Clear-RecycleBin -DriveLetter <盘符> -Force
 实际腾出比估算少时，按顺序排查：
 
 1. 用资源管理器删的东西进了回收站。清空回收站才腾出。
-2. 硬链接。pnpm 的 node_modules 指向全局 store，删 node_modules 只删了链接。两边都删才算。
+2. 硬链接。pnpm 的 node_modules 指向全局 store，删 node_modules 只删了链接，store 和其他 worktree 还引着的文件不会释放；两边都删才算。Windows 上 dust 不按 inode 去重，cargo 的 target 内部也有硬链接，估算天然偏高：2026-12-22 实测删 160 GiB 的 target 实腾 142 GiB，删 90 GiB 的 pnpm node_modules 实腾 26 GiB。
 3. 文件被占用。Windows 上删不掉的文件会留在原地。关掉相关程序再删。
 4. 虚拟磁盘。删了里面的东西，vhdx 不会自己变小，要压缩。
 5. 还原点。开了系统保护的盘，删掉的块可能被还原点留着。
