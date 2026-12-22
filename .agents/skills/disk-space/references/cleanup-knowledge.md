@@ -84,6 +84,7 @@ Clear-RecycleBin -DriveLetter <盘符> -Force
 ## 规则表之外的补充
 
 - `node_modules` 只有项目根下那一个是依赖：删了用 lockfile 重建。全局 npm 前缀、已安装程序、`resources` 下的是程序本体（规则表已单列）。home 下工具自己的目录（`.xxx`）里的 `node_modules` 多半也是工具自带的，删之前先看父目录是不是项目（有 `package.json`）。
+- 多版本并存的 CLI 运行时目录（如 `%LOCALAPPDATA%\copilot\pkg\win32-x64\<版本>`、`%USERPROFILE%\.t3\tools\github-copilot-cli\<版本>`、`%USERPROFILE%\.vite-plus\<版本>`）：先查 `--version`、`current` 目录联接与活动进程，确认在用版本并保留，再删旧版本。
 - Electron 应用的更新缓存在 `%LOCALAPPDATA%\<应用>-updater`，是 electron-updater 的默认位置。删了下次更新重新下载。
 - 浏览器只删 `Cache`、`Code Cache`、`GPUCache`、`CacheStorage`。`User Data` 整个删会丢配置、登录与密码。
 - VS Code 的 `User\workspaceStorage` 存着每个工作区的状态，含聊天记录与未保存的编辑。

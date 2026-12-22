@@ -32,7 +32,7 @@
 | uv 缓存 | `UV_CACHE_DIR` | |
 | Cargo 下载缓存 | `CARGO_HOME` | 会连 rustup 的工具链一起搬，要一起移 |
 | Cargo 构建产物 | `CARGO_TARGET_DIR` | 按项目设更合适 |
-| Go 模块缓存 | `GOMODCACHE` | |
+| Go 模块缓存 | `GOMODCACHE` / `GOPATH` | 直接改环境变量，不用目录联接：Go 1.20+ 的 `filepath.EvalSymlinks` 会把联接解析为物理盘路径，导致 `gopls`、Delve 与路径前缀校验出现偏差；`pkg\mod` 文件带只读属性，删旧目录前需清只读位（`clean.mjs` 自动处理） |
 | Go 构建缓存 | `GOCACHE` | |
 | NuGet 包 | `NUGET_PACKAGES` | |
 | Gradle | `GRADLE_USER_HOME` | |
@@ -83,7 +83,7 @@ rsync -a --info=progress2 "<源>/" "<目标>/"
 node <本技能目录>/scripts/measure.mjs <源> <目标>
 ```
 
-文件长度合计与文件数两项都要相等。磁盘占用可以不同：两个盘的簇大小不一样。不相等就不切换，先查漏了什么。
+文件长度合计与文件数两项都要相等。磁盘占用可以不同：两个盘的簇大小不一样。不相等就不切换，先查漏了什么。Windows 跨盘校验时，如果文件数相等且 robocopy 报告 `0 Mismatch / 0 FAILED`，但 `measure.mjs` 的文件长度合计仍有小幅偏差（通常小于 1%），这是 `dust -s` 在 Windows 上计入 NTFS 目录分配差异所致；用脚本按 `lstat.size` 求和确认逐字节相等即可切换。
 
 ### 切换
 
@@ -113,3 +113,4 @@ node <本技能目录>/scripts/measure.mjs <源> <目标>
 - Python 虚拟环境与 conda 环境。路径写死在脚本里，搬了启动不了。在新位置重建。
 - 目录联接的目标不能是 exFAT、可移动盘或网络位置。
 - 目标盘是可移动设备时，拔掉后原路径全部失效。
+- Windows 上的 `.codex`（`CODEX_HOME`）：不要整目录迁移，也不要把 `.codex` 根目录做成目录联接。Codex 桌面端（MSIX）对 `.tmp\bundled-marketplaces\openai-bundled` 做保留市场路径强校验，`config.toml` 硬编码了 `C:\Users\<用户>\.codex` 路径，多账号宿主（如 Orca）也会在进程级覆写 `CODEX_HOME` 并反指原 `.codex` 子目录，整目录迁走会导致内置 Browser 与工具不可用或脑裂。安全做法是保留 `.codex` 实体目录在系统盘，只把重数据子目录（如 `visualizations`、`sessions`、`archived_sessions`）迁到目标盘后在原位建子目录联接，先以单子目录试点并保留 `.old` 验收后再删。

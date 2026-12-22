@@ -85,12 +85,20 @@ export function scanRows(bin, paths, { depth, top = 200, mode, days } = {}) {
 }
 
 // 多个路径时根是合成的 "(total)"、各路径是它的子项；只有一个路径时根就是这个路径本身。
-// 顶层名字有重复时（如两个 Temp），dust 会给每个名字加上 "(父目录名)" 后缀，比对时去掉。
+// 顶层名字有重复时（如两个 Temp，或跨盘对等路径 C:\Users\u\go 与 E:\Users\u\go），
+// dust 会连续追加多个 "(父目录名)" 后缀（在 Windows 上甚至重复到 "(\)"）；逐层剥离直到匹配原路径。
 function collect(tree, paths, map) {
   if (!tree) return;
   for (const node of [tree, ...(tree?.children ?? [])]) {
-    const bare = node.name.replace(/\([^()\\\/]*\)$/, "");
-    const key = paths.find((p) => samePath(p, node.name) || samePath(p, bare));
+    let key = paths.find((p) => samePath(p, node.name));
+    if (key === undefined) {
+      let cur = node.name;
+      while (/\([^()]*\)$/.test(cur)) {
+        cur = cur.replace(/\([^()]*\)$/, "");
+        key = paths.find((p) => samePath(p, cur));
+        if (key !== undefined) break;
+      }
+    }
     if (key !== undefined) map.set(key, toBytes(node.size));
   }
 }

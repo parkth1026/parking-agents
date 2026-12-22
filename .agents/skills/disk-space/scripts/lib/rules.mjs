@@ -366,6 +366,13 @@ export const BUILTIN_RULES = [
     match: { name: "projects", parent: ".claude" },
   },
   {
+    // 2026-12-22 真机实测：%LOCALAPPDATA%\copilot\pkg\win32-x64 下多版本解包并存（6 个版本 1.8 GiB）
+    id: "copilot-cli-pkg", os: WIN, what: "Copilot CLI 解包版本", tier: "ask",
+    note: "多版本并存；先跑 `copilot --version` 与进程检查确认在用版本并保留，其余旧版本可删。",
+    clean: "确认非当前版本后删目录",
+    match: { name: /^\d+\.\d+\.\d+/, ancestor: "pkg", under: "%LOCALAPPDATA%/copilot/" },
+  },
+  {
     id: "docker-desktop-disk", what: "Docker 虚拟磁盘", tier: "tool",
     note: "在容器里 `docker system prune -a --volumes`（先确认）后不会自动变小，还要压缩：先 `wsl --shutdown`，再用 Docker Desktop 的 Clean / Purge data 或 `Optimize-VHD`。",
     clean: "docker system prune，再压缩 vhdx（步骤见 cleanup-knowledge.md）",

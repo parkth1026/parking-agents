@@ -219,6 +219,10 @@ if (!DUST) {
   check("AC-4 不在 %LOCALAPPDATA% 下的 npm-cache 也是 npm 缓存（改过 cache 目录的）", hitRule("G:/npm-cache") === "npm-cache" && hitRule("/home/u/npm-cache") === "npm-cache" && hitRule("/home/u/proj/_cacache") === null);
   check("AC-4 项目里的 node_modules 是可再生，全局 npm 前缀下的是程序本体（更保守的分级优先）", hitRule("D:/proj/shop/node_modules") === "node-modules" && hitRule("C:/Users/u/AppData/Roaming/npm/node_modules") === "node-modules-app" && hitRule("/opt/app/resources/app/node_modules") === "node-modules-app");
   if (IS_WIN) check("AC-4 已安装程序目录下的 node_modules 是程序本体", ["C:/Users/u/AppData/Local/Programs/orca/resources/node_modules", "C:/Program Files (x86)/ASUS/ArmouryDevice/View/x/resources/node_modules"].every((p) => hitRule(p) === "node-modules-app"));
+  if (IS_WIN) {
+    const copilotBase = toPosix(process.env.LOCALAPPDATA || "C:/Users/u/AppData/Local");
+    check("AC-4 Copilot CLI 多版本解包目录命中 copilot-cli-pkg（需确认），锁目录仍继承不动", hitRule(`${copilotBase}/copilot/pkg/win32-x64/1.0.80`) === "copilot-cli-pkg" && hitRule(`${copilotBase}/copilot/pkg/win32-x64/.session-operation-locks`) === "win-appdata");
+  }
   const recycle = BUILTIN_RULES.find((r) => r.id === "win-recycle-bin");
   check("AC-4 清理方式里的 {drive} 换成该项所在的盘符，多块盘各写一条", cleanText(recycle, [toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter G -Force" && cleanText(recycle, [toNative("C:/$RECYCLE.BIN"), toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter C -Force；Clear-RecycleBin -DriveLetter G -Force" && cleanText(BUILTIN_RULES.find((r) => r.id === "node-modules"), [toNative("G:/x/node_modules")]) === "直接删目录");
   if (IS_WIN) {
@@ -296,6 +300,14 @@ if (!DUST) {
   writeFileSync(join(TMP, "zero.bin"), "");
   const zero = run("measure.mjs", [join(TMP, "zero.bin"), "--json"], ISO);
   check("AC-7 0 字节的文件也计 1 个文件", zero.json?.rows?.[0]?.files === 1 && zero.json?.rows?.[0]?.apparentBytes === 0, JSON.stringify(zero.json?.rows?.[0]));
+  // 同名且多层父目录同名的路径（类似跨盘对等目录 C:\Users\u\go 与 E:\Users\u\go）：dust 会追加多个 (父目录) 后缀
+  for (const [sub, blocks] of [["dup-a/u/same/a.bin", 2], ["dup-b/u/same/b.bin", 3]]) {
+    mkdirSync(dirname(join(TMP, sub)), { recursive: true });
+    writeFileSync(join(TMP, sub), Buffer.alloc(blocks * K, 1));
+  }
+  const dup = run("measure.mjs", [join(TMP, "dup-a/u/same"), join(TMP, "dup-b/u/same"), "--json"], ISO);
+  const dupRows = Object.fromEntries((dup.json?.rows ?? []).map((r) => [toPosix(r.path), r]));
+  check("AC-7 同名且多层父目录同名的路径也能各自量出", dupRows[toPosix(join(TMP, "dup-a/u/same"))]?.files === 1 && dupRows[toPosix(join(TMP, "dup-b/u/same"))]?.files === 1 && dupRows[toPosix(join(TMP, "dup-a/u/same"))]?.apparentBytes === B(2) && dupRows[toPosix(join(TMP, "dup-b/u/same"))]?.apparentBytes === B(3), JSON.stringify(dup.json?.rows));
   check("AC-7 新建文件没有旧于 0 天的字节", mrows[toPosix(FX_PATH("proj"))]?.oldBytes === 0 && mrows[toPosix(FX_PATH("proj"))]?.oldPct === 0);
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
