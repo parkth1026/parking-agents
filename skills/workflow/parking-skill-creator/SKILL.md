@@ -5,14 +5,14 @@ description: 本机技能生产流水线——创建、校验、评测、迭代�
 
 # parking-skill-creator：技能生产流水线
 
-把一个想法变成经过评测验证、可分发的技能：创建 → 校验 → 输出评测与评审迭代 → 触发评测 → 打包，全链路在本机（Windows + Node）可跑，零外部依赖。
+先确定技能要交付什么，再用真实任务验收。需要判断增益或选择版本时做对照。脚本只依赖 Node 内置模块。
 
 ## 你的角色
 
 判断用户在流程的哪一步，直接接手推进：
 
 - 「我想做一个 X 技能」→ 从第 1 步开始走六步主线。
-- 「我有个技能草稿，帮我测/改」→ 直接进第 6 步评测循环。
+- 「我有个技能草稿，帮我测/改」→ 先按第 6 步选验收方法。需要新旧对照时先保存快照，再修改并执行第 5、6 步。
 - 「技能触发不准/和别的技能抢」→ 直接进触发评测章节。
 - 「把这个技能打包」→ 直接进打包章节。
 - 用户只想聊聊不想跑评测？跟着走就是了，流程是骨架不是枷锁。
@@ -24,7 +24,7 @@ description: 本机技能生产流水线——创建、校验、评测、迭代�
 3. **init 脚手架** — 确定性生成骨架，不徒手写 boilerplate。
 4. **写资源再写 SKILL.md** — 先实现可复用资源，再写主文档。
 5. **quick-validate + 自带测试** — 规则校验与回归测试，越早发现问题越便宜。
-6. **输出评测循环** — gate 问询与并行对照、评分、聚合并沉淀历史（--history）、结构审查、浏览器评审、迭代。
+6. **按决策验收** — 检查交付结果，回放历史错误，按需对照。
 
 本文所有 `node scripts/…`、`node eval-viewer/…` 命令都在**本技能目录**下执行；init 缺省输出目录按脚本自身位置解析，与当前工作目录无关。
 
@@ -46,7 +46,7 @@ description: 本机技能生产流水线——创建、校验、评测、迭代�
 1. 这个技能让 agent 能做什么？
 2. 触发模式三选一——手动专用（双开关硬关，仅用户显式调用，command 型）/名字触发（description 只写名字、中英双语，本仓默认）/语境触发（常规全描述自动触发），执行细则与检测判据见 writing-guide；定案记进 design.md「意图与触发场景」。
 3. 期望的输出形态？
-4. 测试用例：产出客观可验的技能（文件转换、数据抽取、固定流程）**必须**把测试固化进技能（第 4 步写进 `run-tests.mjs`，升级校验全靠它）；产出主观的技能（文风、设计）通常不需要，向用户说明后跳过。
+4. 测试用例：产出客观可验的技能（文件转换、数据抽取、固定流程）**必须**把测试固化进技能（第 4 步写进 `run-tests.mjs`，升级校验全靠它）；主观结果交人工评审，可自动核对的约束仍写入自测。
 
 一次别问太多，先问最重要的再逐步补。例子要真实：请用户给（「举两个你会这么用的说法」）或你生成后请用户确认，不臆想。改既有技能且用户说得具体时可跳过本步。
 
@@ -113,139 +113,38 @@ node scripts/quick-validate.mjs <技能目录>
 
 支持子集的边界、键分诊的阈值与全仓复扫回归见 `references/gate-rules.md`——改校验器或想知道某个写法为什么被拦时读它。
 
-PASS 但缺 `run-tests.mjs` 或 `references/design.md` 时给警告、SKILL.md 仍含待办占位时给提示（都不挡退出码——存量技能升级时补，新技能必须齐）。修完再跑直到 PASS。PASS 后跑 `node <技能目录>/run-tests.mjs`，自带测试全过才算过本步（主观无测试的技能除外）；此后每次升级改动，先跑它做回归。
+PASS 但缺 `run-tests.mjs` 或 `references/design.md` 时给警告、SKILL.md 仍含待办占位时给提示（都不挡退出码——存量技能升级时补，本仓晋级时两者都要有）。修完再跑直到 PASS。PASS 后跑 `node <技能目录>/run-tests.mjs`，自带测试全过才算过本步（宿主允许且没有可自动检查的条件时，记录人工验收结果）；此后每次升级改动，先跑它做回归。
 
-## 第 6 步：输出评测循环
+## 第 6 步：按决策验收
 
-题目依赖 Web、外部 API、快照或实时数据时，先读 `references/evidence.md`，再做 evidence preflight/materialize；创建或改进 skill 时，把文档风险写成质量假设并用相关 gate/runs 验证，静态审查不直接给质量 PASS。
+先写清本轮要决定什么，哪种结果会改变决定。按受影响的验收条件选用例。混合技能按改动分别验证。
 
-评测结果默认放 skills 祖先父级的 `evals/<技能名>-workspace/`（向上找 skills 祖先，任意嵌套深度）；workspace 在技能扫描根之外，评测产物/夹具里出现再多的 `SKILL.md` 也不会被宿主识别成技能。workspace 是 scratch、不入库（.gitignore 已忽略）——持久评测依据住技能目录，clean 前先把成绩沉淀进去。若显式沿用扫描根内的旧 workspace，跑完 iteration 要用 `check-shadow-skills` 复查产物有没有冒充技能。按迭代组织（`iteration-1/`、`iteration-2/`…），每个测试用例一个 `eval-<描述性名>/` 目录。目录随用随建，不要预先全铺。
+| 技能目标 | 默认怎么验 |
+| --- | --- |
+| 脚本或工具 | 用真实输入比对输出，检查边界、失败与恢复。把复现用例加入自测。 |
+| 工作流 | 回放真实任务，核对关键步骤、异常分支和最终交付物。 |
+| 团队规范或偏好 | 逐条核对约定，用历史错误检查是否复发。私有格式在这里验。 |
+| 分析、判断或创作 | 用真实案例按事先约定的标准评审。需要择优时隐藏版本，做人工盲评。 |
+| 模型能力增强 | 首次验证增益或决定是否保留时，默认做有无技能对照。换用未参与编写的任务。 |
 
-### 6.1 解析低成本 profile，分批 spawn run
+### 验收与回归
 
-评测配置叫 **gate**（= 产物目录名）。运行 `node scripts/resolve-eval-profile.mjs --host <codex|claude> --output <iteration-dir>/eval-profile.resolved.json` 解析随包 `economy`。「严格测试」提高验收强度，模型仍用默认值。只有显式选择 `strict` profile 才需指定模型。模型不可用时继续本地检查。模型规则见 references/eval-models.md。gate 默认组合：
+1. 把任务、预期结果和失败条件对应到 `references/design.md` 的 AC 编号。复现缺陷时保留原始输入。外部数据按 `references/evidence.md` 预检，区分回放与实机结果。
+2. 验收交付或修复缺陷时，直接检查当前版本。自测已覆盖的条件复用结果。其余条件检查实际产物、操作记录或人工反馈。静态审查不能证明任务成功。
+3. 在迭代记录追加日期、改动、AC、用例或命令、实际结果、证据位置和未验证项。核对下方的触发范围。无须比较时结束输出验收。不要启动对照、评分器或评审页，不为凑数生成题库或成绩。
 
-- 新建技能（建议默认）：`with_skill` + `without_skill`
-- 改进既有技能（建议默认）：`with_skill` + `old_skill` + `without_skill`；自定义例 `with_skill_no_refs`（不带 references 跑一组）——任意配置目录名聚合器都按名动态发现
+### 何时做对照
 
-先运行 `node scripts/plan-eval-batches.mjs --kind output --items <eval数> --group-size <gate数>`，逐批按计划 spawn。全局硬上限 4、不自适应；同一 eval 的各 gate 是不可拆比较组，gate 超 4 失败关闭。收完 timing 与产物再发下一批，别先跑 with 再补 baseline。
-
-带技能 run 的 prompt 模板：
-
-```
-执行这个任务：
-- 技能路径: <path-to-skill>
-- 任务: <eval prompt>
-- 输入文件: <有则列出，无则 "none">
-- 产物保存到: <workspace>/iteration-<N>/eval-<名>/<gate>/run-1/outputs/
-- 要保存的产物: <用户关心的东西，如 "最终的 .docx 文件">
-- 完成标记: 全部产物与验证完成后，最后写 outputs/completion.json，内容为 {"status":"complete"}
-- 沙箱纪律: 仅可读写本 run 目录，workspace 其余内容（其他轮次产物、评分器、技能快照）禁读禁写
-```
-headless run 传 `--completion-file outputs/completion.json`；launcher 等标记稳定并给 15 秒退出宽限，避免产物已完成但 Agent 收尾不退出被误判 TIMEOUT。没有标记仍以进程退出为准。
-
-沙箱纪律一行不得省略：without_skill 臂一旦读到 workspace 里其他轮次的评分器或技能快照，就等于提前知道判罚口径、借用被测技能的工具——基线被污染，delta 失真（karpathy 技能 iteration-8/13 两次实证）。评分侧对 without 臂 process-log 抽查 `grader|snapshot|评分方式` 关键词，发现借用痕迹该臂判罚标注污染、不计入 won-lost 依据。
-
-目录布局对齐聚合器口径：`<config>/run-<K>/outputs/`（run 序号从 1 起，同一 eval 重跑多个 run 时递增）——聚合器只认 `run-<数字>` 子目录，产物直接放 `<config>/outputs/` 会收不到。重要轮次（发版验收、疑似 flaky 的 eval）可在同一 eval 下同轮追加 `run-2` 再跑一臂，聚合器自动池化多 run 统计——同轮方差不用等跨轮才看见。
-
-不带技能的 gate（如 `without_skill`）：同 prompt 去掉「技能路径」一行，产物存对应 gate 目录。改进既有技能的 `old_skill` gate 用改动前快照：`node scripts/snapshot-skill.mjs <技能目录> [<workspace>]`（workspace 缺省为 skills 祖先父级的 `evals/<技能名>-workspace`；快照目录 `skill-snapshot`，已占用自动递增）。脚本会把快照里的 `SKILL.md` 改名 `SKILL.md.bak`——技能扫描器按 `SKILL.md` 文件名认技能，若 workspace 沿用扫描根内的旧同级位置，快照里留活的 `SKILL.md` 会冒出同名双技能、污染触发评测的技能清单；新缺省位置虽在扫描根外，改名仍是双保险。别徒手复制目录造快照。old_skill run 的「技能路径」填快照目录，prompt 注明技能文档读 `SKILL.md.bak`，产物存 `old_skill/run-1/outputs/`。怀疑技能清单混进了快照/评测产物冒充的技能时，运行 `node scripts/check-shadow-skills.mjs <扫描根>` 复查。
-
-每个 eval 目录写 `eval_metadata.json`（断言可先空，见 6.2）：
-
-```json
-{
-  "prompt": "用户任务原话",
-  "assertions": [ { "name": "表格覆盖全部日志文件", "type": "manual", "ac": "AC-1" } ]
-}
-```
-
-断言的 `ac` 字段**可选**：引用本技能 `references/design.md` 验收条件表的编号（AC-N），建立「评测断言 ↔ 设计验收」的追溯链——SKILL.md 怎么迭代，设计锚点不动，评测始终有据可依。不带 `ac` 的断言照常合法（老技能零迁移），评分器不因缺 `ac` 拒绝。
-
-给 eval 起描述性名字（`eval-日志归类表格`，不是 `eval-0`），目录名同名。本轮改过 prompt 的 eval 都要重新写 metadata，别沿用上轮的。
-
-### 6.2 run 进行中：起草断言
-
-别干等——趁 run 在跑，为每个用例起草可客观验证的断言并向用户解释每条查什么。好断言名字能在评测页上一眼懂；断言只考**任务本质**——计数、归并、正确性、prompt 明确承诺的输出形态；被测技能的私有输出契约（固定列数、私有格式）不进基线断言：对照组没读过技能，按其私有格式判罚会系统性夸大 with_skill 优势（要验契约时单列为 with_skill 的附加检查）。主观技能别硬上断言，走人工评审。**既有技能没有 `references/design.md` 时，先按 init 的四节模板补建骨架、填出本轮能引用的验收条件，再起草断言。**写回 `eval_metadata.json`。断言**引用 design.md 的 AC 编号**：能在 `references/design.md` 验收条件表里找到出处的断言，标上 `ac` 字段（如 `"ac": "AC-1"`）——评分与后续迭代都能追溯「这条断言当初为什么存在」。空断言集合法（grader 会在 eval_feedback 里点名「无区分度」）。
-
-### 6.3 run 完成通知到达：立刻抓 timing
-
-每个 subagent 完成通知里带 `total_tokens` 与 `duration_ms`——这是唯一捕获机会，事后不可恢复。通知一条处理一条，写进该 run 目录的 `timing.json`：
-
-```json
-{ "total_tokens": 48213, "duration_ms": 137000 }
-```
-
-数值拿不到就写 `null`（聚合器会跳过并计入 skipped；若本轮某项 timing 全部缺失，会在 `benchmark.json`/终端显著告警，统计保持「未测量」而不是伪造为 0）。
-
-通知到达时同时核对**产物已落盘**——该 run 的 `outputs/` 有文件、任务要求的关键产物存在。空产物是执行臂故障（agent 报完成但没写盘），不是技能回归：先纠偏续跑或重跑该臂补齐，再进评分；纠偏产生的 timing 按各段累计。
-
-### 6.4 评分与聚合
-
-1. **评分**：先用 `node scripts/plan-eval-batches.mjs --kind grader --items <run数>` 规划，再 spawn grader subagent（读 `agents/grader.md`）逐断言对照产物，把 `grading.json` 写进每个 run 目录。同批最多 4 个；可编程验证的断言写脚本判。
-2. **聚合**：
-
-   ```bash
-   node scripts/aggregate-benchmark.mjs <workspace>/iteration-<N> --skill-name <技能名> [--history <技能目录>]
-   ```
-
-   产出 `benchmark.json` + `benchmark.md`：pass_rate/time_ms/tokens 的 mean±stddev（样本方差）+ delta（with − baseline）。配置目录名动态发现（with_skill/without_skill/old_skill/自定义都行）。
-
-   `--history` 是评测数据反向写进技能目录的**唯一通道**（聚合默认不碰技能目录，须显式传参）：把本轮各 gate 指标**追加**一条 run 进 `<技能目录>/history.json`（只追加不覆盖，历史可审计），并同通道**整写** `<技能目录>/output-evals.json`——本轮全部 eval 的题面（prompt）与断言（含 `ac` 引用），接收方 clone 仓库后不依赖 workspace 就能重建同一套评测用例（跨轮题面变化由 git 记录）。**专项轮**（只跑题库子集的探针轮）要加 `--keep-evals`：保留题库中本轮未跑的 eval，防止部分场景轮把题库整写成子集；全量轮换代（有意汰换旧场景）不要带该旗标。**从首轮起每轮聚合都带上它**（用户明说不沉淀除外）——某轮忘带则 history 断档，下一轮的对比会静默跳过断档轮；若当前 `iteration-N` 的同级 `iteration-(N-1)` 目录仍在但 history 没有对应记录，聚合器会在 `benchmark.json` 与终端给出断档警告，但不会伪造或回补丢失历史。终端多 3 行趋势摘要。history.json 随 .skill 包分发——workspace 会被 clean，成绩沉淀进技能才留得住；但 `vs_previous` 的逐 eval 对比要**现场重算上一轮 iteration 目录**，所以 clean workspace 前先把该轮聚合并沉淀（跨机/跨会话续跑时旧目录可能已不在，对比会记「不可比」而不是报错）。目标目录不可写时拒绝追加（退出码 1），已产出的 benchmark 不回滚。
-
-   对比与星标口径（防脏数据）：**主 gate** = with_skill，没有 with_skill 时取字典序首个 gate 名。`vs_previous` 与上一条 run 按**同 eval 名**比 won/lost/tie（pass 布尔翻转；本轮新增 eval 计入 total 不计胜负，上轮有本轮没有的 eval 标 dropped）；两轮主 gate 名不同且无共同 with_skill 时记「gate 不连续不可比」，**绝不当失败记 lost**。`current_best` 按主 gate pass_rate 严格更高才推进、平局不推进（防抖）；主 gate 名不同的轮次（纯实验 gate）不参与推进；同一 iteration 重复聚合视为修正——追加一条并在 stdout 提示，星标以该 iteration 最新一条为准（早期半程数据锁不住上限）。`iteration_ref` 存本机绝对路径，仅供本机回溯，跨机时只作轮次标识读。
-3. **分析**：读 benchmark 数据做一轮 analyst pass（读 `agents/analyzer.md` 的 Analyzing Benchmark Results 节）——找聚合看不见的模式：两组全过的无区分度断言、高方差疑似 flaky 的 eval、时间/token 代价。观察写入 benchmark.json 的 `notes` 数组，viewer 会展示。
-
-### 6.5 结构审查：拆分建议（只建议，不执行）
-
-聚合完成后、起评审页前，对**被评技能本体**做一轮结构审查——判断它是不是「该拆而没拆」的混合技能。按四信号 checklist 逐条判：
-
-| # | 信号 | 判什么 |
-| --- | --- | --- |
-| 1 | 原子能力可复用 | 技能内某段例程/知识，别的技能也各自实现了一份（重复劳动信号） |
-| 2 | 多类不相干意图 | description 或正文同时招揽不止一类互不相干的请求 |
-| 3 | 编排逻辑内嵌 | 主体是「调度多个步骤/子能力」的流程逻辑，却和原子能力混写在同一份 SKILL.md |
-| 4 | 触发评测 near-miss 集中 | 触发评测的误触发案例集中在某一类意图上（失败 query 按意图聚类看） |
-
-样板参照：**grill-with-docs 之于 grilling**——前者是薄编排层（带着文档生成去调度访谈流程），后者是原子访谈能力；拆层后各自触发面干净、原子能力可被别的编排复用。本地对照（文件不存在时跳过，上文描述已足够判定）：`<mattpocock-skills-repo>/skills/engineering/grill-with-docs/SKILL.md` 与 `<mattpocock-skills-repo>/skills/productivity/grilling/SKILL.md`。
-
-命中信号（≥1 条有实质证据）时产出拆分建议，铁律：**只建议不执行**——拆不拆由用户裁定，agent 不动手改结构。产出落点按时间线分两步：
-
-- **审查时（本步，起评审页之前）**：① 对话向用户报逐信号结论（✓/✗ + 证据一句）+ 一句建议 + 「是否拆分由你决定，我不动手」；② 把结论写进 `<iteration>/structure-review.json`（schema 见 `references/schemas.md`：signals 逐条 + recommendation + conclusion），viewer 评审页 Benchmark 页上方会渲染建议卡片（带「仅建议 · 未执行」标记；本轮还没聚合 benchmark 时卡片也照常出现）。
-- **收尾时（6.7，用户裁定之后）**：把「建议 + 用户裁定」写进被审技能 `references/design.md`「迭代记录」节的拆分建议列（如「建议拆出日志解析原子技能，用户未拆」）——裁定前别预写用户的决定。
-
-信号 4 的输入是触发评测的误触发案例；该轮还没跑触发评测时（首轮常态）如实记 `hit: null`（无数据，viewer 显示「无数据」），evidence 写「触发评测未跑」，别凭空判 ✓/✗。信号全不命中时对话报一句「结构审查信号未命中，无需拆分」，structure-review.json 照写（如实记录），历史轮次可对照。
-
-### 6.6 起服务器评审
-
-```bash
-node eval-viewer/generate-review.mjs <workspace>/iteration-<N> [--history <技能目录>]
-```
-
-- 默认起 `http://127.0.0.1:3117`，端口被占自动换下一个空闲端口，Windows 下用 start 开浏览器，Ctrl+C 停。
-- `--port` 必须是 1~65535 的整数；非法端口退出码 2，避免 NaN 或越界端口把服务器变成未处理异常。
-- 迭代 ≥2 加 `--previous-workspace <workspace>/iteration-<N-1>`，保留上轮留言和原产物链接。静态页的原产物链接依赖评测文件位置。需要把旧文件一起嵌入并预览时加 `--embed-previous-outputs`。
-- 加 `--history <技能目录>` 读 `history.json`：评审页顶部出现**历史轨迹**折叠区——历次评测 pass_rate/mean_ms/mean_tokens 表 + 本轮 vs 上轮 won/lost/tie + 逐 eval 明细（含 dropped），跨轮对比在评审页直接看。读不到 history.json 显示「无历史轨迹（首次评测）」不报错；不带该旗标则历史区不出现。标题技能名的优先级：`--skill-name` 显式 > history.json 的 skill 字段 > 目录名推断。
-- 本轮做过结构审查（6.5）时，Benchmark 页上方自动出现**结构审查建议卡片**（读 `<iteration>/structure-review.json`，带「仅建议 · 未执行」标记）。
-- 无浏览器/远程环境加 `--static <输出.html>`：单文件自包含，反馈改走对话（你按同结构手写 feedback.json）。
-
-然后告诉用户：「浏览器里打开评审页了——Outputs 页逐例看产物留意见，Benchmark 页看量化对比，看完回来说一声。」
-
-### 6.7 读反馈、改进、再来一轮
-
-用户说看完了 → 读 `<iteration>/feedback.json`（`reviews[].{eval, config, run, comment}`；**空 comment = 该例满意**），聚焦有具体意见的用例改进技能。改进哲学：
-
-1. **从反馈泛化**：技能将来要服务无数没见过的 prompt，别为眼前的例子打过拟合补丁；顽固问题换思路比加约束划算。
-2. **保持精瘦**：读 transcript 而非只看产物，技能里让模型空转的部分直接砍。
-3. **解释为什么**：反馈再简短也去理解用户真正要什么，把这份理解传进指令；满屏 ALWAYS 是黄旗。
-4. **识别重复劳动**：几个测试的 subagent 各自写了相似脚本 = 该进 `scripts/` 的最强信号。
-
-改进后先跑 `node <技能目录>/run-tests.mjs` 确认自带测试全过（回归门，主观无测试的技能除外），并在 `references/design.md` 的**迭代记录**节追加一行（只追加不回改，与 history.json 同口径）：日期 / 改了什么一句 / 本轮 vs 上轮 won/lost/tie / 拆分建议结论（如有）。然后跑 `iteration-<N+1>/`（含 baseline），viewer 带 `--previous-workspace` 与 `--history`，循环直到用户满意/反馈全空/不再有实质进展。
+- 要在新版和旧版之间选择，跑 `with_skill` + `old_skill`。**修改前**按 `references/output-eval.md` 第 6.1 节保存旧版快照。没有可信旧版时说明限制，不用无技能组替代旧版。
+- 要判断技能是否带来增益，跑 `with_skill` + `without_skill`。只有两项决策同时存在或用户明确要求时才跑三组。
+- 主模型负责编写。需要模型参与测试时，按 `references/eval-models.md` 选较弱模型。各组固定模型、推理强度、输入、工具和权限，只改变被测技能。提前确定共同评分标准。全组满分时记录未证明增益，优先找真实失败案例。
+- 选定对照后，读 `references/output-eval.md` 第 6.1–6.7 节，按选定组执行、评分和汇总。把结果与限制写回迭代记录。每次修改后重新判断是否还需要对照。缺少必要证据时保留未验证状态。
 
 ---
 
 ## 触发评测（独立入口）
 
-description 是技能的主触发机制。技能做完后主动提议跑一轮；用户说「触发不准 / 和别的技能抢」时直接进这里。
+手动专用技能确认双开关均生效后，跳过触发评测。名字或语境触发的技能在首次验收、触发范围变化时检查应触发和不应触发的请求。出现漏触发、误触发、与相邻技能冲突或需要量化时，独立运行触发评测。
 
 完整流程读 `references/trigger-eval.md`——同宿主 subagent 探针、约 20 条题库的写法（正负样本按触发模式取材、含 near-miss）、
 分批并发纪律、防泄漏红线、`aggregate-trigger.mjs` 的分层统计与样本下限、description 迭代收敛，
@@ -260,11 +159,11 @@ subagent 前向测试是把技能当评测面：验证泛化，不是验证另�
 node scripts/package-skill.mjs <技能目录> [输出目录]
 ```
 
-打包前自动跑同一校验器，违规目录拒绝打包（退出码 1）；存在 `run-tests.mjs` 时还会自动执行技能自测，失败即拒绝打包（主观无测试的技能可省略该文件）。`run-tests.mjs`、`references/design.md`（设计依据）、`history.json`（输出评测成绩）、`output-evals.json`（输出评测题面与断言）、`trigger-evals.json`/`trigger-benchmark.json`（触发题库与成绩）都在技能根、随技能进包（评测产物不进），包消费者可追溯设计到验收的完整证据链。产出 `<技能名>.skill`——标准 zip 格式（STORE 不压缩），条目路径含技能目录名前缀，排除 `evals/`（技能目录根下）、`__pycache__/`、`node_modules/`、`*.pyc`、`.DS_Store`。可用任意 zip 工具或标准库核验内容。
+打包前自动校验，存在 `run-tests.mjs` 时自动执行。校验或自测失败就拒绝打包。已有的设计与评测记录随包分发。产出 `<技能名>.skill`，采用 ZIP STORE 格式，路径含技能目录名前缀。排除根下的 `evals/`、`__pycache__/`、`node_modules/`、`*.pyc`、`.DS_Store`。打包成功不代表通过晋级审核。
 
 ## 迭代依据的发现约定
 
-任何技能的迭代依据六件套住技能根，Creator（或任何 agent）按约定路径零配置发现，不需要中央索引：
+改动前先读设计与自测。再按本轮任务读取已有的输出或触发记录。缺少可选记录时，保留未知项。
 
 | 文件 | 角色 |
 | --- | --- |
@@ -276,25 +175,28 @@ node scripts/package-skill.mjs <技能目录> [输出目录]
 | `trigger-benchmark.json` | 触发评测指标史（`--persist` 沉淀） |
 | `eval-graders/`（可选） | 输出评测判罚口径（脚本化评分的场景族；版本化冻结，改动=新版本+断代登记，防尺子漂移破坏 pass 史可比性） |
 
-迭代能力的分布遵循**裁决：能力集中、证据随技能**——评测与迭代管线只在本技能（Creator）维护一份，技能目录不内嵌自迭代流程（防 N 份副本口径漂移、防污染 description 触发面）；技能只携带证据，clone 本仓库即同时拿到 Creator、全部技能与其完整迭代依据。git 记内容史（谁改了什么、何时），指标文件记成绩史（机器可读、viewer 可渲染），两者互补不重复。迭代一个陌生技能时，先按这六条路径把依据读齐再动手。
+评测脚本由 Creator 统一维护。各技能只保存自己的验收依据和实际产生的记录。
 
 ## 宿主与仓库约定
 
 在本仓库建技能、或技能需要读环境值（路径、凭据）时，读 `references/repo-conventions.md`：
 运行时与脚本约定、测试固化口径、评测沙箱位置、git 提交惯例，以及 `$SKILL_ENV` 族级解析链。
 零配置技能和别的宿主仓库都用不到这一节。
+
 ## 参考文件
 
 **按需读**（正文只留指针，读的时机写在指针那一行）：
 
-- `references/trigger-eval.md` — 触发评测全流程（独立入口：技能做完或触发不准时）
+- `references/output-eval.md` — 输出对照全流程 6.1–6.7（快照、分批、断言、计时、评分、聚合、结构审查与评审页；决定做对照时读）
+- `references/eval-models.md` — 评测模型、推理强度与宿主通道配置（需要模型执行测试、触发探针或评分时读）
+- `references/trigger-eval.md` — 触发评测全流程（需要量化或排查触发问题时）
 - `references/gate-rules.md` — quick-validate 的支持子集、键分诊阈值与全仓复扫（改校验器或想知道某写法为何被拦时）
 - `references/repo-conventions.md` — 本仓库运行时/测试/git 约定与 `$SKILL_ENV` 解析链（在本仓库建技能、或技能要读环境值时）
 - `references/writing-guide.md` — 技能写作方法论（渐进披露、自由度分级、description 写法、中文术语克制、防泄漏纪律）
 - `references/evidence.md` — 外部证据 replay/record/live、provider seam 与质量假设流程（题目含外部时变输入时读取）
 - `references/headless-trigger-fallback.md` — 无嵌套 Agent 工具时的单轮 headless 探针、安全凭据与残留扫描契约
 - `references/schemas.md` — 全部 JSON 契约（eval_metadata 含 ac 字段/grading/timing/benchmark/feedback/history.json/structure-review/触发评测三契约）
-- `references/design.md` — 本技能的意图、设计取舍和 AC-1…AC-22 验收依据
+- `references/design.md` — 本技能的意图、设计取舍和 AC-1…AC-29 验收依据
 - `agents/openai.yaml` — 技能列表 UI 元数据，字段值不含宿主路径
 - `agents/grader.md` — grader subagent 指令（评分哲学与 grading.json 契约）
 - `agents/analyzer.md` — 基准分析指令（analyst pass：找聚合看不见的模式）
@@ -303,4 +205,4 @@ node scripts/package-skill.mjs <技能目录> [输出目录]
 - `eval-viewer/` — generate-review.mjs（服务器与 --static 模式）+ viewer.html
 ---
 
-核心循环：意图 → 资源 → 脚手架 → 写作 → 校验 → 评测 → 反馈 → 触发 → 打包；每步产物落 workspace，用户可逐条质疑。
+交付时说明验证了哪些任务、结果如何、哪些判断还缺证据。

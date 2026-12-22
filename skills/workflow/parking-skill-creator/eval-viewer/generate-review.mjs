@@ -13,6 +13,7 @@ import { createReadStream, existsSync, realpathSync, statSync, readdirSync, read
 import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readJson, writeJson, writeText } from "../scripts/lib/jsonio.mjs";
+import { sortConfigNames } from "../scripts/lib/stats.mjs";
 
 const TEXT_EXTS = new Set([".txt", ".md", ".json", ".csv", ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx",
   ".yaml", ".yml", ".xml", ".html", ".css", ".sh", ".rb", ".go", ".rs", ".java", ".c", ".cpp", ".h", ".hpp", ".sql", ".r", ".toml", ".log"]);
@@ -80,7 +81,7 @@ export function scanIteration(iterDir, outputFile = embedFile) {
     if (metadata.evidence && typeof metadata.evidence === "object") entry.evidence = metadata.evidence;
     if (metadata.quality && typeof metadata.quality === "object") entry.quality = metadata.quality;
 
-    for (const cfgName of readdirSync(evalDir).sort()) {
+    for (const cfgName of sortConfigNames(readdirSync(evalDir))) {
       const cfgDir = join(evalDir, cfgName);
       if (!isDir(cfgDir)) continue;
       const runNames = readdirSync(cfgDir).filter((n) => /^run-\d+$/.test(n)).sort();

@@ -12,7 +12,7 @@
 import { existsSync, readdirSync, statSync, renameSync, readFileSync } from "node:fs";
 import { join, basename, dirname, isAbsolute, resolve } from "node:path";
 import { readJson, writeJson, writeText } from "./lib/jsonio.mjs";
-import { calcStats, round4 } from "./lib/stats.mjs";
+import { calcStats, round4, sortConfigNames } from "./lib/stats.mjs";
 import { auditGateDigests, sha256Json, validateReplayAudit } from "./lib/evidence.mjs";
 import { buildQualityVerdict, harnessDigest, summarizeEvidence } from "./lib/quality.mjs";
 
@@ -171,13 +171,13 @@ function byRunNumber(a, b) {
   return parseInt(a.split("-")[1], 10) - parseInt(b.split("-")[1], 10);
 }
 
-/** 契约 4 口径：configs 统计 + delta（第一个配置 − 第二个配置；字母序 with_skill 在前） */
+/** 优先比较新版与旧版。没有标准组名时沿用字母序。 */
 export function buildBenchmark(iterDir, skillName = "") {
   const warnings = [];
   const loaded = loadIteration(iterDir, warnings);
   if (loaded.error) return loaded;
 
-  const configNames = Object.keys(loaded.configs).sort();
+  const configNames = sortConfigNames(Object.keys(loaded.configs));
   const configsOut = {};
   const emptyStats = () => ({ mean: null, stddev: null, min: null, max: null });
   for (const cfg of configNames) {
@@ -233,6 +233,7 @@ export function buildBenchmark(iterDir, skillName = "") {
     iteration: basename(resolve(iterDir)),
     skill_name: skillName || "",
     configs: configsOut,
+    delta_configs: configNames.length >= 2 ? configNames.slice(0, 2) : [],
     delta,
     evals: loaded.evals.map((e) => e.name),
     warnings,
@@ -253,12 +254,14 @@ export function buildBenchmark(iterDir, skillName = "") {
 export function renderMarkdown(benchmark) {
   const cfgNames = Object.keys(benchmark.configs);
   const label = (c) => c.replace(/_/g, " ");
+  const pair = benchmark.delta_configs ?? cfgNames.slice(0, 2);
+  const deltaLabel = pair.length === 2 ? "delta (" + pair.join(" − ") + ")" : "delta";
   const lines = [
     `# Skill Benchmark: ${benchmark.skill_name || "(未命名)"} · ${benchmark.iteration}`,
     "",
     `Evals: ${benchmark.evals.join(", ")}`,
     "",
-    "| 指标 | " + cfgNames.map(label).join(" | ") + " | delta |",
+    "| 指标 | " + cfgNames.map(label).join(" | ") + " | " + deltaLabel + " |",
     "|--------|" + cfgNames.map(() => "------------").join("|") + "|-------|",
   ];
 
@@ -898,7 +901,7 @@ for (const c of cfgNames) {
 if (cfgNames.length >= 2) {
   const d = b.delta;
   console.log(
-    `  delta           ${(d.pass_rate >= 0 ? "+" : "") + d.pass_rate.toFixed(2)}` +
+    `  delta (${b.delta_configs.join(" − ")})    ${(d.pass_rate >= 0 ? "+" : "") + d.pass_rate.toFixed(2)}` +
     `        ${d.time_ms === null ? "未测量" : (d.time_ms >= 0 ? "+" : "") + (d.time_ms / 1000).toFixed(1) + "s"}` +
     `        ${d.tokens === null ? "未测量" : (d.tokens >= 0 ? "+" : "") + (d.tokens / 1000).toFixed(1) + "k"}`
   );

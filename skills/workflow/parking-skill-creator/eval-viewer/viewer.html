@@ -836,7 +836,8 @@
 
       // Config badge（v2 动态 config 名：主配置=第一个 config，基线=含 without/old 或非首个）
       const badge = document.getElementById("config-badge");
-      const isBaseline = /without|old|baseline/.test(run.config) || run.config !== CONFIG_ORDER[0];
+      const primary = CONFIG_ORDER.includes("with_skill") ? "with_skill" : CONFIG_ORDER[0];
+      const isBaseline = run.config !== primary;
       badge.textContent = run.config.replace(/_/g, " ");
       badge.className = "config-badge " + (isBaseline ? "config-baseline" : "config-primary");
       badge.style.display = "inline-block";
@@ -1366,7 +1367,7 @@
       html += '<table class="benchmark-table">';
 
       function fmtStat(stat, pct) {
-        if (!stat) return "—";
+        if (stat?.mean == null || stat.stddev == null) return "—";
         const suffix = pct ? "%" : "";
         const m = pct ? (stat.mean * 100).toFixed(0) : stat.mean >= 10000 ? Math.round(stat.mean).toLocaleString() : stat.mean.toFixed(1);
         const s = pct ? (stat.stddev * 100).toFixed(0) : stat.stddev >= 10000 ? Math.round(stat.stddev).toLocaleString() : stat.stddev.toFixed(1);
@@ -1375,7 +1376,7 @@
 
       // time_ms 统一按秒展示（与 delta 单位一致）
       function fmtTimeStat(stat) {
-        if (!stat) return "—";
+        if (stat?.mean == null || stat.stddev == null) return "—";
         return (stat.mean / 1000).toFixed(1) + "s ± " + (stat.stddev / 1000).toFixed(1) + "s";
       }
 
@@ -1388,12 +1389,14 @@
       }
 
       const configs = Object.keys(summary);
-      html += "<thead><tr><th>Metric</th>" + configs.map(c => "<th>" + escapeHtml(c.replace(/_/g, " ")) + "</th>").join("") + "<th>Delta</th></tr></thead>";
+      const pair = data.delta_configs ?? configs.slice(0, 2);
+      const deltaLabel = pair.length === 2 ? "Delta (" + escapeHtml(pair.join(" − ")) + ")" : "Delta";
+      html += "<thead><tr><th>Metric</th>" + configs.map(c => "<th>" + escapeHtml(c.replace(/_/g, " ")) + "</th>").join("") + "<th>" + deltaLabel + "</th></tr></thead>";
       html += "<tbody>";
 
       const delta = data.delta || {};
 
-      // 数据行逐 gate 输出全部配置列（任意 gate 数都对齐）；delta 仍 = 字母序前两配置之差
+      // 数据行逐 gate 输出全部配置列（任意 gate 数都对齐）
       html += "<tr><td><strong>Pass Rate</strong></td>";
       for (const c of configs) html += "<td>" + fmtStat((summary[c] || {}).pass_rate, true) + "</td>";
       html += deltaCell(delta.pass_rate, v => (v * 100).toFixed(0) + " pct", false) + "</tr>";
@@ -1439,7 +1442,8 @@
           for (let ci = 0; ci < cfgNames.length; ci++) {
             const cfg = cfgNames[ci];
             const runs = ev.configs[cfg];
-            const rowClass = ci === 0 ? "benchmark-row-with" : "benchmark-row-without";
+            const primary = cfgNames.includes("with_skill") ? "with_skill" : cfgNames[0];
+            const rowClass = cfg === primary ? "benchmark-row-with" : "benchmark-row-without";
 
             for (const r of runs) {
               const s = gradingSummary(r.grading);

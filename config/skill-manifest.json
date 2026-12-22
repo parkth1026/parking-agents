@@ -1278,6 +1278,7 @@
     "references/evidence.md",
     "references/gate-rules.md",
     "references/headless-trigger-fallback.md",
+    "references/output-eval.md",
     "references/repo-conventions.md",
     "references/schemas.md",
     "references/trigger-eval.md",

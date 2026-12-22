@@ -3,6 +3,7 @@
 // 惯例：check() 计数器 + 黑盒执行（execFileSync 跑脚本再比对输出），退出码 0=全过/1=有失败；
 //       夹具全部建在系统临时目录——本测试自身不能在技能扫描根下留下任何 SKILL.md。
 import { execFileSync, spawnSync } from "node:child_process";
+import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -76,6 +77,25 @@ check("UI default prompt 保持中文且保留 skill name contract", creatorInte
 check("parking-skill-creator 自身 description 保持中文优先", creatorDescription.length < 450
   && ["with_skill/without_skill", "description", "subagent", ".skill", "Node"].every((s) => creatorDescription.includes(s))
   && !creatorDescription.includes("with/without"));
+
+const outputGuidePath = join(CREATOR_DIR, "references", "output-eval.md");
+const outputGuide = existsSync(outputGuidePath) ? readFileSync(outputGuidePath, "utf8") : "";
+const acceptance = creatorDoc.split("## 第 6 步")[1]?.split("## 触发评测")[0] ?? "";
+const refSection = creatorDoc.split("## 参考文件")[1] ?? "";
+const referencedDocs = [...new Set([...creatorDoc.matchAll(/references\/[\w.-]+\.md/g)].map((m) => m[0]))];
+const listedPaths = [...refSection.matchAll(/^- `([^`]+)`/gm)].map((m) => m[1]);
+check("SKILL.md 正文引用的所有 references 文档均登记在参考文件清单且文件存在",
+  referencedDocs.length > 0
+  && referencedDocs.every((rel) => refSection.includes("`" + rel + "`") && existsSync(join(CREATOR_DIR, rel))));
+check("SKILL.md 参考文件清单中的全部本地路径真实存在",
+  listedPaths.length > 0 && listedPaths.every((rel) => existsSync(join(CREATOR_DIR, rel))));
+check("第 6 步将重型对照步骤下沉至独立的 references/output-eval.md",
+  acceptance.includes("references/output-eval.md")
+  && acceptance.includes("references/eval-models.md")
+  && !creatorDoc.includes("plan-eval-batches.mjs")
+  && ["snapshot-skill.mjs", "plan-eval-batches.mjs", "aggregate-benchmark.mjs", "## 6.7"].every((item) => outputGuide.includes(item)));
+check("references/eval-models.md 保持单一职责，不承载 6.1–6.7 输出对照流程",
+  !readFileSync(join(CREATOR_DIR, "references", "eval-models.md"), "utf8").includes("## 输出对照流程"));
 
 // ---- 无嵌套 Agent·headless 触发探针 fallback ----
 console.log("headless 触发探针 fallback：");
@@ -446,6 +466,8 @@ try {
   check("生成 agents/openai.yaml", exists(join(genDir, "agents", "openai.yaml")));
   const design = readFileSync(join(genDir, "references", "design.md"), "utf8");
   check("design.md 四节齐全且验收编号 AC-N", ["## 意图与触发场景", "## 设计取舍", "## 验收条件", "## 迭代记录", "AC-1"].every((s) => design.includes(s)));
+  check("迭代模板可直接记录验收，无须虚构对照结果", design.includes("验收结果与证据")
+    && design.includes("未验证项") && !design.includes("won/lost/tie"));
   const interfaceYaml = readFileSync(join(genDir, "agents", "openai.yaml"), "utf8");
   check("openai.yaml 含三项 interface 元数据", ["display_name:", "short_description:", "default_prompt:", "$demo-gen"].every((s) => interfaceYaml.includes(s)));
   check("openai.yaml display_name 与技能名一致", interfaceYaml.includes('display_name: "demo-gen"'));
@@ -949,6 +971,49 @@ try {
     && normal.benchmark.configs.without_skill.tokens.mean === 180
     && normal.benchmark.delta.time_ms === 200
     && normal.benchmark.delta.tokens === 20);
+
+  for (const includeWithout of [false, true]) {
+    const iter = join(timingTestRoot, includeWithout ? "three" : "versions", "iteration-1");
+    const sample = join(timingFixtureRoot, "normal", "iteration-1", "eval-timing");
+    for (const group of ["with_skill", "old_skill", ...(includeWithout ? ["without_skill"] : [])]) {
+      cpSync(join(sample, group === "old_skill" ? "without_skill" : "with_skill"), join(iter, "eval-timing", group), { recursive: true });
+    }
+    const result = runFile("aggregate-benchmark.mjs", [iter]);
+    const report = JSON.parse(readFileSync(join(iter, "benchmark.json"), "utf8"));
+    check(`新旧对照（含无技能组=${includeWithout}）按新版减旧版报告通过率和开销`,
+      result.code === 0 && report.delta_configs.join(",") === "with_skill,old_skill"
+      && report.delta.pass_rate === 1 && report.delta.time_ms === 200 && report.delta.tokens === 20
+      && readFileSync(join(iter, "benchmark.md"), "utf8").includes("with_skill − old_skill"));
+    if (!includeWithout) {
+      const staticHtmlPath = join(timingTestRoot, "versions-review.html");
+      const gen = runNode(join(CREATOR_DIR, "eval-viewer", "generate-review.mjs"), [iter, "--static", staticHtmlPath, "--no-open"]);
+      const html = gen.code === 0 && existsSync(staticHtmlPath) ? readFileSync(staticHtmlPath, "utf8") : "";
+      const embeddedMatch = html.match(/const EMBEDDED_DATA = (\{[\s\S]*?\});/);
+      const embedded = embeddedMatch ? JSON.parse(embeddedMatch[1]) : null;
+      const evalCfgOrder = embedded?.evals?.[0] ? Object.keys(embedded.evals[0].configs) : [];
+      const benchCfgOrder = embedded?.benchmark ? Object.keys(embedded.benchmark.configs) : [];
+      check("评审页生成端到端保持 Summary 与 Per-Eval 配置列序一致（with_skill 在 old_skill 前）",
+        gen.code === 0
+        && evalCfgOrder.join(",") === "with_skill,old_skill"
+        && benchCfgOrder.join(",") === "with_skill,old_skill");
+    }
+  }
+
+  const viewerSource = readFileSync(join(CREATOR_DIR, "eval-viewer", "viewer.html"), "utf8");
+  const render = viewerSource.match(/function renderBenchmark\(\) \{[\s\S]*?\n    \}/)[0];
+  for (const legacy of [false, true]) {
+    const configs = { old_skill: allNull.benchmark.configs.without_skill, with_skill: allNull.benchmark.configs.with_skill };
+    const benchmark = { configs, delta: { pass_rate: legacy ? -1 : 1 } };
+    if (!legacy) benchmark.delta_configs = ["with_skill", "old_skill"];
+    const panel = { style: {} };
+    runInNewContext(render + "; renderBenchmark()", {
+      CONFIG_ORDER: Object.keys(configs), EMBEDDED_DATA: { benchmark }, escapeHtml: String,
+      document: { getElementById: () => panel },
+    });
+    check(`评审页保留差值方向且不把缺失计时显示为零（历史报告=${legacy}）`,
+      panel.innerHTML.includes(legacy ? "old_skill − with_skill" : "with_skill − old_skill")
+      && panel.innerHTML.includes(legacy ? "-100 pct" : "+100 pct") && !panel.innerHTML.includes("0.0s"));
+  }
 
   const missing = aggregateFixture("missing-file");
   check("timing 文件缺失: 与 null 同样显式诊断", missing.result.code === 0

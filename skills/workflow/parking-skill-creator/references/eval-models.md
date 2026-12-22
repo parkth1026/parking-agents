@@ -1,23 +1,17 @@
 # 评测模型、强度与成本控制
 
+只在需要模型执行测试、触发探针或评分时读本文件。输出对照操作流程见 `references/output-eval.md`。路径和命令以 Creator 技能目录为基准。
+
 模型与 `reasoning effort (推理强度)` 是评测 harness (执行环境) 的一部分。Creator 随包携带 `eval-profiles.json`，新机器默认解析 `economy`，不要求用户配置；每轮把结果写成 `eval-profile.resolved.json`。任何解析失败都停止，不静默继承高级模型。
 
 ## 推荐策略
 
-默认 profile 等价于：
+主模型负责编写。默认用较弱模型执行测试、触发探针与评分。实际模型和推理强度以 `eval-profiles.json` 的解析结果为准。
 
-```json
-{
-  "execution": { "model": "<低成本模型>", "effort": "low" },
-  "trigger": { "model": "<低成本模型>", "effort": "low" },
-  "grader": { "model": "<平衡模型>", "effort": "medium" }
-}
-```
-
-- 同一 eval 的 `with_skill`、`old_skill`、`without_skill` 必须使用完全相同的 host/model/effort；否则 delta 同时包含模型差异，不能归因给 skill。
+- 同一用例所选各组必须使用相同的 host/model/effort。
 - 回归轮用 `economy`；需要复现当前用户模型时显式用 `representative`；`strict` 必须给目标模型，不自动选择昂贵模型。
 - 自然语言的「严格测试」表示提高验收强度，直接用默认模型运行正反例和回归。只有指定 `strict` 模型配置时才需要目标模型。模型不可用时记录阻塞，继续能独立完成的本地检查。
-- grader 可以比执行臂高一档，但 grader 配置不参与执行臂 delta；固定同一 grader profile 才能跨轮比较。
+- 固定同一 grader profile 才能跨轮比较。
 - 先限制并发，再限制每个 run 的 turns/budget；并发只缩短墙钟时间，不降低总 token。
 
 ## Codex Desktop / CLI
