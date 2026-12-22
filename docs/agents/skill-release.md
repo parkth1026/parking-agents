@@ -2,26 +2,35 @@
 
 新技能在 `.agents/skills/` 孵化（项目级加载即可用，不参与安装）；`skills/` 是唯一安装源，分类即顶层目录（`deprecated`、`in-progress` 是生命周期分类，默认不被安装）。晋级包含 `git mv` 与登记两步。`config/skill-manifest.json` 是从 Git index（Git 索引）派生的发布清单，由 `scripts/build-skill-manifest.mjs` 根据 `git ls-files --cached` 生成，未跟踪文件不会被写入；`config/catalog.json` 是人工策展配置，定义套装与业务分类归属，脚本不会自动猜测分类。`node scripts/check-skill-registration.mjs` 与 `pre-commit` 会拦截漏登记。
 
-## 门槛
+## 晋级条件
 
-晋级门槛不变：**评测五件套齐全 + 最新一轮 `run-tests.mjs` 退出码为 0（绿）**。
+晋级前核对两件事。当前版本的 `run-tests.mjs` 必须退出 0。审核人还要依据 `references/design.md` 的验收条件，确认真实任务的结果满足交付要求。
 
-五件套固定为：`trigger-evals.json`、`output-evals.json`、`run-tests.mjs`、`trigger-benchmark.json`、`history.json`。仓库不设通过率数字门槛；每个技能自己的 `run-tests.mjs` 是唯一判定尺子。
+- 脚本或工具类技能在 `run-tests.mjs` 中测试输入、输出、边界和异常。
+- 纯指令或规范类技能在 `run-tests.mjs` 中只检查结构契约（如 frontmatter、引用路径存在、模板字段和已知错误回归），不对散文措辞做字面匹配。
+- 只检查技能文件存在、名称正确的脚手架测试不能证明任务完成。
 
-**浏览器会话类例外**（核心循环依赖宿主浏览器、浏览器单会话且仅主 agent 可控，如 use-deepseek）：subagent 并行评测臂架构上不可行，五件套不适用。替代门槛为：`run-tests.mjs` 绿 + `references/design.md` 迭代记录中有一次带会话链接的实机冒烟记录（发送→等待生成完成→读回全文→转录落盘）。日后设计出可行的触发/输出评测口径时，回到五件套要求。
+### 按任务核验证据
 
-**手动专用类例外**（双开关硬关、仅用户显式 `/命令` 调用，如 ambitious）：无自动触发面，触发评测没有对象，`trigger-evals.json`/`trigger-benchmark.json` 不适用。替代门槛为：`run-tests.mjs` 绿 + 输出评测两件已沉淀（`output-evals.json`、`history.json`，断言引用 design.md 的 AC 编号）。若日后技能改为可自动触发，回到五件套要求。
+1. 选一个能代表用途的真实任务，逐条检查本次承诺的验收条件。脚本可用真实输入和预期输出固化测试。工作流要检查关键步骤、异常处理和最终产物。规范或偏好要回放已知错误。分析、判断和创作要保留样例与评审结论。已有测试能证明的结果可直接引用。
+2. 在 `references/design.md` 的迭代记录写明版本或日期、验收编号、输入或复现命令、实际结果、证据位置和未验证项。依赖宿主浏览器的单会话技能保留实机记录和会话链接，覆盖发送、等待、读回全文与转录落盘。模拟结果不能代替实机证据。
+3. 核对触发范围。名字或语境触发的技能检查应触发和不应触发的请求。发现冲突或要量化准确率时，独立运行触发评测。手动专用技能逐项核对 `disable-model-invocation: true` 和 `allow_implicit_invocation: false`。两个开关都生效才免做自动触发检查。
+4. 若承诺提升模型能力，按 [Creator 第 6 步](../../skills/workflow/parking-skill-creator/SKILL.md#第-6-步按决策验收)比较有技能和无技能的结果。需要选择版本时比较新版和旧版。只有同时要回答两个问题或用户明确要求时才跑三组。普通验收和缺陷回归不要求对照。
+
+按实际运行保存记录。输出对照保留 `output-evals.json` 和 `history.json`，触发评测保留 `trigger-evals.json` 和 `trigger-benchmark.json`。未运行的评测不补空文件。保留既有历史，区分旧成绩与本次证据。
+
+**任一交付条件失败或缺少必要证据时，暂停晋级。** 仓库不设统一通过率。对照平局不能证明增益。若增益是交付条件，须补充能检验该条件的任务和结果。
 
 ## 步骤
 
 1. **孵化**：技能目录建在 `.agents/skills/<技能名>/`，项目级加载即可试用。
-2. **过门槛**：确认五件套齐全，并真实跑一轮：
+2. **验收**。先对当前版本执行自测。
 
    ```bash
    npm run evals -- --skill <技能名>
    ```
 
-   `run-tests.mjs` 退出码不是 0 就先修技能或评测。
+   命令只执行自测并列出可选记录。自测缺失或失败时返回非零。自测通过后，按上文核验任务结果。两项都通过才能继续。
 3. **晋级**：选一个分类（`skills/` 顶层目录名），移动整个技能目录：
 
    ```bash
