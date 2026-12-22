@@ -114,7 +114,8 @@ node "$HOME/.agents/skills/rdm-cli/scripts/rdm-bridge.mjs" resolve --query "<关
 ## 安全、剪贴板与备份边界
 
 - **密码零落盘。** 代理不得代输密码，不得把密码写入命令行参数、文件或日志。CLI 的 `connect link --apply` 与 `connect repair --apply` 只能由用户在自己的交互终端向 OpenSSH 原生提示输入密码。网页路径仅在 `/api/pair/link` 与 `/api/hosts/{alias}/repair`（`apply:true`）请求体接收用户输入：先确认 TCP 连通（端口未通立即中止，不触发 askpass），再用 `ssh-keyscan` 预写 `known_hosts`，最后经 `127.0.0.1` 一次性内存令牌接口驱动 `SSH_ASKPASS`（配 `StrictHostKeyChecking=yes` 与 `SSH_ASKPASS_REQUIRE=force`）。密码全程留在内存，用后清零。
-- **剪贴板防泄露与防死锁。** 复制动作一律由后端执行。引导命令写入 `CanIncludeInClipboardHistory=0` 与 `CanUploadToCloudClipboard=0`（不进剪贴板历史与云同步；Windows 单行双壳引导命令少于 2000 字符，防止 Win10 PSReadLine 崩溃）。完成页连接命令 `ssh <别名>` 由独立短命子进程写入 `ExcludeClipboardContentFromMonitorProcessing`，驱逐远程桌面（RDM、`mstsc`）延迟渲染句柄以防跨端剪贴板死锁。剪贴板被其他进程占用时返回占用进程名并回退手动复制框。
+- **剪贴板防泄露与防死锁。** 复制动作一律由后端执行。引导命令写入 `CanIncludeInClipboardHistory=0` 与 `CanUploadToCloudClipboard=0`（不进剪贴板历史与云同步；Windows 单行双壳引导命令少于 2000 字符，防止 Win10 PSReadLine 崩溃）。完成页连接命令 `ssh <别名>` 由独立短命子进程写入 `ExcludeClipboardContentFromMonitorProcessing`，驱逐远程桌面（RDM、`mstsc`）延迟渲染句柄以防跨端剪贴板死锁。引导命令和连接命令复制失败时，网页显示手动复制框。
+- **网页复制状态。** `POST /api/clipboard` 成功仍返回 `{"ok":true}`。失败时保留 `ok:false`、`message` 和可选的 `process`，增加 `reason`。占用为 `busy`，超时为 `timeout`，其他失败为 `failed`。只有占用时才提示检查多个远程工具的同步设置。配对成功后的自动复制在 `Meta.clipboard` 返回 `written` 或上述失败原因。复制失败不改变配对结果。
 - **配置与备份边界。** 别名支持中文、字母、数字、`_`、`-`、`.`（1 至 63 字符，首字符非 `-`）。改写 `~/.ssh/config` 保留原换行符与 UTF-8 无 BOM，未经 `adopt` 不改手写条目。每次 `--apply` 改本机文件前写入含原始字节、权限或 DACL、SHA256 与变更摘要的 v2 备份。`restore` 仅恢复备份记录的文件与该次新建的防火墙规则，不是操作系统完整回滚（不卸载系统组件、不回退服务安装状态）。程序不重建主机密钥、不改默认 Shell、不跨账号提权。
 
 ## 构建、自动化测试与真机验收

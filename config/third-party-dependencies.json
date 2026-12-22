@@ -54,8 +54,8 @@
       "tag": null
     },
     "ssh-easy-link": {
-      "commit": "695afa663c2aa464f6c2671cc9eb6255bd73ee2c",
-      "tag": "skill-v0.3.0"
+      "commit": "05e6865df3b8d235475dcf6eda32e391ed776f5b",
+      "tag": null
     }
   },
   "dependencies": [

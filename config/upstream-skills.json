@@ -313,8 +313,7 @@
       "url": "https://github.com/parkth1026/ssh-easy-link.git",
       "subdir": ".",
       "paths": ["SKILL.md", "docs/real-machine-checklist.md", "dist/ssh-easy-link.exe", "dist/ssh-easy-link-linux-x64", "dist/ssh-easy-link-darwin-arm64", "LICENSE"],
-      "ref": "695afa663c2aa464f6c2671cc9eb6255bd73ee2c",
-      "tagPattern": "skill-v*",
+      "ref": "05e6865df3b8d235475dcf6eda32e391ed776f5b",
       "skillsRoot": ".",
       "archive": false,
       "target": "skills/third-party/ssh-easy-link",
@@ -322,9 +321,9 @@
         "repair": "Local web API route example /api/hosts/{alias}/repair in security section, not a slash command"
       },
       "limitations": [
-        "Locked to skill-package tag skill-v0.3.0: the tag line whose tree root is the skill itself (SKILL.md, dist binaries, docs, LICENSE). Upstream rewrote its history on 2026-12-15 and the earlier v3.0.0 commit is no longer reachable; the default branch carries only Go sources with dist/ ignored, so the CLI and the skill can only be taken together from skill-v* tags. Archive is disabled to avoid duplicating 26.25 MiB of prebuilt single-file binaries in third-party/upstream/.",
+        "Tracks a snapshot commit on refs/heads/skill-release whose tree root is the skill itself (SKILL.md, dist binaries, docs, LICENSE). This snapshot was built from main@5395517 with the upstream's own `node scripts/run/dist-skill.mjs` in a clean checkout of main: no tag, no GitHub Release, main untouched. main itself carries only Go sources with dist/ ignored, so the CLI and the skill can only be taken together from skill-release. To update: rebuild the snapshot from the new main head, push skill-release, then bump ref. Archive is disabled to avoid duplicating about 26.5 MiB of prebuilt single-file binaries in third-party/upstream/.",
         "Ships prebuilt single-file binaries for Windows x64 (dist/ssh-easy-link.exe), Linux x64 (dist/ssh-easy-link-linux-x64), and macOS arm64 (dist/ssh-easy-link-darwin-arm64); requires system OpenSSH client (and sshd on Windows/Linux accept hosts).",
-        "status cannot rank skill-vX.Y.Z tags: its semver matcher accepts only @ or / before the version, so latestTag is reported as null for this source. Check `git ls-remote --tags https://github.com/parkth1026/ssh-easy-link.git 'skill-v*'` before an upgrade."
+        "status cannot track this source: it ranks tags, and the lock is a branch commit. Before an update compare main's head with the commit named above (`git ls-remote https://github.com/parkth1026/ssh-easy-link.git refs/heads/main refs/heads/skill-release`)."
       ]
     }
   }

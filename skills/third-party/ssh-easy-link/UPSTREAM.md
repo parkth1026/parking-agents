@@ -1,8 +1,8 @@
 # ssh-easy-link 上游版本
 
-- 版本：skill-v0.3.0
-- commit：695afa663c2aa464f6c2671cc9eb6255bd73ee2c
-- commit 日期：2026-12-15T00:15:18+08:00
+- 版本：commit 05e6865df3b8d235475dcf6eda32e391ed776f5b
+- commit：05e6865df3b8d235475dcf6eda32e391ed776f5b
+- commit 日期：2026-12-23T03:25:06+08:00
 - 仓库：https://github.com/parkth1026/ssh-easy-link
 - 同步范围：. + SKILL.md + docs/real-machine-checklist.md + dist/ssh-easy-link.exe + dist/ssh-easy-link-linux-x64 + dist/ssh-easy-link-darwin-arm64 + LICENSE
 
