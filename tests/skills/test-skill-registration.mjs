@@ -207,6 +207,28 @@ test("registerSkill: 未跟踪新技能写入 catalog 与 manifest，二次运�
   );
 });
 
+test("registerSkill: Git 忽略的文件不写入 manifest，暂存技能目录后工作区与暂存区门禁都通过", (t) => {
+  const root = makeRepo(t);
+  writeTree(root, {
+    "skills/pub/gamma/SKILL.md": "---\nname: gamma\ndescription: gamma demo\n---\ngamma\n",
+    "skills/pub/gamma/.gitignore": "node_modules/\ndist/\n",
+    "skills/pub/gamma/references/guide.md": "guide\n",
+    "skills/pub/gamma/node_modules/vendor/index.js": "module.exports = {};\n",
+    "skills/pub/gamma/dist/page.html": "<!doctype html>\n",
+  });
+
+  const res = registerSkill({ root, name: "gamma", category: "extra" });
+  assert.deepEqual(res.files, [".gitignore", "SKILL.md", "references/guide.md"]);
+  assert.equal(res.fileCount, 3);
+  assert.deepEqual(readJson(root, "config/skill-manifest.json")["skills/pub/gamma"], res.files);
+
+  runGit(root, ["add", "skills/pub/gamma", "config/catalog.json", "config/skill-manifest.json"]);
+  const staged = runCli(checkCli, ["--staged", "--root", root]);
+  assert.equal(staged.status, 0, `${staged.stdout}\n${staged.stderr}`);
+  const work = runCli(checkCli, ["--root", root]);
+  assert.equal(work.status, 0, `${work.stdout}\n${work.stderr}`);
+});
+
 test("register-skill CLI: --suite 可用、打印下一步暂存命令、参数错误退出 2", (t) => {
   const root = makeRepo(t);
   writeTree(root, { "skills/pub/delta/SKILL.md": "---\nname: delta\n---\ndelta\n" });

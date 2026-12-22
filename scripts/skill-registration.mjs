@@ -12,7 +12,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -242,23 +241,26 @@ export function validateCatalogAssignments(catalog, skills) {
   return problems;
 }
 
-/** 递归收集技能目录内普通文件相对路径，UTF-8 排序；拒绝符号链接与非法路径。 */
-export function collectSkillFiles(skillDir) {
+/**
+ * 列出技能目录内 Git 会发布的文件：已跟踪 ∪ 未跟踪且未被忽略。
+ * 返回相对技能目录的 POSIX 路径，UTF-8 排序；拒绝符号链接与非法路径。
+ * 与 build-skill-manifest.mjs 同源：对技能目录执行 git add 之后，
+ * 这里的结果与 Git 索引派生的清单逐项相同；被 .gitignore 忽略的目录（如 node_modules/）不会混入。
+ */
+function publishableSkillFiles(rootAbs, skillDir) {
+  const prefix = `${skillDir}/`;
+  const out = runGit(rootAbs, [
+    "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", skillDir,
+  ]);
   const files = [];
-  const walk = (absDir, relPrefix) => {
-    const entries = readdirSync(absDir, { withFileTypes: true });
-    for (const entry of entries) {
-      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (!safePath(rel)) throw new Error(`技能目录包含非法文件路径: ${rel}`);
-      const abs = join(absDir, entry.name);
-      const st = lstatSync(abs);
-      if (st.isSymbolicLink()) throw new Error(`技能目录不允许符号链接: ${rel}`);
-      if (st.isDirectory()) walk(abs, rel);
-      else if (st.isFile()) files.push(rel);
-      else throw new Error(`技能目录包含非普通文件: ${rel}`);
-    }
-  };
-  walk(skillDir, "");
+  for (const path of out.split("\0")) {
+    if (!path) continue;
+    const rel = path.replace(/\\/g, "/").slice(prefix.length);
+    if (!safePath(rel)) throw new Error(`技能目录包含非法文件路径: ${rel}`);
+    const st = lstatSync(join(rootAbs, ...path.split("/")), { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) throw new Error(`技能目录不允许符号链接: ${rel}`);
+    files.push(rel);
+  }
   files.sort(byUtf8);
   if (!files.includes("SKILL.md")) {
     throw new Error(`技能目录缺少 SKILL.md: ${skillDir}`);
@@ -282,8 +284,8 @@ function writeJsonFilesAtomically(entries) {
 }
 
 /**
- * 把 skills/ 下的新技能登记到 catalog 的 category 或 suite，并把磁盘文件
- * 清单合并进 manifest。不猜测分类，不执行 git add，不修改技能内容。
+ * 把 skills/ 下的新技能登记到 catalog 的 category 或 suite，并把 Git 可发布
+ * 文件清单合并进 manifest。不猜测分类，不执行 git add，不修改技能内容。
  */
 export function registerSkill({ root = repoRoot, name, category, suite } = {}) {
   const rootAbs = resolve(root);
@@ -370,8 +372,7 @@ export function registerSkill({ root = repoRoot, name, category, suite } = {}) {
   const added = owners.length === 0;
   if (added) group.skills.push(skillName);
 
-  const skillDirAbs = join(rootAbs, ...skill.dir.split("/"));
-  const files = collectSkillFiles(skillDirAbs);
+  const files = publishableSkillFiles(rootAbs, skill.dir);
   const nextManifest = { ...manifest, [skill.dir]: files };
   const sortedManifest = {};
   for (const key of Object.keys(nextManifest).sort(byUtf8)) {

@@ -102,6 +102,9 @@ for (const skill of skills) {
 
 // A directory that holds SKILL.md must never be descended into: a SKILL.md below
 // another skill is invisible to discovery, whatever its depth.
+// node_modules/ is third-party code, never skill content: package-skill.mjs excludes
+// it the same way, and vendor packages (e.g. playwright-core) ship their own SKILL.md.
+const NOT_SKILL_CONTENT = new Set(["node_modules"]);
 function findNestedSkillFiles(dir, insideSkill = false) {
 	const found = [];
 	const entries = readdirSync(dir, { withFileTypes: true });
@@ -109,6 +112,7 @@ function findNestedSkillFiles(dir, insideSkill = false) {
 	for (const e of entries) {
 		const p = join(dir, e.name);
 		if (e.isDirectory()) {
+			if (NOT_SKILL_CONTENT.has(e.name)) continue;
 			found.push(...findNestedSkillFiles(p, insideSkill || holdsSkill));
 		} else if (e.name === "SKILL.md" && insideSkill) {
 			found.push(p);
