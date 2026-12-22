@@ -248,6 +248,33 @@ describe("AC-3 scenarios", () => {
     assert.equal(planInstall({ targetRoot: hosts.hostA, skill }).action, "blocked");
   });
 
+  test("1c bytecode caches written by a running skill do not block updates; a shipped .pyc stays managed", () => {
+    const skill = makeSkill("pycache", { "scripts/run.py": "print(1)\n", "vendor/legacy.pyc": "shipped\n" });
+    for (const host of ["hostA", "hostB"]) {
+      installSkill({ hosts, host, skill });
+      writeTree(installedDir(host, "pycache"), { "scripts/__pycache__/run.cpython-314.pyc": "cache", "scripts/old.pyc": "cache" });
+    }
+    assert.deepEqual(stateOf("hostA", skill).localChanges, { added: [], modified: [], missing: [] });
+    assert.equal(stateOf("hostA", skill).state, "synced");
+
+    writeTree(skill.dir, { "scripts/run.py": "print(2)\n" });
+    assert.equal(installSkill({ hosts, host: "hostA", skill, mode: "update" }).action, "updated");
+    assert.equal(readFileSync(join(installedDir("hostA", "pycache"), "scripts/run.py"), "utf8"), "print(2)\n");
+
+    // The copy already holds the newer source (synced by hand); only the receipt is stale.
+    writeTree(installedDir("hostB", "pycache"), { "scripts/run.py": "print(2)\n" });
+    assert.equal(stateOf("hostB", skill).state, "receipt-pending");
+    assert.equal(planInstall({ targetRoot: hosts.hostB, skill }).action, "blocked");
+    const plan = planInstall({ targetRoot: hosts.hostB, skill, mode: "refresh" });
+    assert.equal(plan.action, "refresh");
+    assert.equal(installSkill({ targetRoot: hosts.hostB, skill, mode: "refresh", expectedPreview: plan.preview }).receiptOnly, true);
+    assert.equal(stateOf("hostB", skill).state, "synced");
+
+    writeFileSync(join(installedDir("hostB", "pycache"), "vendor/legacy.pyc"), "edited");
+    assert.deepEqual(stateOf("hostB", skill).modified, ["vendor/legacy.pyc"]);
+    assert.equal(installSkill({ targetRoot: hosts.hostB, skill, mode: "update" }).action, "blocked");
+  });
+
   test("a copied receipt from another root or a damaged manifest cannot authorize replacement or removal", () => {
     const skill = makeSkill();
     installSkill({ hosts, host: "hostA", skill });

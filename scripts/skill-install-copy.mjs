@@ -408,6 +408,11 @@ export function isRetiredRepoSource(receiptSource, installedName, root = repoRoo
   return Boolean(retiredRecord(receiptSource, installedName, root));
 }
 
+// Files a skill writes into its own installed copy while running. The
+// publication never lists them; one that does (the path is in the receipt)
+// stays managed like any other file.
+const isRuntimeCache = (path) => /(^|\/)__pycache__\//.test(path) || path.endsWith(".pyc");
+
 function preservedFilesFor(receiptSource, root = repoRoot) {
   if (typeof receiptSource !== "string") return new Set();
   const list = readLifecycleConfig(root)?.preservedUserFiles?.[receiptSource];
@@ -482,8 +487,8 @@ function compare(st, skill, actual, root = repoRoot) {
       .map(f => f.path),
   );
   st.preservedUserFiles = [...preservedSet].sort(byUtf8);
-  const managedFiles = preservedSet.size ? actual.files.filter(f => !preservedSet.has(f.path)) : actual.files;
-  const managedArtifact = preservedSet.size ? artifactHash(managedFiles) : actual.artifact;
+  const managedFiles = actual.files.filter(f => !preservedSet.has(f.path) && (receiptPaths.has(f.path) || !isRuntimeCache(f.path)));
+  const managedArtifact = managedFiles.length === actual.files.length ? actual.artifact : artifactHash(managedFiles);
   st.snapshot = snapshot(receipt, actual);
   st.busy = actual.busy;
   st.installedFiles = actual.files;
