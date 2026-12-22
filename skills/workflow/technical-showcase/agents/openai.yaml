@@ -1,0 +1,6 @@
+interface:
+  display_name: "51WORLD 技术能力展示"
+  short_description: "先写讲解稿（受众、能力、证据、边界）再制作 51WORLD 离线展示页（默认英文和简体中文，单文件不超过 10 MB）；含技术表达原则与页面规范"
+  default_prompt: "使用 $technical-showcase 制作对外技术能力展示页。"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,56 @@
+:root {
+  --ink:#112f39; --text:#405961; --green:#00675d; --mint:#90f2d6;
+  --bg:#f7f8f5; --line:#ccd9d7; --navy:#0e2532;
+  --page:min(1380px,92vw); --max:var(--page); --width:var(--page);
+  scroll-padding-top:80px;
+}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI","PingFang HK","Microsoft JhengHei",sans-serif}
+html[lang=zh-CN] body {font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+html:not([lang=en]) .en,html:not([lang=zh-CN]) .cn,[hidden]{display:none!important}
+.wrap {width:var(--page);margin-inline:auto}
+:where(main.showcase-content) :where(.lead,section) {padding-block:clamp(24px,4vw,60px)}
+:where(main.showcase-content) :where(h1,h2) {line-height:1.15;letter-spacing:-.025em;margin:0 0 16px}
+:where(main.showcase-content) :where(h1) {font-size:clamp(36px,4.2vw,68px)}
+:where(main.showcase-content) :where(.eyebrow) {color:var(--green);font-size:12px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
+:where(main.showcase-content) :where(figcaption) {font-size:14px;color:var(--text);margin-top:8px}
+.showcase.bar {position:sticky;top:0;z-index:6;background:var(--navy);border-bottom:1px solid #ffffff20}
+.showcase .wrap,.showcase .brand,.showcase nav,.showcase .lang {display:flex;align-items:center}
+.showcase.bar .wrap {height:auto;min-height:68px;justify-content:space-between;gap:12px;padding:0;flex-wrap:wrap}
+.showcase .brand {gap:16px;color:white;text-decoration:none;white-space:nowrap}
+.showcase .brand img {display:block;height:30px;width:auto}
+.showcase .brand i {display:block;height:22px;border-left:1px solid #ffffff57}
+.showcase .brand strong {font:600 21px/1.1 "Segoe UI",sans-serif;color:white;letter-spacing:-.025em}
+.showcase nav {align-self:center;gap:28px;height:auto}
+.showcase.bar nav a {display:flex;align-items:center;color:#e4edf1;height:68px;padding:0;border:none;box-shadow:none;font-size:15px;font-weight:500;line-height:1.3;text-decoration:none;white-space:nowrap}
+.showcase.bar nav a:is(.active,[aria-current],:hover){color:var(--mint);box-shadow:inset 0 -3px var(--mint)}
+.showcase .lang {gap:2px;background:#ffffff0c;border:1px solid #ffffff38;padding:3px;border-radius:7px}
+.showcase .lang button {appearance:none;border:0;background:transparent;color:#ecf5f6;font:500 14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;cursor:pointer;padding:6px 12px;border-radius:5px;white-space:nowrap}
+.showcase .lang button:hover {background:#ffffff18}
+.showcase .lang button[aria-pressed=true] {background:white;color:var(--navy);box-shadow:none}
+.showcase :focus-visible {outline:2px solid var(--mint);outline-offset:2px}
+h1 .cn {font-size:.89em;line-height:1.23;letter-spacing:-.025em}
+p .cn,.caption .cn,.intext .cn {line-height:1.73}
+@media(max-width:1100px){
+  :root {scroll-padding-top:112px}
+  .showcase.bar .wrap {padding-top:10px;gap:4px;min-height:58px}
+  .showcase.bar nav {order:5;width:100%;height:auto;justify-content:space-between;gap:6px}
+  .showcase.bar nav a {height:40px;font-size:14px}
+}
+@media(max-width:680px){
+  .showcase .brand {gap:9px}
+  .showcase .brand strong {font-size:17px}
+  .showcase .brand img {height:23px}
+  .showcase .lang button {font-size:12px;padding:5px 7px}
+}
+@media(max-width:540px){
+  :root {scroll-padding-top:138px}
+  .showcase.bar .wrap {row-gap:7px}
+  .showcase .lang {margin-left:auto}
+  .showcase.bar nav a {height:34px;font-size:13px}
+}
+.guided .showcase nav {display:none}
+@media print {
+  .showcase.bar {position:static}
+  .showcase.bar nav,.showcase.bar .lang {display:none}
+}
