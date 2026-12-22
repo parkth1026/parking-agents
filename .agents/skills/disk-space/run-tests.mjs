@@ -217,6 +217,8 @@ if (!DUST) {
   check("AC-4 继承「不动」的行照列并标 inherited，下钻靠它找到下一层", innerRow?.tier === "keep" && innerRow?.inherited === true && ruleId(innerRow) === "fx-guard", JSON.stringify(innerRow));
   check("AC-4 盘根的 .pnpm-store 也是 pnpm 包仓（项目在别的盘时 pnpm 另建的）", hitRule("G:/.pnpm-store") === "pnpm-store" && hitRule("/data/.pnpm-store") === "pnpm-store");
   check("AC-4 不在 %LOCALAPPDATA% 下的 npm-cache 也是 npm 缓存（改过 cache 目录的）", hitRule("G:/npm-cache") === "npm-cache" && hitRule("/home/u/npm-cache") === "npm-cache" && hitRule("/home/u/proj/_cacache") === null);
+  check("AC-4 项目里的 node_modules 是可再生，全局 npm 前缀下的是程序本体（更保守的分级优先）", hitRule("D:/proj/shop/node_modules") === "node-modules" && hitRule("C:/Users/u/AppData/Roaming/npm/node_modules") === "node-modules-app" && hitRule("/opt/app/resources/app/node_modules") === "node-modules-app");
+  if (IS_WIN) check("AC-4 已安装程序目录下的 node_modules 是程序本体", ["C:/Users/u/AppData/Local/Programs/orca/resources/node_modules", "C:/Program Files (x86)/ASUS/ArmouryDevice/View/x/resources/node_modules"].every((p) => hitRule(p) === "node-modules-app"));
   const recycle = BUILTIN_RULES.find((r) => r.id === "win-recycle-bin");
   check("AC-4 清理方式里的 {drive} 换成该项所在的盘符，多块盘各写一条", cleanText(recycle, [toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter G -Force" && cleanText(recycle, [toNative("C:/$RECYCLE.BIN"), toNative("G:/$RECYCLE.BIN")], "win32") === "Clear-RecycleBin -DriveLetter C -Force；Clear-RecycleBin -DriveLetter G -Force" && cleanText(BUILTIN_RULES.find((r) => r.id === "node-modules"), [toNative("G:/x/node_modules")]) === "直接删目录");
   if (IS_WIN) {

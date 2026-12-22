@@ -182,6 +182,17 @@ export const BUILTIN_RULES = [
     match: { name: "node_modules" },
   },
   {
+    // 与 node-modules 同时直接命中时取更保守的分级：这些位置的 node_modules 是程序本体的一部分。
+    // 2026-12-22 真机实测：%APPDATA%\npm\node_modules（全局 npm 包，3.9 GiB）曾被判成可再生
+    id: "node-modules-app", what: "程序自带的 node_modules", tier: "keep",
+    note: "全局 npm 前缀、已安装程序、应用 resources 里的 node_modules 是程序本体的一部分，删了全局命令或应用就坏。",
+    match: [
+      { name: "node_modules", parent: ["npm", "installation"] },
+      { name: "node_modules", under: ["%LOCALAPPDATA%/Programs/", "%ProgramFiles%/", "%ProgramFiles(x86)%/"] },
+      { name: "node_modules", ancestor: "resources" },
+    ],
+  },
+  {
     id: "npm-cache", what: "npm 下载缓存", tier: "safe",
     note: "`npm cache clean --force`。改过 cache 目录的机器上，它可能被挪到别的盘的根目录（2026-12-22 实测：`G:\\npm-cache` 10.2 GiB）。",
     clean: "npm cache clean --force",
