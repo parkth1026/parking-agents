@@ -165,7 +165,7 @@ try {
 
   // ---- 5. 记 log、验收、放锁、再出计划 ----
   const logPath = join(WORK, "wiki", "log.md"); const logRaw = readFileSync(logPath, "utf8"); const eol = logRaw.includes("\r\n") ? "\r\n" : "\n";
-  writeFileSync(logPath, `${logRaw}${logRaw.endsWith("\n") ? "" : eol}| ${P.date ?? DATE} | ingest | incremental-loopback：近满页演练，${P.units.length} 个会话页各开下一页续页并 +1。 |${eol}`, "utf8");
+  writeFileSync(logPath, `${logRaw}${logRaw.endsWith("\n") ? "" : eol}| ${P.date ?? DATE} | ingest | incremental-loopback（plan1）：近满页演练，${P.units.length} 个会话页各开下一页续页并 +1。 |${eol}`, "utf8");
   const v = run([join(INC, "verify.mjs"), "--plan", planFile, ...RAWS.flatMap((d) => ["--raw", d])]);
   const vl = (v.stdout ?? "").split("\n");
   say("");

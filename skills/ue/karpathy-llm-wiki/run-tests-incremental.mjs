@@ -27,6 +27,7 @@ function check(name, cond, detail = "") {
 }
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
 const tail = (r) => (r.stdout + r.stderr).slice(-500);
+const failsOf = (r) => (r.stdout + r.stderr).split("\n").filter((l) => l.startsWith("FAIL")).join(" | ");   // 验收门输出长：detail 只列没过的行
 const editLines = (path, fn) => { const L = readFileSync(path, "utf8").split("\n"); writeFileSync(path, fn(L).join("\n"), "utf8"); };
 const addHeaderNote = (path, note) => editLines(path, (L) => { const i = L.findIndex((l) => /^##\s/.test(l)); return [...L.slice(0, i), note, "", ...L.slice(i)]; });
 const addSection = (path, heading, bullets) => editLines(path, (L) => { const i = L.findIndex((l) => /^##\s*Related/.test(l)); return [...L.slice(0, i), heading, "", ...bullets, "", ...L.slice(i)]; });
@@ -71,7 +72,8 @@ function registerIndex(b) {
   editLines(join(b.wiki, "index.md"), (L) => L.map((l) => l.startsWith("- [[测试群]]") ? `${l} · [[新项目群_A]]` : l));
 }
 function compileWiki(b, opt = {}) {
-  const plan = json(b.planFile()); const today = plan.date; const page = (slug) => join(b.wiki, "sources", `${slug}.md`);
+  const pf = b.planFile(opt.out ?? "plan1");              // 默认编主计划；场景里另出过计划的要指过去，否则盖的是旧计划的水位
+  const plan = json(pf); const today = plan.date; const page = (slug) => join(b.wiki, "sources", `${slug}.md`);
   addHeaderNote(page("p2p-张三"), `> **增量轮（${today}）**：1 → **2 条**（+1，12-05 09:30：张三 1）。`);
   addHeaderNote(page("测试群"), `> **增量轮（${today}）**：3 → **8 条**（+5，12-05 10:20 — 10:40）。`);
   addSection(page("测试群"), `## ${today} 增量（+5）`, [`- 10:20 甲说「${opt.badQuote ? "这句话归档里没有" : "**新增　一条**"}」，随后发了一张图。`,
@@ -88,9 +90,9 @@ function compileWiki(b, opt = {}) {
     appendFileSync(join(b.wiki, "mocs", "素材总目.md"), "- [[新项目群_A]] — 内部证据·新项目群首编 2 条\n", "utf8");
     registerIndex(b);
   }
-  if (!opt.skipLedger) b.mark(b.planFile(), "测试群-1111aaaa", ["--no-page", "--reason", "只有一条同名群消息，没有业务信息"]);
-  if (!opt.skipMarks) for (const slug of ["p2p-张三", "测试群", "新项目群_A"]) b.mark(b.planFile(), slug);
-  if (!opt.skipLog) appendFileSync(join(b.wiki, "log.md"), `| ${today} | ingest | incremental-loopback：[[p2p-张三]] +1、[[测试群]] +5、[[新项目群_A]] 新页；测试群-1111aaaa 不建页。 |\n`, "utf8");
+  if (!opt.skipLedger) b.mark(pf, "测试群-1111aaaa", ["--no-page", "--reason", "只有一条同名群消息，没有业务信息"]);
+  if (!opt.skipMarks) for (const slug of ["p2p-张三", "测试群", "新项目群_A"]) b.mark(pf, slug);
+  if (!opt.skipLog) appendFileSync(join(b.wiki, "log.md"), `| ${today} | ingest | incremental-loopback（${opt.out ?? "plan1"}）：[[p2p-张三]] +1、[[测试群]] +5、[[新项目群_A]] 新页；测试群-1111aaaa 不建页。 |\n`, "utf8");
 }
 
 try {
@@ -108,7 +110,10 @@ try {
     writeFileSync(join(b.dir, "spec.json"), JSON.stringify([{ slug: "测试群", from: 3, to: 8 }, { slug: "测试群", from: 6, to: 99 }, { slug: "空群", from: 0, to: 1 }]), "utf8");
     const st = JSON.parse(b.stub(["--delta-stats", "spec.json"]).stdout);
     check("替身的统计与测试侧独立计算一致，止点自动截断，单项出错只让该项带 error", st[0].delta === 5 && st[0].delta_chars === DELTA_CHARS && st[0].human_msgs === 5
-      && JSON.stringify(st[0].user_runs) === "[[3,8]]" && st[1].to === 8 && Boolean(st[2].error), JSON.stringify(st));
+      && st[0].machine_msgs === 0 && st[0].system_msgs === 0 && st[0].human_total === 8
+      && Array.isArray(st[0].attribs) && st[0].attribs.length === 5
+      && Object.keys(st[0]).sort().join(",") === "app_chars,attribs,delta,delta_chars,first_time,from,human_msgs,human_total,last_time,machine_msgs,slug,system_msgs,to"
+      && st[1].to === 8 && Boolean(st[2].error), JSON.stringify(st));
     const ex = b.stub(["--export-delta", "测试群", "3", "8", "delta.md"]);
     const dt = readFileSync(join(b.dir, "delta.md"), "utf8");
     check("替身的导出只含切片", ex.status === 0 && dt.includes("新增一条") && !dt.includes("早上好"), dt.slice(0, 200));
@@ -156,6 +161,7 @@ try {
       && pb.stdout.includes(`页头块第 ${quotes[0]}—${quotes.at(-1)} 行；新的增量行加在第 ${quotes.at(-1)} 行之后。末行：> 下文日期省略年份`)
       && pb.stdout.includes(`L${en} Evidence Notes（节末 L${rel - 2}）`) && pb.stdout.includes(`L${rel} Related（节末 L${last}）`)
       && pb.stdout.includes("3. 新项目群_A｜新页：新建 sources/新项目群_A.md") && pb.stdout.includes("4. 测试群-1111aaaa｜新页：新建 sources/测试群-1111aaaa.md")
+      && !pb.stdout.includes("不必读增量") && !pb.stdout.includes("低信息量")
       && !existsSync(join(b.dir, "plan-brief", "delta")), tail(pb));
     const grp = P.units.find((u) => u.slug === "测试群");
     check("旧页按页头计数定水位：3 → 8", grp?.compiled === 3 && grp.total === 8 && grp.watermark === "header", JSON.stringify(grp));
@@ -164,10 +170,14 @@ try {
     check("没新消息的单元算已编到最新", P.counts.up_to_date === 1 && P.needs_attention.length === 0, JSON.stringify(P.counts));
     check("退役的与没有消息库的单元不进计划", P.counts.sessions === 6 && P.counts.with_page === 3, JSON.stringify(P.counts));
     check("交接文件只当触发信号：列到的单元都在计划里，无提醒", Boolean(P.handoff?.cycle) && P.warnings.length === 0, JSON.stringify(P.warnings));
-    check("统计取自生产者命令：条数、字数、真人段、起止时间", grp?.delta === 5 && grp?.delta_chars === DELTA_CHARS && grp?.app_chars === 0 && grp?.human_msgs === 5
-      && JSON.stringify(grp?.user_runs) === "[[3,8]]" && grp?.from === "2026-12-05 10:20" && grp?.to === "2026-12-05 10:40", JSON.stringify(grp));
+    check("统计取自生产者命令：条数、字数、机器与系统计数、点名序列、预计行数、起止时间", grp?.delta === 5 && grp?.delta_chars === DELTA_CHARS && grp?.app_chars === 0 && grp?.human_msgs === 5
+      && grp?.machine_msgs === 0 && grp?.system_msgs === 0 && grp?.est_lines === 6
+      && Array.isArray(grp?.attribs) && grp.attribs.length === 5 && p.stdout.includes("预计 +6 行（逐条单行）")
+      && grp?.from === "2026-12-05 10:20" && grp?.to === "2026-12-05 10:40", JSON.stringify(grp));
     const low = P.units.find((u) => u.slug === "测试群-1111aaaa");
-    check("首批不到 40 字的无页单元标低信息量", low?.low_info === true && low?.delta_chars === 8 && low?.compiled === 0 && low?.watermark === "none", JSON.stringify(low));
+    check("无页但有真人消息的单元从 0 起编，单元结构只含新契约字段", low?.status === "new-page" && low?.delta_chars === 8 && low?.compiled === 0 && low?.watermark === "none"
+      && Object.keys(low).sort().join(",") === "app_chars,attribs,compiled,continuation,delta,delta_chars,delta_file,est_lines,from,full,human_msgs,human_total,kind,load_chars,load_msgs,machine_msgs,name,near_limit,no_page_before,order,page,page_lines,page_name,render_file,slug,status,system_msgs,to,total,watermark"
+      && !p.stdout.includes("低信息量"), JSON.stringify(low));
     check("部署参数取自目标 wiki 的 SCHEMA", P.ledger === "im-archive-no-page.json" && P.moc === "mocs/素材总目.md" && P.lockMinutes === 90
       && JSON.stringify(P.verify_raw) === JSON.stringify(["agent/research", ".wiki-work/staleness-stubs"]) && P.lock === ".wiki-work/compile.lock", JSON.stringify([P.ledger, P.moc, P.lock, P.verify_raw]));
     check("计划记下出计划时的工作目录与渲染文件的绝对路径", P.cwd === b.dir && P.out === "plan1" && P.units.every((u) => !u.render_file || isAbsolute(u.render_file)), JSON.stringify([P.cwd, P.out, P.units.map((u) => u.render_file)]));
@@ -267,12 +277,15 @@ try {
     e.produce();
     const lp = e.plan("plan-l", ["--units", "测试群-1111aaaa"]);
     const LU = lp.status === 0 ? json(e.planFile("plan-l")).units?.[0] : null;
-    check("不建页的单元来了新消息 → 重新进计划，从没核过的那条起", LU?.compiled === 1 && LU.total === 2 && LU?.no_page_before === "没有业务信息", tail(lp));
+    check("不建页的单元来了真人消息 → 重新进计划，从 0 起编", LU?.compiled === 0 && LU.total === 2 && LU?.no_page_before === "没有业务信息", tail(lp));
     e.plan("plan-b1", ["--include-bots", "--units", "p2p-日历助手,静默群"]);
     const B1 = json(e.planFile("plan-b1"));
-    check("--include-bots 把 bot 单聊纳入计划", B1.bots.length === 0 && B1.units.some((u) => u.slug === "p2p-日历助手" && u.status === "new-page"), JSON.stringify(B1.bots));
+    check("--include-bots 把 bot 单聊纳入计划并导出", B1.bots.length === 0 && B1.units.some((u) => u.slug === "p2p-日历助手" && u.status === "new-page" && Boolean(u.delta_file))
+      && existsSync(join(e.dir, "plan-b1", "delta", "01-p2p-日历助手.md")), JSON.stringify(B1));
     e.plan("plan-b2", ["--units", "p2p-日历助手"]);
-    check("--units 点名的 bot 单聊也编", json(e.planFile("plan-b2")).units[0]?.slug === "p2p-日历助手");
+    const B2 = json(e.planFile("plan-b2"));
+    check("--units 不再绕过 bots 设置：未给 --include-bots 时不编、不导出", B2.units.length === 0 && B2.bots[0]?.slug === "p2p-日历助手"
+      && !existsSync(join(e.dir, "plan-b2", "delta")), JSON.stringify(B2));
   }
 
   // ============ 4. 预算 ============
@@ -305,6 +318,7 @@ try {
     fails("新页没登记 → 验收不通过", { skipRegister: true }, null, "已登记到 mocs/素材总目.md", "已在 index.md");
     fails("没写 log → 验收不通过", { skipLog: true }, null, "log.md 有本轮记录");
     fails("log 里没有本轮的 operation 标记 → 验收不通过", { skipLog: true }, (c) => appendFileSync(join(c.wiki, "log.md"), `| ${json(c.planFile()).date} | ingest | 别的链路的记录。 |\n`, "utf8"), "log.md 有本轮记录");
+    fails("log 里有 incremental-loopback 但既无计划目录名也无新批号 → 验收不通过", { skipLog: true }, (c) => appendFileSync(join(c.wiki, "log.md"), `| ${json(c.planFile()).date} | ingest | incremental-loopback：缺少目录名与批号。 |\n`, "utf8"), "log.md 有本轮记录");
     fails("不建页却没记台账 → 验收不通过", { skipLedger: true }, null, "不建页记录");
     fails("updated 早于计划日期 → 验收不通过", {}, (c) => editLines(join(c.wiki, "sources", "测试群.md"), (L) => L.map((l) => l.startsWith("updated:") ? "updated: 2026-12-01" : l)), "不早于");
     fails("新页缺 type → 验收不通过", {}, (c) => editLines(join(c.wiki, "sources", "新项目群_A.md"), (L) => L.filter((l) => !l.startsWith("type:"))), "frontmatter 有 type");
@@ -370,7 +384,7 @@ try {
     const batch = g.mark(g.planFile(), " p2p-张三 , 测试群 ");
     check("多个单元一次盖章（逗号两侧空白不影响）", batch.status === 0 && batch.stdout.includes("p2p-张三｜水位 1 → 2") && batch.stdout.includes("测试群｜水位 3 → 8"), tail(batch));
     g.mark(g.planFile(), "测试群-1111aaaa", ["--no-page", "--reason", "只有一条同名群消息，没有业务信息"]);
-    appendFileSync(join(g.wiki, "log.md"), `| ${json(g.planFile()).date} | ingest | incremental-loopback：p2p-张三 +1、测试群 +5、新项目群_A 新页；测试群-1111aaaa 不建页。 |\n`, "utf8");
+    appendFileSync(join(g.wiki, "log.md"), `| ${json(g.planFile()).date} | ingest | incremental-loopback（批次 #1）：p2p-张三 +1、测试群 +5、新项目群_A 新页；测试群-1111aaaa 不建页。 |\n`, "utf8");
     const vg = g.verify(g.planFile());
     check("批量盖章与脚本登记后验收通过", vg.status === 0, tail(vg));
     const mixed = clone(tpl); compileWiki(mixed, { skipMarks: true });
@@ -382,9 +396,9 @@ try {
       && !pageText(mixed, "测试群").includes("archive-watermark:测试群"), tail(mx));
   }
 
-  // ============ 7. 通知群与纯机器消息 ============
+  // ============ 7. 会话级取舍：含真人消息的群单次完整导出，无页纯机器/系统群记台账不导出 ============
   {
-    console.log("\n[7] 通知群与纯机器消息");
+    console.log("\n[7] 会话级取舍与单次导出");
     const n = clone(tpl);
     const reg = json(join(n.archive, "groups.json"));
     reg.groups.push({ slug: "CI通知群", chat_id: "oc_ci", name: "CI通知群" }, { slug: "系统群", chat_id: "oc_sys", name: "系统群" });
@@ -403,17 +417,17 @@ try {
     const NP = rn.status === 0 ? json(n.planFile("plan-n")) : {};
     const ciU = NP.units?.find((u) => u.slug === "CI通知群"); const sysU = NP.units?.find((u) => u.slug === "系统群");
     const ciDelta = ciU?.delta_file ? readFileSync(join(n.dir, ciU.delta_file), "utf8") : "";
-    check("通知群：增量只导出真人的消息", ciU?.notice_group === true && ciU.human_msgs === 2 && ciU.delta === 40 && ciDelta.includes("构建又挂了")
-      && !ciDelta.includes("JENKINS-CARD-CONTENT") && ciDelta.includes("只列真人发的 2 条消息"), `${tail(rn)}\n${ciDelta.slice(0, 300)}`);
-    check("通知群的预算只算真人部分", ciU?.load_chars === 10, String(ciU?.load_chars));
-    check("没有真人消息的单元标 machine_only", sysU?.machine_only === true && sysU?.low_info === true && sysU?.delta === 3, JSON.stringify(sysU));
-    n.mark(n.planFile("plan-n"), "CI通知群", ["--no-page", "--reason", "CI 通知，无业务信息"]);
-    push(n.archive, "CI通知群", app(41)); push(n.archive, "CI通知群", app(42));
-    n.produce();
-    const rn2 = n.plan("plan-n2", ["--units", "CI通知群"]);
-    const NU = rn2.status === 0 ? json(n.planFile("plan-n2")).units?.[0] : null;
-    check("通知群裁定不建页后只来机器消息：标 machine_only，不再当通知群导", NU?.compiled === 40 && NU?.total === 42 && NU?.machine_only === true
-      && NU?.notice_group === false && NU?.no_page_before === "CI 通知，无业务信息", tail(rn2));
+    check("会话里有真人消息（human_total >= 1）：建页，单次调用导出，# 大标题只写一次，默认 machine: count 只要求真人 attribs",
+      ciU?.status === "new-page" && ciU.human_msgs === 2 && ciU.machine_msgs === 38 && ciU.delta === 40
+      && ciU.attribs?.length === 2 && ciDelta.includes("构建又挂了") && (ciDelta.match(/^# /gm) ?? []).length === 1,
+      `${tail(rn)}\n${ciDelta.slice(0, 300)}`);
+    check("无页且 human_total == 0 的会话：标 no-page，不导出，屏幕印「只有机器消息：不建页，记台账」",
+      sysU?.status === "no-page" && sysU?.human_total === 0 && !sysU?.delta_file && rn.stdout.includes("只有机器消息：不建页，记台账"),
+      JSON.stringify(sysU));
+    n.mark(n.planFile("plan-n"), "系统群", ["--no-page", "--reason", "只有系统消息 3 条"]);
+    const rn2 = n.plan("plan-n2", ["--units", "系统群"]);
+    check("已记入不建页台账且无新消息的会话：算已编到最新", rn2.status === 0 && json(n.planFile("plan-n2")).units?.length === 0
+      && json(n.planFile("plan-n2")).counts?.up_to_date === 1, tail(rn2));
   }
 
   // ============ 8. 换目录执行与输出位置 ============
@@ -567,7 +581,7 @@ try {
       c.mark(c.planFile(planOut), "p2p-张三"); c.mark(c.planFile(planOut), "测试群");
       c.mark(c.planFile(planOut), "测试群-1111aaaa", ["--no-page", "--reason", "只有一条同名群消息，没有业务信息"]);
       c.mark(c.planFile(planOut), "新项目群_A", ["--no-page", "--reason", "测试里不建页"]);
-      appendFileSync(join(c.wiki, "log.md"), `| ${d} | ingest | incremental-loopback：[[测试群（续 1）]] 开续页并 +5；p2p-张三 +1；其余不建页。 |\n`);
+      appendFileSync(join(c.wiki, "log.md"), `| ${d} | ingest | incremental-loopback（${planOut}）：[[测试群（续 1）]] 开续页并 +5；p2p-张三 +1；其余不建页。 |\n`);
     };
 
     // ---- 主流程：满页 → 开续页 → 增量写进续页 → 盖章 → 验收 → 下一轮 ----
@@ -604,7 +618,6 @@ try {
     const PC = json(b.planFile());
     check("计划记下本轮开的续页", PC.continuations?.length === 1 && PC.continuations[0].from === "测试群" && PC.continuations[0].to === "测试群（续 1）"
       && PC.continuations[0].compiled === 3, JSON.stringify(PC.continuations));
-    check("同一轮重复开续页被拒绝", b.mark(b.planFile(), "测试群", ["--continue"]).status === 2);
     finish(b);
     const C1b = readFileSync(contPage(b, 1), "utf8");
     check("盖章落在续页：水位 3 → 8，旧页不再动", C1b.trimEnd().endsWith("<!-- archive-watermark:测试群 messages=8 -->") && readFileSync(oldPage(b), "utf8") === after.join("\n"), C1b.slice(-120));
@@ -632,7 +645,7 @@ try {
     check("第二页的目录页描述写明前一页与页序", readFileSync(join(b.wiki, "mocs", "素材总目.md"), "utf8").includes("- [[测试群（续 2）]] — 内部证据·测试群（续 1） 满 200 行之后的续页 2\n"));
     addHeaderNote(contPage(b, 2), `> **增量轮（${json(b.planFile("plan-c3")).date}）**：8 → **9 条**（+1）。`);
     const st2 = b.mark(b.planFile("plan-c3"), "测试群");
-    appendFileSync(join(b.wiki, "log.md"), `| ${json(b.planFile("plan-c3")).date} | ingest | incremental-loopback：[[测试群（续 2）]] 开续页并 +1。 |\n`);
+    appendFileSync(join(b.wiki, "log.md"), `| ${json(b.planFile("plan-c3")).date} | ingest | incremental-loopback（plan-c3）：[[测试群（续 2）]] 开续页并 +1。 |\n`);
     const v2 = b.verify(b.planFile("plan-c3"));
     check("第二页盖章与验收：水位 8 → 9，指针指向第二页", st2.status === 0 && st2.stdout.includes("续页 测试群（续 2）")
       && readFileSync(contPage(b, 2), "utf8").trimEnd().endsWith("<!-- archive-watermark:测试群 messages=9 -->") && v2.status === 0 && v2.stdout.includes("页头有指向 测试群（续 2） 的指针"), tail(v2));
@@ -731,7 +744,7 @@ try {
       return [...L.slice(0, i), ...Array(Math.max(0, n - L.length)).fill("").map((_, k) => `- 旧记录 ${k + 1}`), ...L.slice(i)];
     });
     const only = (c) => { c.plan("plan9", ["--units", "测试群"]); return c.planFile("plan9"); };   // 改过页面之后重新出计划，只看测试群：快照才是改后的样子，验收门也只查这一页
-    const logLine = (c, pf) => { appendFileSync(join(c.wiki, "log.md"), `| ${json(pf).date} | ingest | incremental-loopback：测试群 +5。 |\n`, "utf8"); };
+    const logLine = (c, pf) => { appendFileSync(join(c.wiki, "log.md"), `| ${json(pf).date} | ingest | incremental-loopback（plan9）：测试群 +5。 |\n`, "utf8"); };
 
     // 满页（出计划时 200 行、没有机器标记）：删 2 个空行、加 1 行页头增量注，仍是 200 行 —— 沙箱评测里抓到的做法
     const squeeze = clone(tpl); fill(squeeze, 200); const pf1 = only(squeeze);
@@ -802,6 +815,376 @@ try {
     const rLink = spawnSync(process.execPath, [join(HERE, "scripts", "linkify.mjs"), "--wiki", iso.wiki, "--write"], { encoding: "utf8", windowsHide: true, env: ENV });
     check("linkify --write 自动跳过带 archive-watermark 的增量会话页，字节级不变且 verify PASS",
       rLink.status === 0 && pageText(iso, "测试群") === beforeSession && iso.verify(iso.planFile()).status === 0, tail(rLink));
+  }
+
+  // ============ 16. bots: human-only、machine: head 与 attribution: strict ============
+  {
+    console.log("\n[16] bots: human-only、machine: head 与 attribution: strict");
+    const x = clone(tpl);
+    editLines(join(x.wiki, "SCHEMA.md"), (L) => { const i = L.findIndex((l) => /^- verify_raw:/.test(l)); return [...L.slice(0, i + 1), "- bots: human-only | machine: head | attribution: strict", ...L.slice(i + 1)]; });
+    const reg = json(join(x.archive, "groups.json"));
+    reg.groups.push({ slug: "p2p-智能伙伴", chat_id: "oc_pal", name: "智能伙伴", kind: "p2p", peer_type: "bot" },
+      { slug: "p2p-通知bot", chat_id: "oc_nb", name: "通知bot", kind: "p2p", peer_type: "bot" });
+    writeFileSync(join(x.archive, "groups.json"), JSON.stringify(reg, null, 1) + "\n", "utf8");
+    const bot = (i, c) => ({ id: `om_pal_a${i}`, time: `2026-12-05 12:0${i}`, sender: "智能伙伴", sender_type: "app", msg_type: "text", content: `${c}\n第二行详情`.repeat(20) });
+    const me = (i, c) => ({ id: `om_pal_u${i}`, time: `2026-12-05 12:1${i}`, sender: "我", sender_type: "user", msg_type: "text", content: c });
+    for (const [slug, messages] of [
+      ["p2p-智能伙伴", [bot(0, "机器首行通知0"), me(1, "帮我把周报要点列出来"), bot(2, "机器首行通知2"), bot(3, "机器首行通知3"), me(4, "第二条是我自己写的")]],
+      ["p2p-通知bot", [bot(5, "纯机器通知5"), bot(6, "纯机器通知6"), bot(7, "纯机器通知7")]]]) {
+      mkdirSync(join(x.archive, slug), { recursive: true });
+      writeFileSync(join(x.archive, slug, "messages.json"), JSON.stringify({ messages }, null, 1) + "\n", "utf8");
+    }
+    push(x.archive, "p2p-张三", { id: "om_z3", time: "2026-12-05 09:45", sender: "张三", sender_type: "user", msg_type: "text", content: "明天再聊" });
+    x.produce();
+    const rx = x.plan("plan-x");
+    const X = rx.status === 0 ? json(x.planFile("plan-x")) : {};
+    const pal = X.units?.find((u) => u.slug === "p2p-智能伙伴");
+    const nb = X.units?.find((u) => u.slug === "p2p-通知bot");
+    const cal = X.units?.find((u) => u.slug === "p2p-日历助手");
+    const palDelta = pal?.delta_file ? readFileSync(join(x.dir, pal.delta_file), "utf8") : "";
+    check("SCHEMA 声明 bots/machine/attribution：记进计划", X.bot_mode === "human-only" && X.machine === "head" && X.attribution === "strict" && Array.isArray(X.bots),
+      JSON.stringify([X.bot_mode, X.machine, X.attribution]));
+    check("有真人消息的 bot 单聊：进计划建页，machine: head 导出机器首行与真人全文，# 大标题只写一次，attribs 含全部 5 条",
+      pal?.status === "new-page" && pal?.human_msgs === 2 && pal?.machine_msgs === 3 && pal?.delta === 5
+      && pal?.attribs?.length === 5 && palDelta.includes("帮我把周报要点列出来") && palDelta.includes("机器首行通知0")
+      && !palDelta.includes("第二行详情机器首行通知0") && (palDelta.match(/^# /gm) ?? []).length === 1,
+      `${tail(rx)}\n${palDelta.slice(0, 300)}`);
+    check("只有机器通知的 bot 单聊：human_total == 0 标 no-page，不导出，提示记台账",
+      nb?.status === "no-page" && !nb?.delta_file && cal?.status === "no-page" && !cal?.delta_file
+      && rx.stdout.includes("只有机器消息：不建页，记台账"), JSON.stringify([nb, cal]));
+
+    const today = X.date;
+    // 先缺一条机器点名（只写 2 条机器 + 2 条真人）：盖章前被点名门拦下
+    writeFileSync(join(x.wiki, "sources", "p2p-智能伙伴.md"), [
+      "---", "title: p2p-智能伙伴", `created: ${today}`, `updated: ${today}`, "type: source", "tags: [internal-evidence, devtools]", "sources: []", "---", "",
+      "# p2p-智能伙伴", "",
+      "> **内部证据，非对外调研事实**。编译自 `archive/p2p-智能伙伴/`（stub-archive 持续归档单元）。",
+      "> bot 单聊，全窗 5 条（真人 2、机器 3）。下文日期省略年份。「」内是逐字原文。", "",
+      "## Key Facts", "",
+      "- 12:00 智能伙伴：机器首行通知0；12:11 我：「帮我把周报要点列出来」；12:02 智能伙伴：机器首行通知2；12:14 我：「第二条是我自己写的」。", "",
+      "## Related", "", "- [[p2p-张三]] — 同批归档的私聊", "- [[素材总目]] — 素材索引", ""].join("\n"), "utf8");
+    const mMiss = x.mark(x.planFile("plan-x"), "p2p-智能伙伴", ["--moc", "内部证据·bot 单聊首编 5 条"]);
+    check("machine: head 缺一条机器点名：mark 盖章前直接拒绝（退出 1，不落水印）",
+      mMiss.status === 1 && mMiss.stdout.includes("智能伙伴 缺 1 条（12:03）") && !pageText(x, "p2p-智能伙伴").includes("archive-watermark"), tail(mMiss));
+    insertBeforeRelated(join(x.wiki, "sources", "p2p-智能伙伴.md"), "- 12:03 智能伙伴：机器首行通知3。");
+    check("补齐机器点名后盖章通过", x.mark(x.planFile("plan-x"), "p2p-智能伙伴", ["--moc", "内部证据·bot 单聊首编 5 条"]).status === 0);
+
+    // 其余单元先按 compileWiki 默认写（p2p-张三 只写了页头时间窗，测试群缺 4 条正文点名）→ mark 被点名门拦住，不推进水位！
+    compileWiki(x, { out: "plan-x", skipMarks: true });
+    x.mark(x.planFile("plan-x"), "p2p-通知bot,p2p-日历助手", ["--no-page", "--reason", "只有机器通知"]);
+    const mZhang = x.mark(x.planFile("plan-x"), "p2p-张三");
+    check("只有页头时间窗行（哪怕页头写了人名与时间）：mark 拒绝盖章，水位不推进",
+      mZhang.status === 1 && mZhang.stdout.includes("张三 缺 2 条") && !pageText(x, "p2p-张三").includes("archive-watermark"), tail(mZhang));
+    const v1 = x.verify(x.planFile("plan-x"));
+    check("未补正文点名（或只写 11:05 说而省略发言人名）时 verify 同样报 FAIL",
+      v1.status === 1 && v1.stdout.includes("p2p-张三｜逐条点名") && v1.stdout.includes("测试群｜逐条点名")
+      && v1.stdout.includes("新项目群_A｜逐条点名") && v1.stdout.includes("甲 缺 1 条（11:05）"), failsOf(v1));
+
+    insertBeforeRelated(join(x.wiki, "sources", "p2p-张三.md"), "- 09:30 张三：「收到」；9:45 张三：「明天再聊」。");
+    insertBeforeRelated(join(x.wiki, "sources", "测试群.md"), "- 10:25 甲图；10:30 甲文档；10:35 甲音视频；10:40 甲压缩包。");
+    editLines(join(x.wiki, "sources", "新项目群_A.md"), (L) => L.map((l) => l.replace("11:05 说", "11:05 甲说")));
+    check("正文补齐逐条点名后盖章全部通过", x.mark(x.planFile("plan-x"), "p2p-张三,测试群,新项目群_A").status === 0);
+    const v2 = x.verify(x.planFile("plan-x"));
+    check("正文补齐逐条点名后 verify PASS", v2.status === 0 && v2.stdout.includes("verify PASS") && !v2.stdout.includes("FAIL  "), failsOf(v2));
+  }
+
+  // ============ 17. 点名门细则：同分多条计数、无名时间、最长名字匹配、无二级标题、缺 attribs、跨续 1 与续 2 ============
+  {
+    console.log("\n[17] 点名门细则与跨多页续页点名");
+    const STRICT_HEAD = "\n## Incremental Loopback\n\n- source: stub-archive | ledger: im-archive-no-page.json | moc: mocs/素材总目.md\n"
+      + "- bots: human-only | machine: head | attribution: strict\n";
+    const a = box("attr-rules", STRICT_HEAD);
+    writeFileSync(join(a.archive, "groups.json"), JSON.stringify({
+      groups: [{ slug: "p2p-飞书CLI", chat_id: "oc_cli", name: "朴桐虎的飞书 CLI", kind: "p2p", peer_type: "bot" }],
+    }, null, 1) + "\n", "utf8");
+    mkdirSync(join(a.archive, "p2p-飞书CLI"), { recursive: true });
+    writeFileSync(join(a.archive, "p2p-飞书CLI", "messages.json"), JSON.stringify({
+      messages: [
+        { id: "c1", time: "2026-12-05 15:54", sender: "朴桐虎", sender_type: "user", msg_type: "text", content: "第一句" },
+        { id: "c2", time: "2026-12-05 15:54", sender: "朴桐虎", sender_type: "user", msg_type: "text", content: "第二句" },
+        { id: "c3", time: "2026-12-05 15:54", sender: "朴桐虎", sender_type: "user", msg_type: "text", content: "第三句" },
+        { id: "c4", time: "2026-12-05 09:38", sender: "朴桐虎", sender_type: "user", msg_type: "text", content: "早间确认" },
+        { id: "c5", time: "2026-12-05 15:23", sender: "朴桐虎的飞书 CLI", sender_type: "app", msg_type: "file", content: '<file key="f1" name="经营计划.md"/>' },
+        { id: "c6", time: "2026-12-05 15:23", sender: "朴桐虎", sender_type: "user", msg_type: "text", content: "收到文件" },
+      ],
+    }, null, 1) + "\n", "utf8");
+    a.produce();
+    a.plan("plan-a");
+    const pf = a.planFile("plan-a");
+    const today = json(pf).date;
+    const pagePath = join(a.wiki, "sources", "p2p-飞书CLI.md");
+    appendFileSync(join(a.wiki, "log.md"), `| ${today} | ingest | incremental-loopback（plan-a）：[[p2p-飞书CLI]] 首编。 |\n`, "utf8");
+
+    // (1) 没有二级标题 ## → 一条也不算
+    writeFileSync(pagePath, [
+      "---", "title: p2p-飞书CLI", `created: ${today}`, `updated: ${today}`, "type: source", "tags: [internal-evidence]", "sources: []", "---", "",
+      "# p2p-飞书CLI", "",
+      "- 15:54 朴桐虎；15:54 朴桐虎；15:54 朴桐虎；9:38 朴桐虎；15:23 朴桐虎的飞书 CLI：经营计划.md；15:23 朴桐虎。",
+      "- [[测试群]] · [[素材总目]]", "",
+    ].join("\n"), "utf8");
+    check("页面没有二级标题 ## → mark 拒绝且 verify FAIL",
+      a.mark(pf, "p2p-飞书CLI", ["--moc", "CLI"]).status === 1 && a.verify(pf, ["--skip-validator"]).status === 1);
+
+    // (2) 同一分钟同一人 3 条只写 2 处 → FAIL
+    writeFileSync(pagePath, [
+      "---", "title: p2p-飞书CLI", `created: ${today}`, `updated: ${today}`, "type: source", "tags: [internal-evidence]", "sources: []", "---", "",
+      "# p2p-飞书CLI", "", "> **内部证据**。全窗 6 条。", "",
+      "## Key Facts", "",
+      "- 15:54 朴桐虎：一；15:54 朴桐虎：二；9:38 朴桐虎：早间确认；15:23 朴桐虎的飞书 CLI：经营计划.md；15:23 朴桐虎：收到。", "",
+      "## Related", "", "- [[测试群]] — 关联", "- [[素材总目]] — 索引", "",
+    ].join("\n"), "utf8");
+    const m2of3 = a.mark(pf, "p2p-飞书CLI", ["--moc", "CLI"]);
+    // 绕过 mark 手写水印测 verify.mjs 独立拦截（确保 M1 把 verify.mjs 改恒通过时变红！）
+    appendFileSync(pagePath, "<!-- archive-watermark:p2p-飞书CLI messages=6 -->\n", "utf8");
+    appendFileSync(join(a.wiki, "mocs", "素材总目.md"), "- [[p2p-飞书CLI]] — CLI\n", "utf8");
+    editLines(join(a.wiki, "index.md"), (L) => L.map((l) => l.startsWith("- [[测试群]]") ? `${l} · [[p2p-飞书CLI]]` : l));
+    const v2of3 = a.verify(pf, ["--skip-validator"]);
+    check("同一分钟同一人 3 条只写 2 处 → mark 拒绝且绕过 mark 后 verify 仍 FAIL",
+      m2of3.status === 1 && m2of3.stdout.includes("15:54") && v2of3.status === 1 && v2of3.stdout.includes("缺 1 条"), failsOf(v2of3));
+
+    // (3) 正文里出现 HH:MM 但后面没紧跟名字，以及最长匹配 `15:23 朴桐虎的飞书 CLI` 不抵扣 `15:23 朴桐虎`
+    writeFileSync(pagePath, [
+      "---", "title: p2p-飞书CLI", `created: ${today}`, `updated: ${today}`, "type: source", "tags: [internal-evidence]", "sources: []", "---", "",
+      "# p2p-飞书CLI", "", "> **内部证据**。全窗 6 条。", "",
+      "## Key Facts", "",
+      "- 15:54 朴桐虎：一；15:54 **朴桐虎**：二；15：54 `朴桐虎`：三；9:38 朴桐虎：早；15:23 朴桐虎的飞书 CLI：经营计划.md；15:23 讨论了朴桐虎的文件。", "",
+      "## Related", "", "- [[测试群]] — 关联", "- [[素材总目]] — 索引",
+      "<!-- archive-watermark:p2p-飞书CLI messages=6 -->", "",
+    ].join("\n"), "utf8");
+    const vNoName = a.verify(pf, ["--skip-validator"]);
+    check("HH:MM 后未紧跟名字不算，且 `15:23 朴桐虎的飞书 CLI` 最长匹配不抵扣 `15:23 朴桐虎` → FAIL",
+      vNoName.status === 1 && vNoName.stdout.includes("朴桐虎 缺 1 条（15:23）"), failsOf(vNoName));
+
+    // (4) 补齐 `15:23 朴桐虎`（同时验证 `9:38` 对 `09:38`、机器首行 `15:23 朴桐虎的飞书 CLI：…`）→ 通过
+    editLines(pagePath, (L) => L.map((l) => l.replace("15:23 讨论了朴桐虎的文件", "15:23 朴桐虎：收到文件")));
+    check("9:38 匹配 09:38、机器首行点名与最长匹配均命中 → mark 与 verify 全过",
+      a.mark(pf, "p2p-飞书CLI").status === 0 && a.verify(pf).status === 0);
+
+    // (5) plan.json 缺 attribs（非数组）→ mark 与 verify 均报 FAIL，不静默放行（抓 M2！）
+    const brokenPlanPath = join(a.dir, "plan-a", "plan-missing-attribs.json");
+    const brokenPlan = json(pf);
+    delete brokenPlan.units[0].attribs;
+    writeFileSync(brokenPlanPath, JSON.stringify(brokenPlan, null, 1) + "\n", "utf8");
+    const vMissingAttribs = a.verify(brokenPlanPath, ["--skip-validator"]);
+    check("计划单元缺 attribs（非数组）→ verify 报 FAIL，绝不静默放行",
+      vMissingAttribs.status === 1 && vMissingAttribs.stdout.includes("attribs"), failsOf(vMissingAttribs));
+
+    // (6) machine: count 时只要求真人点名，不写机器点名也通过
+    const mc = box("attr-count", "\n## Incremental Loopback\n\n- source: stub-archive | ledger: im-archive-no-page.json | moc: mocs/素材总目.md\n"
+      + "- bots: human-only | machine: count | attribution: strict\n");
+    cpSync(join(a.archive, "groups.json"), join(mc.archive, "groups.json"));
+    cpSync(join(a.archive, "p2p-飞书CLI"), join(mc.archive, "p2p-飞书CLI"), { recursive: true });
+    mc.produce();
+    mc.plan("plan-mc");
+    const pfMc = mc.planFile("plan-mc");
+    const dMc = json(pfMc).date;
+    writeFileSync(join(mc.wiki, "sources", "p2p-飞书CLI.md"), [
+      "---", "title: p2p-飞书CLI", `created: ${dMc}`, `updated: ${dMc}`, "type: source", "tags: [internal-evidence]", "sources: []", "---", "",
+      "# p2p-飞书CLI", "", "> **内部证据**。全窗 6 条（真人 5、机器 1）。", "",
+      "## Key Facts", "",
+      "- 15:54 朴桐虎；15:54 朴桐虎；15:54 朴桐虎；9:38 朴桐虎；15:23 朴桐虎。", "",
+      "## Related", "", "- [[测试群]] — 关联", "- [[素材总目]] — 索引", "",
+    ].join("\n"), "utf8");
+    appendFileSync(join(mc.wiki, "log.md"), `| ${dMc} | ingest | incremental-loopback（plan-mc）：[[p2p-飞书CLI]]。 |\n`, "utf8");
+    check("machine: count 只核真人消息点名，不写机器首行也通过",
+      mc.mark(pfMc, "p2p-飞书CLI", ["--moc", "CLI"]).status === 0 && mc.verify(pfMc).status === 0);
+  }
+
+  // ============ 18. --units 与 bots 资格门、--include-bots ============
+  {
+    console.log("\n[18] --units 与 bots 资格门");
+    // (a) bots: skip（默认）下，即便 bot 单聊里有真人消息，--units 点名也不导出；加 --include-bots 才导出（抓 M3！）
+    const s1 = box("units-bot-skip", SCHEMA_LOOPBACK);
+    const reg = json(join(s1.archive, "groups.json"));
+    reg.groups.push({ slug: "p2p-混合bot", chat_id: "oc_hb", name: "混合bot", kind: "p2p", peer_type: "bot" });
+    writeFileSync(join(s1.archive, "groups.json"), JSON.stringify(reg, null, 1) + "\n", "utf8");
+    mkdirSync(join(s1.archive, "p2p-混合bot"), { recursive: true });
+    writeFileSync(join(s1.archive, "p2p-混合bot", "messages.json"), JSON.stringify({
+      messages: [
+        { id: "hb1", time: "2026-12-05 10:00", sender: "我", sender_type: "user", msg_type: "text", content: "真人提问" },
+        { id: "hb2", time: "2026-12-05 10:01", sender: "混合bot", sender_type: "app", msg_type: "text", content: "机器回答" },
+      ],
+    }, null, 1) + "\n", "utf8");
+    s1.produce();
+    s1.plan("p-skip", ["--units", "p2p-混合bot,p2p-日历助手"]);
+    const PS = json(s1.planFile("p-skip"));
+    check("bots: skip 时 --units 点名 bot 单聊（无论有无真人消息）→ 一律进 bots、不导出",
+      PS.units.length === 0 && PS.bots.length === 2 && !existsSync(join(s1.dir, "p-skip", "delta")), JSON.stringify(PS));
+    s1.plan("p-inc", ["--units", "p2p-日历助手", "--include-bots"]);
+    const PI = json(s1.planFile("p-inc"));
+    check("加 --include-bots → 只有机器消息的 bot 单聊也导出",
+      PI.units.length === 1 && PI.units[0].slug === "p2p-日历助手" && Boolean(PI.units[0].delta_file)
+      && existsSync(join(s1.dir, PI.units[0].delta_file)), JSON.stringify(PI));
+
+    // (b) bots: human-only 下，--units 点名只有机器消息的 bot 单聊 → 标 no-page、不导出；加 --include-bots → 导出
+    const s2 = box("units-bot-ho", SCHEMA_LOOPBACK + "- bots: human-only | machine: head | attribution: strict\n");
+    s2.produce();
+    s2.plan("p-ho1", ["--units", "p2p-日历助手"]);
+    const PHO1 = json(s2.planFile("p-ho1"));
+    check("bots: human-only 时 --units 点名纯机器 bot 单聊 → 不导出（no-page）",
+      PHO1.units[0]?.status === "no-page" && !PHO1.units[0]?.delta_file && !existsSync(join(s2.dir, "p-ho1", "delta")), JSON.stringify(PHO1));
+    s2.plan("p-ho2", ["--units", "p2p-日历助手", "--include-bots"]);
+    const PHO2 = json(s2.planFile("p-ho2"));
+    check("bots: human-only 时加 --include-bots → 导出",
+      PHO2.units[0]?.status === "new-page" && Boolean(PHO2.units[0]?.delta_file) && existsSync(join(s2.dir, PHO2.units[0].delta_file)), JSON.stringify(PHO2));
+  }
+
+  // ============ 19. 区间重放（--replay 与 ,machine）：补编中间空洞，页尾水位保持改前值 ============
+  {
+    console.log("\n[19] 区间重放");
+    const rp = box("replay-box", SCHEMA_LOOPBACK + "- bots: human-only | machine: head | attribution: strict\n");
+    // 测试群已有 8 条，再追加 4 条（库存 12 条），但页面水位已被先前批次盖到 10（且中间 [3, 6) 漏编，[10, 12) 尚未编）
+    push(rp.archive, "测试群", { id: "om_r8", time: "2026-12-05 11:10", sender: "CI助手", sender_type: "app", msg_type: "file", content: '<file key="fk1" name="构建产物.zip"/>' });
+    push(rp.archive, "测试群", { id: "om_r9", time: "2026-12-05 11:15", sender: "甲", sender_type: "user", msg_type: "text", content: "第 10 条已编过" });
+    push(rp.archive, "测试群", { id: "om_r10", time: "2026-12-05 11:20", sender: "甲", sender_type: "user", msg_type: "text", content: "第 11 条待下轮编" });
+    push(rp.archive, "测试群", { id: "om_r11", time: "2026-12-05 11:25", sender: "甲", sender_type: "user", msg_type: "text", content: "第 12 条待下轮编" });
+    rp.produce();
+    appendFileSync(join(rp.wiki, "sources", "测试群.md"), "<!-- archive-watermark:测试群 messages=10 -->\n", "utf8");
+
+    check("--replay 不能与 --units 同用", rp.plan("rp-bad1", ["--replay", "测试群:3-6", "--units", "测试群"]).status === 2);
+    check("--replay 不能与 --include-bots 同用", rp.plan("rp-bad2", ["--replay", "测试群:3-6", "--include-bots"]).status === 2);
+
+    // (1) 重放中间空洞 [3, 6)：compiled = 10，total = 12（compiled != total != replay.to，抓 M6！）
+    const rPlan = rp.plan("rp-hole", ["--replay", "测试群:3-6", "--max-chars", "1", "--max-unit-chars", "1"]);
+    const RP = rPlan.status === 0 ? json(rp.planFile("rp-hole")) : {};
+    const RU = RP.units?.[0];
+    check("重放单元不占预算、不被 max-unit-chars 拦下，记下改前水位 compiled=10 与总库存 total=12，留 before/ 快照",
+      rPlan.status === 0 && RU?.status === "replay" && RU?.compiled === 10 && RU?.total === 12
+      && JSON.stringify(RU?.replay) === JSON.stringify({ from: 3, to: 6, machine_only: false })
+      && RU?.attribs?.length === 3 && rPlan.stdout.includes("点名 3 条")
+      && existsSync(join(rp.dir, "rp-hole", "before", "测试群.md")), JSON.stringify(RU));
+
+    addHeaderNote(join(rp.wiki, "sources", "测试群.md"), `> **区间补编（${RP.date}）**：补记第 4—6 条（页尾水位保持 10）。`);
+    insertBeforeRelated(join(rp.wiki, "sources", "测试群.md"), "- 10:20 甲说「新增一条」；10:25 甲发图；10:30 甲发文档。");
+    const mRp = rp.mark(rp.planFile("rp-hole"), "测试群");
+    appendFileSync(join(rp.wiki, "log.md"), `| ${RP.date} | ingest | incremental-loopback（rp-hole）：[[测试群]] 补编 3-6。 |\n`, "utf8");
+    const vRp = rp.verify(rp.planFile("rp-hole"));
+    check("中间空洞重放后 mark 与 verify 均通过，页尾水位保持 10 不变（既不退回 6 也不跳到 12）",
+      mRp.status === 0 && pageText(rp, "测试群").trimEnd().endsWith("<!-- archive-watermark:测试群 messages=10 -->")
+      && vRp.status === 0 && vRp.stdout.includes("verify PASS"), tail(vRp));
+
+    // 验证水位变异（被写成 unit.total=12 或 replay.to=6）必定被 verify 抓出 FAIL
+    const savedPage = pageText(rp, "测试群");
+    writeFileSync(join(rp.wiki, "sources", "测试群.md"), savedPage.replace("messages=10", "messages=12"), "utf8");
+    check("重放后若水位被写成 unit.total（12）→ verify FAIL", rp.verify(rp.planFile("rp-hole"), ["--skip-validator"]).status === 1);
+    writeFileSync(join(rp.wiki, "sources", "测试群.md"), savedPage.replace("messages=10", "messages=6"), "utf8");
+    check("重放后若水位回退到 replay.to（6）→ verify FAIL", rp.verify(rp.planFile("rp-hole"), ["--skip-validator"]).status === 1);
+    writeFileSync(join(rp.wiki, "sources", "测试群.md"), savedPage, "utf8");
+
+    // (2) ,machine 变体：只导出并只要求区间内 kind: "app" 的消息（[8, 10) 里 1 条 app + 1 条 user）
+    const rmPlan = rp.plan("rp-mach", ["--replay", "测试群:8-10,machine"]);
+    const RMP = rmPlan.status === 0 ? json(rp.planFile("rp-mach")) : {};
+    const RMU = RMP.units?.[0];
+    const rmDelta = RMU?.delta_file ? readFileSync(join(rp.dir, RMU.delta_file), "utf8") : "";
+    check(",machine 重放：只导出机器消息首行，attribs 只含 kind=app",
+      rmPlan.status === 0 && RMU?.replay?.machine_only === true && RMU?.attribs?.length === 1 && RMU?.attribs[0]?.who === "CI助手"
+      && rmDelta.includes("构建产物.zip") && !rmDelta.includes("第 10 条已编过"), rmDelta);
+    insertBeforeRelated(join(rp.wiki, "sources", "测试群.md"), "- 11:10 CI助手：构建产物.zip。");
+    appendFileSync(join(rp.wiki, "log.md"), `| ${RMP.date} | ingest | incremental-loopback（rp-mach）：[[测试群]] 补记机器消息。 |\n`, "utf8");
+    check(",machine 重放只写机器点名即可过 mark 与 verify，水位仍保持 10",
+      rp.mark(rp.planFile("rp-mach"), "测试群").status === 0 && rp.verify(rp.planFile("rp-mach")).status === 0
+      && pageText(rp, "测试群").trimEnd().endsWith("<!-- archive-watermark:测试群 messages=10 -->"));
+  }
+
+  // ============ 20. 系统消息增量注：既有页只有系统消息的增量，缺页头注 FAIL，有页头注且写明条数 PASS ============
+  {
+    console.log("\n[20] 系统消息增量注");
+    const sy = box("sys-note", SCHEMA_LOOPBACK + "- bots: human-only | machine: head | attribution: strict\n");
+    appendFileSync(join(sy.wiki, "sources", "静默群.md"), "<!-- archive-watermark:静默群 messages=1 -->\n", "utf8");
+    push(sy.archive, "静默群", { id: "sys_1", time: "2026-12-06 09:00", sender: "", sender_type: "system", msg_type: "system", content: "甲修改了群名" });
+    push(sy.archive, "静默群", { id: "sys_2", time: "2026-12-06 09:05", sender: "甲", sender_type: "user", msg_type: "text", content: "撤回了一条", deleted: true });
+    sy.produce();
+    sy.plan("p-sys", ["--units", "静默群"]);
+    const pfSys = sy.planFile("p-sys");
+    const dSys = json(pfSys).date;
+    appendFileSync(join(sy.wiki, "log.md"), `| ${dSys} | ingest | incremental-loopback（p-sys）：[[静默群]] 系统消息 +2。 |\n`, "utf8");
+
+    // 无页头注 → mark 拒绝；手写水印绕过 mark → verify 仍报 FAIL
+    const mNoNote = sy.mark(pfSys, "静默群");
+    const quietPath = join(sy.wiki, "sources", "静默群.md");
+    const quietOrig = readFileSync(quietPath, "utf8");
+    writeFileSync(quietPath, quietOrig.replace("messages=1", "messages=3").replace(/updated:\s*\S+/, `updated: ${dSys}`), "utf8");
+    const vNoNote = sy.verify(pfSys, ["--skip-validator"]);
+    check("既有页只有系统消息、未写页头增量注 → mark 拒绝且 verify FAIL",
+      mNoNote.status === 1 && vNoNote.status === 1 && vNoNote.stdout.includes("页头必须有增量注"), failsOf(vNoNote));
+
+    // 写了页头注但没写条数 → FAIL
+    writeFileSync(quietPath, quietOrig, "utf8");
+    addHeaderNote(quietPath, `> **${dSys} 增量轮**：系统通知若干，无正文。`);
+    check("既有页系统消息页头注没写条数 → mark 拒绝", sy.mark(pfSys, "静默群").status === 1);
+
+    // 写了页头注且写明条数 → mark 与 verify 全部通过
+    writeFileSync(quietPath, quietOrig, "utf8");
+    addHeaderNote(quietPath, `> **${dSys} 增量轮**：1 → **3 条**（+2，系统与撤回消息 2 条）。`);
+    check("既有页系统消息页头注写明条数 → mark 与 verify 全过",
+      sy.mark(pfSys, "静默群").status === 0 && sy.verify(pfSys).status === 0);
+  }
+
+  // ============ 21. 行数预警（121 行 + 81 条 → near_limit）、205 行拒盖后直接 --continue 自动恢复、同轮双续页与点名跨续 1/续 2 ============
+  {
+    console.log("\n[21] 行数预警、自动恢复开续页与同轮多页续页");
+    const ln = box("lines-cont", SCHEMA_LOOPBACK + "- bots: human-only | machine: head | attribution: strict\n");
+    const zPath = join(ln.wiki, "sources", "p2p-张三.md");
+    // 把 p2p-张三 填充到恰好 121 行（水位 1）
+    editLines(zPath, (L0) => {
+      const L = L0.filter((l) => !/^<!-- archive-watermark:/.test(l));
+      while (L.length && L[L.length - 1] === "") L.pop();
+      const i = L.findIndex((l) => /^##\s*Related/.test(l));
+      const pad = Math.max(0, 120 - L.length);
+      return [...L.slice(0, i), ...Array.from({ length: pad }, (_, k) => `- 历史记录 ${k + 1}`), ...L.slice(i), "<!-- archive-watermark:p2p-张三 messages=1 -->"];
+    });
+    // 消息库凑成 1 条旧消息 + 81 条新真人消息（共 82 条）
+    const msgs82 = [{ id: "z0", time: "2026-12-05 09:00", sender: "张三", sender_type: "user", msg_type: "text", content: "在吗" }];
+    for (let i = 1; i <= 81; i++) {
+      const hh = String(10 + Math.floor(i / 60)).padStart(2, "0");
+      const mm = String(i % 60).padStart(2, "0");
+      msgs82.push({ id: `z_${i}`, time: `2026-12-06 ${hh}:${mm}`, sender: "张三", sender_type: "user", msg_type: "text", content: `消息内容第 ${i} 条` });
+    }
+    writeFileSync(join(ln.archive, "p2p-张三", "messages.json"), JSON.stringify({ messages: msgs82 }, null, 1) + "\n", "utf8");
+    ln.produce();
+    const rPlan = ln.plan("p-lines", ["--units", "p2p-张三"]);
+    const LP = json(ln.planFile("p-lines"));
+    const LU = LP.units[0];
+    check("121 行页 + 81 条消息 → est_lines=82，near_limit=true，full=false",
+      LU?.page_lines === 121 && LU?.est_lines === 82 && LU?.near_limit === true && LU?.full === false
+      && rPlan.stdout.includes("预计 +82 行（逐条单行）") && rPlan.stdout.includes("接近上限"), JSON.stringify(LU));
+
+    // 往 121 行旧页逐条单行追加 81 条 + 标题空行 → 205 行，mark 拒绝（退出 1）
+    addSection(zPath, `## ${LP.date} 增量（+81）`, msgs82.slice(1).map((m, i) => `- ${m.time.slice(11)} 张三：消息内容第 ${i + 1} 条`));
+    const mOver = ln.mark(ln.planFile("p-lines"), "p2p-张三");
+    check("逐条写进旧页达 205 行 → mark 因超 200 行拒绝盖章", mOver.status === 1 && mOver.stdout.includes("超过 200 行上限"), tail(mOver));
+
+    // 不手工恢复快照，直接 --continue：自动从快照恢复 121 行旧页并开出「续 1」
+    const c1Res = ln.mark(ln.planFile("p-lines"), "p2p-张三", ["--continue"]);
+    const cont1Path = join(ln.wiki, "sources", "p2p-张三（续 1）.md");
+    const restoredLines = readFileSync(zPath, "utf8").split("\n").length - 1;
+    check("205 行被拒后直接 --continue：自动用快照恢复旧页（回 121 行加指针）并成功开出续 1",
+      c1Res.status === 0 && restoredLines === 121 && existsSync(cont1Path)
+      && readFileSync(zPath, "utf8").includes("[[p2p-张三（续 1）]]") && !readFileSync(zPath, "utf8").includes("消息内容第 1 条"), tail(c1Res));
+
+    // 若续 1 被塞超 200 行，第二轮 --continue 拒绝并提示先移出超行内容
+    const cont1Orig = readFileSync(cont1Path, "utf8");
+    addSection(cont1Path, "## 超长节", Array.from({ length: 195 }, (_, i) => `- 填充行 ${i}`));
+    const c2Over = ln.mark(ln.planFile("p-lines"), "p2p-张三", ["--continue"]);
+    check("当前续页超过 200 行时再开下一页续页被拒，提示先把放不下的行移出当前页",
+      c2Over.status === 1 && c2Over.stdout.includes("先把放不下的行移出当前页"), tail(c2Over));
+
+    // 把前 40 条点名放进续 1（≤200 行），同一轮第二轮 --continue 开出续 2，再把后 41 条点名放进续 2 → 点名分散在续 1 与续 2 全过！
+    writeFileSync(cont1Path, cont1Orig, "utf8");
+    addSection(cont1Path, `## ${LP.date} 增量（上）`, msgs82.slice(1, 41).map((m, i) => `- ${m.time.slice(11)} 张三：消息内容第 ${i + 1} 条`));
+    const c2Ok = ln.mark(ln.planFile("p-lines"), "p2p-张三", ["--continue"]);
+    const cont2Path = join(ln.wiki, "sources", "p2p-张三（续 2）.md");
+    check("当前续页不超过 200 行时同一轮第二轮 --continue 成功开出续 2",
+      c2Ok.status === 0 && existsSync(cont2Path) && readFileSync(cont1Path, "utf8").includes("[[p2p-张三（续 2）]]"), tail(c2Ok));
+
+    addHeaderNote(cont2Path, `> **${LP.date} 增量轮**：1 → **82 条**（+81，跨续 1 与续 2）。`);
+    addSection(cont2Path, `## ${LP.date} 增量（下）`, msgs82.slice(41).map((m, i) => `- ${m.time.slice(11)} 张三：消息内容第 ${i + 41} 条`));
+    const mFinal = ln.mark(ln.planFile("p-lines"), "p2p-张三");
+    appendFileSync(join(ln.wiki, "log.md"), `| ${LP.date} | ingest | incremental-loopback（p-lines）：[[p2p-张三（续 1）]]、[[p2p-张三（续 2）]] +81。 |\n`, "utf8");
+    const vFinal = ln.verify(ln.planFile("p-lines"));
+    check("点名分散在续 1 与续 2：mark 与 verify 全部通过，水位落在续 2 = 82",
+      mFinal.status === 0 && readFileSync(cont2Path, "utf8").trimEnd().endsWith("<!-- archive-watermark:p2p-张三 messages=82 -->")
+      && vFinal.status === 0 && vFinal.stdout.includes("verify PASS"), failsOf(vFinal) || tail(vFinal));
   }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });

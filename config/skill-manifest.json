@@ -1013,6 +1013,7 @@
     "scripts/batch/merge-wave.mjs",
     "scripts/batch/plan-fanout.mjs",
     "scripts/find-similar.mjs",
+    "scripts/incremental/attribution.mjs",
     "scripts/incremental/lock.mjs",
     "scripts/incremental/mark.mjs",
     "scripts/incremental/pages.mjs",
