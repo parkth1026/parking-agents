@@ -194,7 +194,7 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 
 ## Skills（`skills/` 单树）
 
-`skills/` 是唯一安装源，分类=顶层目录。deprecated、in-progress 是生命周期分类，默认不被安装（default 档排除两者，progress 档排除 deprecated）；新技能在 `.agents/skills/` 孵化，自测通过并核验真实任务结果后用 `git mv` 晋级进树，见 [自研技能晋级约定](./docs/agents/skill-release.md)。
+`skills/` 是唯一安装源，分类=顶层目录。deprecated、in-progress 是生命周期分类，默认不被安装（default 档排除两者，progress 档排除 deprecated）；新技能在 `.agents/skills/` 孵化，满足 `parking-skill-creator` 必含标准、自测通过并核验真实任务结果后用 `git mv` 晋级进树，见 [自研技能晋级约定](./docs/agents/skill-release.md)。
 
 | 分类 | 数量 | 内容 | default 档 |
 |---|---|---|---|

@@ -18,7 +18,7 @@
 | 评测产物 | skills 祖先父级的 `evals/<skill>-workspace/` | 向上找 `skills` 祖先、取其父，与 skills 根平行，任意嵌套深度均落扫描根外，避免 `SKILL.md` 夹具冒充技能 |
 | 设计依据与成绩 | `references/design.md` + `<skill-dir>/history.json` | 验收条件可追溯，跨轮成绩可追加且随包分发 |
 | UI 元数据 | `agents/openai.yaml`，路径相对技能目录 | 技能可独立复制、安装，不绑定宿主扫描根名称 |
-| 迭代能力分布 | 按交付目标验收，只有决策依赖比较时做对照。证据随技能分发，技能不内嵌自迭代流程 | 评测管线只维护一份防口径漂移；clone 仓库即同时拿到管线与全部迭代依据，技能 description 触发面不被「迭代我」类意图污染 |
+| 迭代能力分布 | 以技能必含标准和真实任务验收为主线，仅在用户明确要求时做对照评测。证据随技能分发，技能不内嵌自迭代流程 | 评测管线只维护一份防口径漂移；clone 仓库即同时拿到管线与全部迭代依据，技能 description 触发面不被「迭代我」类意图污染 |
 | 工程知识召回 | `quick-validate` 末尾输出可选的知识底座提示：探测到 engineering-canon 才扫描 design.md 与 SKILL.md，报命中卡片的边界问句与 AC 覆盖；不改退出码，探测不到就跳过 | SKILL.md 只剩 92 B 余量，提示走已有的第 5 步输出，不占常驻上下文；单包分发与 `audit-context` 独立性不受影响（#245） |
 
 ## 验收条件
@@ -52,7 +52,7 @@
 | AC-25 | execution、trigger、grader 共用固定 max_in_flight=4 且关闭自适应；同 eval gates 与同 query probes 保持原子组，组大小超过 4 失败关闭；2/3/4/5 gate 边界均有回归 | script |
 | AC-26 | headless run 支持 run-dir 内显式 completion marker；标记稳定并经过退出宽限后可终止仍挂住的进程并记录 completed_by，不把已完成产物误判 timeout；无标记保持旧进程退出语义 | script/live |
 | AC-27 | 本机有 engineering-canon 时 `quick-validate` 报出命中卡片的位置、边界问句与 AC 覆盖，回放 #137 草稿能报出幂等性；探测不到时只显示跳过；两种情况都不改变退出码 | script |
-| AC-28 | 日常验收与回归可独立完成。选择版本时比较新版与旧版，判断增益时比较有无技能。脚手架支持直接记录任务证据，未做对照时不要求胜负。 | manual/script |
+| AC-28 | 以「技能必含标准」校验和真实任务验收为主线，日常验收与回归可独立完成。`with_skill/without_skill` 与 `with_skill/old_skill` 对照仅在用户明确要求时执行。脚手架支持直接记录任务证据，未做对照时不要求胜负。 | manual/script |
 | AC-29 | 新旧对照用新版减旧版。报告标明顺序，评审页上下表格列序一致并保留历史报告的差值方向；缺失的计时与用量不显示为零（Markdown/CLI 显示未测量，评审页显示 —）。 | script |
 
 ## 迭代记录
@@ -94,3 +94,4 @@
 | 2026-12-10 | Issue #239：经 `gpt-6.1-terra` low 档 7 臂×3 轮（21 次隔离盲测，报告 `docs/research/2026-12-10-issue-239-terminology-ablation.md`）证伪「双语术语独立提质」（B0-A0=-0.0667，B1-A1=0.0000）并证实「操作性定义消除边界歧义」（A1=B1=1.000，token 降 13%~24%）及「伪术语徒增约 10.7% token」；裁决不新建外部写作技能以维持 Creator `package_standalone` 契约，取消 2/5 固定英文上限，改为操作性定义优先 + 四道 gate 逐词准入 + `quick-validate` 双语重复/伪术语密度警告；同步修 `path-gate.mjs` 对 `$WIN_USER` 环境变量占位符的误报 | Creator 双零增长预算审计 PASS；全仓技能门禁复扫与回归测试全绿 | 否决拆分外部 `agent-writing-standard`（护 `package_standalone` 独立包契约） |
 | 2026-12-11 | Issue #245：`quick-validate` 新增可选的知识底座提示（canon `scan` 逐行扫描 design.md 与 SKILL.md，报边界问句与 AC 覆盖），以 #137 真实草稿做回放样例 | run-tests 回放与跳过路径通过；`audit-context` PASS，SKILL.md 字节数不变；未做模型 A/B 盲测（用户裁决以历史回放代替） | 无 |
 | 2026-12-22 | AC-28、AC-29 改为按任务验收，按需选择对照组；输出对照 6.1–6.7 拆入独立 `references/output-eval.md`（不进铁律一豁免），`eval-models.md` 恢复单一职责；`stats.mjs` 统一配置列序供聚合器与评审页复用，修复新旧对照差值反向、上下表列序相反和用量缺失导致评审页中断的问题。 | `node run-tests.mjs` 全绿；`test-no-tool-names.mjs` 覆盖 `output-eval.md` 通过；`audit-context` 通过；`node tests/skills/test-run-evals.mjs` 通过；`npm run evals -- --skill aes-gate` 无可选记录时自测通过。未跑真实模型对照。 | 对照流程独立为同技能参考文件，保留单技能分发与铁律一守卫。 |
+| 2026-12-23 | 补齐「技能必含标准」合规基线并提为默认主线；`with_skill/without_skill` 与 `with_skill/old_skill` 对照进一步降级为仅用户明确要求时启动；同步收窄 `SKILL.md` description、晋级条件与 README。 | `node run-tests.mjs` 294/294 通过；`quick-validate`、`audit-context`（18,169B / 219 行）、`test-no-tool-names`、`test-run-evals` 全部通过。未跑真实模型对照。 | 无 |

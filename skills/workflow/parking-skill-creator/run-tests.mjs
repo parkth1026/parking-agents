@@ -74,8 +74,9 @@ check("SKILL.md 第 1 步固化触发模式三选一", ["手动专用", "名字�
   && creatorDoc.includes("定案记进 design.md"));
 check("writing guide 固化三档模式表与双开关", ["双开关硬关", "allow_implicit_invocation", "disable-model-invocation", "中英双语", "wait-what"].every((s) => writingGuide.includes(s)));
 check("UI default prompt 保持中文且保留 skill name contract", creatorInterface.includes("使用 $parking-skill-creator") && creatorInterface.includes("创建、评测、迭代或打包"));
-check("parking-skill-creator 自身 description 保持中文优先", creatorDescription.length < 450
-  && ["with_skill/without_skill", "description", "subagent", ".skill", "Node"].every((s) => creatorDescription.includes(s))
+check("parking-skill-creator 自身 description 保持中文优先且不把 with/without 作为默认主卖点", creatorDescription.length < 450
+  && ["frontmatter", "design.md", "run-tests.mjs", ".skill", "Node"].every((s) => creatorDescription.includes(s))
+  && !creatorDescription.includes("with_skill/without_skill")
   && !creatorDescription.includes("with/without"));
 
 const outputGuidePath = join(CREATOR_DIR, "references", "output-eval.md");
@@ -84,6 +85,10 @@ const acceptance = creatorDoc.split("## 第 6 步")[1]?.split("## 触发评测")
 const refSection = creatorDoc.split("## 参考文件")[1] ?? "";
 const referencedDocs = [...new Set([...creatorDoc.matchAll(/references\/[\w.-]+\.md/g)].map((m) => m[0]))];
 const listedPaths = [...refSection.matchAll(/^- `([^`]+)`/gm)].map((m) => m[1]);
+check("SKILL.md 明确列出技能必含标准，且对照评测仅在用户明确要求时启动",
+  creatorDoc.includes("## 技能必含标准")
+  && acceptance.includes("仅用户明确要求时")
+  && !acceptance.includes("默认做有无技能对照"));
 check("SKILL.md 正文引用的所有 references 文档均登记在参考文件清单且文件存在",
   referencedDocs.length > 0
   && referencedDocs.every((rel) => refSection.includes("`" + rel + "`") && existsSync(join(CREATOR_DIR, rel))));

@@ -1,6 +1,6 @@
 # 输出对照流程
 
-只在 `SKILL.md` 第 6 步决定需要对照时读本文件。模型与推理强度配置见 `references/eval-models.md`。外部证据按 `references/evidence.md` 预检并分发。要验证文档修改的质量增益时，按该文件「质量假设」绑定风险、断言和比较组。
+只在用户明确要求做对照评测时读本文件。模型与推理强度配置见 `references/eval-models.md`。外部证据按 `references/evidence.md` 预检并分发。要验证文档修改的质量增益时，按该文件「质量假设」绑定风险、断言和比较组。
 
 本文路径和命令均以本技能（Creator）目录为基准。
 
