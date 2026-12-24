@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import logo from "../../assets/51world.svg?inline"
 import "./theme.css"
@@ -22,7 +22,14 @@ export function LanguageSwitcher({ lang, select }: {
 export function ShowcaseHeader({ title, sections, children }: {
   title: string; sections: Section[]; children: ReactNode
 }) {
-  return <header className="bar showcase"><div className="wrap">
+  const header = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const observer = new ResizeObserver(() =>
+      document.documentElement.style.setProperty("--header-height", header.current!.getBoundingClientRect().height + "px"))
+    observer.observe(header.current!)
+    return () => observer.disconnect()
+  }, [])
+  return <header ref={header} className="bar showcase"><div className="wrap">
     <a className="brand" href="#top"><img src={logo} alt="51WORLD"/><i/><strong>{title}</strong></a>
     <nav>{sections.map(s => <a key={s.id} href={"#" + s.id}>{s.label}</a>)}</nav>
     {children}

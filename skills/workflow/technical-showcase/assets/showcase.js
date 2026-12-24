@@ -1,3 +1,12 @@
+// ResizeObserver 的首次回调晚于浏览器对 #片段 的首次定位，所以先同步量一次。
+document.addEventListener('DOMContentLoaded', () => {
+  const header = document.querySelector('.showcase.bar');
+  if (!header) return;
+  const write = () => document.documentElement.style.setProperty('--header-height', header.getBoundingClientRect().height + 'px');
+  write();
+  new ResizeObserver(write).observe(header);
+}, { once: true });
+
 window.Showcase = {
   mount(render = () => {}) {
     const buttons = [...document.querySelectorAll('.showcase [data-lang]')];

@@ -25,7 +25,7 @@
 5. 在构建目录执行 `npm run build -- site-review`。入口 `scripts/react/pages.mjs` 生成 `dist/site-review.html`。`dist/` 是临时目录。
 6. 验收通过后，把单文件复制到任务指定的交付路径。保留构建目录里的页面源码以便重新生成，`node_modules/` 可删除。不要把客户资料加入公共模板。
 
-`npm test`（构建目录内执行）只检查三个基准示例（comparison、process、capability）。可设 `SCREENSHOTS=1` 留存示例截图。测试示例不能作为客户成果。检查真实交付页用 `npm test -- <交付文件.html>`：离线打开，查控制台错误、外链请求、320~1440 px 横向溢出和语言切换。
+`npm test`（构建目录内执行）只检查三个基准示例（comparison、process、capability）。可设 `SCREENSHOTS=1` 留存示例截图。测试示例不能作为客户成果。检查真实交付页用 `npm test -- <交付文件.html>`：离线打开，查控制台错误、外链请求、320~1440 px 横向溢出、语言切换、页头点击目标小于 44 × 44 px，以及点导航后目标被页头遮住。
 
 浏览器只用 Playwright 内置 headless shell（`chromium.launch({ headless: true })`，不传 `channel` 或 `executablePath`）。不要启动系统 Chrome 或 Edge 的新 profile：Chromium 153 及以上每个新 profile 触发一次 Windows 登录失败，多次后账户被锁。启动失败就停下并报告，不换浏览器。
 

@@ -15,7 +15,36 @@ const errorsOf = page => {
 }
 const widths = [320,390,768,1440]
 
-// 交付文件检查（npm test -- <文件.html>）：离线打开，查控制台错误、外链请求、横向溢出和语言切换。
+// 等两帧。视口、语言和锚点变化后的布局、ResizeObserver 回调和滚动都在帧内完成，之后的读数才作数。
+const settled = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+
+async function headerIssues(page) {
+  const header = page.locator("header").first()
+  if (!await header.count()) return []
+  await settled(page)
+  const at = await page.evaluate(() => `（${document.documentElement.lang}，${innerWidth} px）`)
+  const issues = await header.evaluate((h, at) => {
+    const px = n => Math.round(n * 100) / 100
+    return [...h.querySelectorAll("a,button,[role=button],[role=tab],[role=link]")].flatMap(el => {
+      const r = el.getBoundingClientRect()
+      return el.getClientRects().length && (r.width < 44 || r.height < 44)
+        ? [`页头点击目标小于 44×44 px：${el.tagName} ${px(r.width)}×${px(r.height)} px ${el.innerText.trim().slice(0,30)}${at}`] : []
+    })
+  }, at)
+  for (const link of await header.locator("nav a").all()) {
+    if (!await link.isVisible()) continue
+    await link.click()
+    await settled(page)
+    issues.push(...await link.evaluate((a, at) => {
+      const header = document.querySelector("header"), target = document.getElementById(a.hash.slice(1))
+      return target && !target.contains(header) && target.getBoundingClientRect().top < header.getBoundingClientRect().bottom - 1
+        ? [`导航目标被页头遮住：${a.hash}${at}`] : []
+    }, at))
+  }
+  return issues
+}
+
+// 交付文件检查，入口 npm test -- <文件.html>。
 async function checkDeliverable(file) {
   const page = await browser.newPage({offline:true, reducedMotion:"reduce"})
   const errors = errorsOf(page)
@@ -34,6 +63,7 @@ async function checkDeliverable(file) {
       await page.evaluate(async()=>{await Promise.all([...document.images].map(i=>i.decode().catch(()=>{})))})
       issues.push(...await page.evaluate(()=>[...document.querySelectorAll("html,body,header,main,section,nav,button,[role=tablist]")]
         .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.tagName+":"+(el.innerText||"").slice(0,50))))
+      issues.push(...await headerIssues(page))
     }
   }
   if (!langs.length) issues.push("页面没有 [data-lang] 语言按钮")
@@ -69,14 +99,11 @@ try {
         assert.deepEqual(issues,[],[name,lang,width,issues].join(" "))
         if(lang==="en" && process.env.SCREENSHOTS && [390,1440].includes(width))
           await page.screenshot({path:"dist/"+name+width+".jpg",fullPage:true})
+        assert.deepEqual(await headerIssues(page),[],[name,lang,width].join(" "))
       }
     }
     await page.goto(url)
     await page.waitForSelector('html[lang="en"] h1')
-    for(const link of await page.locator("nav a").all()){
-      await link.click()
-      assert(await link.evaluate(a=>document.querySelector(a.hash+" .kicker").getBoundingClientRect().top >= document.querySelector("header").getBoundingClientRect().bottom-1))
-    }
     if(name==="comparison"){
       const images=page.locator(".frame img")
       const before=await images.evaluateAll(els=>els.map(i=>i.src))

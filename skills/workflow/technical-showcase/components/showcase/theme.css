@@ -25,13 +25,9 @@
   --selected:#dcf3ed;
   --radius:7px;
 }
-html {scroll-padding-top:140px}
 button,label {cursor:pointer}
 :focus-visible,.choices label:has(:focus-visible) {outline:3px solid #dc8d27;outline-offset:3px}
-.showcase.bar .wrap {height:auto}
-.showcase .brand strong {white-space:normal;text-wrap:balance}
-.showcase.bar nav {flex-wrap:wrap}
-.showcase.bar nav a,.showcase .lang button,main button {min-height:44px}
+main button {min-height:44px}
 section {padding-block:clamp(32px,4vw,56px);background:white}
 section:nth-child(odd) {background:#f1f5f4}
 section:first-child {background:var(--surface);color:white;padding-top:28px}
@@ -83,7 +79,6 @@ thead {background:var(--title-bg);color:white}
   .split .route {flex-direction:row;align-items:center}
 }
 @media(max-width:600px) {
-  html {scroll-padding-top:190px}
   .showcase.bar .wrap {justify-content:center}
   .showcase .lang {margin-inline:auto}
   .showcase.bar nav a {font-size:12px}
