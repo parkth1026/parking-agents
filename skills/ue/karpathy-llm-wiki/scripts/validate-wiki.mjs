@@ -784,24 +784,57 @@ let nestedCollisions = [];
 }
 
 // === v6 + B-04: 多 --raw 合并扫描 staleness ===
-function resolveRawDirs(cliRaws) {
-  const normalize = (p) => (p && p.startsWith("~")) ? join(homedir(), p.replace(/^~[\\/]/, "")) : p;
-  if (cliRaws && cliRaws.length > 0) return cliRaws.map(normalize).filter(Boolean);
-  const envPath = normalize(process.env.SKILL_ENV) || join(homedir(), ".config", "parking-agents", "skill-env.json");
+function inspectDir(p) {
   try {
-    const cfg = JSON.parse(readUtf8NoBom(envPath));
-    const rawCfg = cfg.knowledgeBase?.rawDir;
-    if (Array.isArray(rawCfg)) return rawCfg.map(normalize).filter(Boolean);
-    if (typeof rawCfg === "string" && rawCfg) return [normalize(rawCfg)];
-    return [];
-  } catch {
-    return [];
+    const real = realpathSync.native(p);
+    const stat = statSync(real, { bigint: true });
+    if (!stat.isDirectory()) return { ok: false, reason: "not a directory" };
+    return { ok: true, real, dev: stat.dev, ino: stat.ino };
+  } catch (err) {
+    return { ok: false, reason: err?.code || "error" };
   }
+}
+
+function sameDir(a, b) {
+  if (a.real === b.real) return true;
+  return a.dev !== 0n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+}
+
+function resolveRawDirs(cliRaws, wikiPath) {
+  const normalize = (p) => {
+    if (!p) return p;
+    if (p === "~") return homedir();
+    if (p.startsWith("~/") || p.startsWith("~\\")) return join(homedir(), p.slice(2));
+    return p;
+  };
+  const empty = (skipDetail = "") => ({ rawDirs: [], skipDetail });
+  const ignored = (reason) => empty(`knowledgeBase.rawDir ignored — ${reason}; pass --raw to scan evidence`);
+  if (cliRaws && cliRaws.length > 0) return { rawDirs: cliRaws.map(normalize).filter(Boolean), skipDetail: "" };
+  const envPath = normalize(process.env.SKILL_ENV) || join(homedir(), ".config", "parking-agents", "skill-env.json");
+  let knowledgeBase;
+  try {
+    knowledgeBase = JSON.parse(readUtf8NoBom(envPath))?.knowledgeBase;
+  } catch (err) {
+    if (err?.code === "ENOENT") return empty();
+    return empty(`env config is invalid or unreadable (${err?.code || err?.name || "error"}); pass --raw to scan evidence`);
+  }
+  const { rawDir, wikiDir } = knowledgeBase ?? {};
+  const rawDirs = (Array.isArray(rawDir) ? rawDir : [rawDir])
+    .filter((d) => typeof d === "string" && d.trim())
+    .map(normalize);
+  if (rawDirs.length === 0) return empty();
+  if (typeof wikiDir !== "string" || !wikiDir.trim()) return ignored("knowledgeBase.wikiDir is not set");
+  const configured = inspectDir(normalize(wikiDir));
+  if (!configured.ok) return ignored(`knowledgeBase.wikiDir is unavailable (${configured.reason})`);
+  const current = inspectDir(wikiPath);
+  if (!current.ok) return ignored(`--wiki is unavailable (${current.reason})`);
+  if (!sameDir(configured, current)) return ignored("knowledgeBase.wikiDir does not match --wiki");
+  return { rawDirs, skipDetail: "" };
 }
 
 const stalePages = [];
 let rawEvidenceScanned = 0;
-const candidateRawDirs = resolveRawDirs(cliRawArgs);
+const { rawDirs: candidateRawDirs, skipDetail: rawDirSkipDetail } = resolveRawDirs(cliRawArgs, wikiPath);
 const existingRawDirs = candidateRawDirs.filter((d) => existsSync(d));
 
 if (existingRawDirs.length > 0) {
@@ -820,7 +853,7 @@ if (existingRawDirs.length > 0) {
   const isTmpPath = (p) => p.split(/[\\/]+/).includes("tmp");
   for (const rd of existingRawDirs) {
     for (const rf of walkWikiMd(rd)) {
-      if (isTmpPath(rf)) continue;
+      if (isTmpPath(relative(rd, rf))) continue;
       rawEvidenceScanned++;
       const target = basename(rf, extname(rf)).replace(/^recurrence-/, "").toLowerCase();
       if (!pageMeta.has(target)) continue;
@@ -1164,7 +1197,9 @@ if (invalidTags.length > 0) {
 // === v6 + B-04: staleness 报告 ===
 console.log("\n" + C.cyan("=== Staleness (raw evidence vs page `updated`) ==="));
 if (existingRawDirs.length === 0) {
-  const missingHint = candidateRawDirs.length > 0 ? `: ${candidateRawDirs.join(", ")}` : " (pass --raw or set knowledgeBase.rawDir)";
+  let missingHint = " (pass --raw or set knowledgeBase.wikiDir and knowledgeBase.rawDir)";
+  if (candidateRawDirs.length > 0) missingHint = `: ${candidateRawDirs.join(", ")}`;
+  else if (rawDirSkipDetail) missingHint = ` (${rawDirSkipDetail})`;
   console.log(C.yellow(`  Skipped — rawDir not found${missingHint}`));
 } else {
   console.log(`  Scanned ${rawEvidenceScanned} raw evidence files (rawDir: ${existingRawDirs.join(", ")})`);

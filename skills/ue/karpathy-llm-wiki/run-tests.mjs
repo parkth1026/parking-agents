@@ -3,8 +3,8 @@
 // 夹具在运行时生成于 os.tmpdir() 沙箱（不污染技能目录）；SKILL_ENV 指向不存在的
 // 文件保证密封——validator 不回退真实机器配置（~/.config 可能指向 NAS raw）。
 // 退出码 0 = 全过 / 1 = 有失败。升级技能前先跑本文件做回归。
-import { mkdirSync, writeFileSync, rmSync, mkdtempSync, readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { cpSync, existsSync, mkdirSync, writeFileSync, rmSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync } from "node:fs";
+import { basename, join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -23,9 +23,9 @@ function check(name, cond, detail = "") {
   if (cond) { pass++; console.log(`  PASS  ${name}`); }
   else { fail++; console.log(`  FAIL  ${name} ${detail}`); }
 }
-function run(args) {
+function run(args, { env = {}, cwd } = {}) {
   try {
-    const stdout = execFileSync("node", [SCRIPT, ...args], { encoding: "utf8", env: HERMETIC_ENV });
+    const stdout = execFileSync("node", [SCRIPT, ...args], { encoding: "utf8", env: { ...HERMETIC_ENV, ...env }, cwd });
     return { code: 0, stdout };
   } catch (e) {
     return { code: e.status, stdout: e.stdout?.toString() ?? "" };
@@ -1129,6 +1129,147 @@ function run(args) {
   // 非法 type (如试图豁免 broken_link) 或非法日期 -> exit 2
   writeFileSync(accPath, JSON.stringify({ schema: "wiki-accepted-issues/1", items: [{ type: "broken_link", page: "x", reason: "no", until: "2099-01-01" }] }));
   check("attempting to exempt broken_link exits 2", run(["--wiki", wiki]).code === 2);
+}
+
+// ============ 场景 30: skill-env.json 的 rawDir 只用于它自己的 wikiDir ============
+{
+  console.log("\n[30] SKILL_ENV rawDir scoped to its own wikiDir");
+  const box = join(ROOT, "scope-box");
+  const wiki = join(box, "Wiki");
+  const other = join(box, "other-wiki");
+  const envRaw = join(box, "env-raw");
+  const cliRaw = join(box, "cli-raw");
+  for (const d of [join(wiki, "concepts"), other, envRaw, cliRaw]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(wiki, "SCHEMA.md"), "# S\n## Tags\n- llm\n");
+  writeFileSync(join(wiki, "index.md"), "# I\n- [[A]] — a\n- [[B]] — b\n- [[C]] — c\n");
+  writeFileSync(join(wiki, "log.md"), "# Log\n");
+  for (const [t, x, y] of [["A", "B", "C"], ["B", "A", "C"], ["C", "A", "B"]]) {
+    writeFileSync(join(wiki, "concepts", `${t}.md`), `---\ntitle: ${t}\ntype: concept\ntags: [llm]\nupdated: 2026-01-01\n---\n# ${t}\nSee [[${x}]] and [[${y}]].\n`);
+  }
+  writeFileSync(join(envRaw, "recurrence-A.md"), "---\nrecorded_at: 2026-06-01\n---\nenv evidence\n");
+  writeFileSync(join(cliRaw, "recurrence-B.md"), "---\nrecorded_at: 2026-06-01\n---\ncli evidence\n");
+  const envFile = join(box, "skill-env.json");
+  const runWith = (knowledgeBase, extra = [], { target = wiki, home = box } = {}) => {
+    writeFileSync(envFile, JSON.stringify({ knowledgeBase }));
+    return run(["--wiki", target, ...extra], { cwd: box, env: { SKILL_ENV: envFile, HOME: home, USERPROFILE: home } });
+  };
+  const STALE_A = "A: recurrence-A.md (2026-06-01)";
+  const STALE_B = "B: recurrence-B.md (2026-06-01)";
+
+  const link = join(box, "wiki-link");
+  symlinkSync(wiki, link, "junction");
+  const sameWiki = [["exact", wiki], ["trailing slash", `${wiki}/`], ["relative to cwd", "./Wiki"], ["~/ prefix", "~/Wiki"], ["junction/symlink", link]];
+  if (process.platform === "win32") sameWiki.push(["forward slashes + other case", `${wiki.replace(/\\/g, "/").toUpperCase()}/`]);
+  const checkScanned = (label, wikiDir, opts) => {
+    const r = runWith({ wikiDir, rawDir: envRaw }, [], opts);
+    check(`matching wikiDir (${label}) scans env rawDir`, r.code === 0 && r.stdout.includes("Scanned 1 raw evidence files") && r.stdout.includes(STALE_A), r.stdout);
+  };
+  for (const [label, wikiDir] of sameWiki) checkScanned(label, wikiDir);
+
+  const checkIgnored = (label, kb, opts) => {
+    const r = runWith({ ...kb, rawDir: envRaw }, [], opts);
+    check(`${label} wikiDir does not scan env rawDir, exit 0`,
+      r.code === 0 && r.stdout.includes("Skipped — rawDir not found") && r.stdout.includes("knowledgeBase.rawDir ignored") && !r.stdout.includes("raw evidence files") && !r.stdout.includes(STALE_A), r.stdout);
+    const configured = typeof kb.wikiDir === "string" ? kb.wikiDir.trim() : "";
+    if (configured) check(`${label} wikiDir path is not echoed`, !r.stdout.includes(configured), r.stdout);
+  };
+  const wikiFile = join(box, "wiki-file");
+  writeFileSync(wikiFile, "not a directory\n");
+  for (const [label, kb] of [
+    ["mismatched", { wikiDir: other }], ["nonexistent", { wikiDir: join(box, "gone") }], ["regular file", { wikiDir: wikiFile }],
+    ["omitted", {}], ["blank", { wikiDir: "  " }], ["space-padded", { wikiDir: `  ${wiki}  ` }], ["non-string", { wikiDir: 123 }],
+  ]) checkIgnored(label, kb);
+
+  const sameStat = (a, b) => a.dev !== 0n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+  const wikiStat = statSync(wiki, { bigint: true });
+  const kelvin = join(box, "Wi\u212ai");
+  const kelvinBefore = statSync(kelvin, { bigint: true, throwIfNoEntry: false });
+  if (kelvinBefore && sameStat(kelvinBefore, wikiStat)) {
+    console.log("  SKIP  Kelvin-sign sibling: 本文件系统把 Wi\\u212ai 与 Wiki 视为同一目录");
+  } else {
+    checkIgnored("missing Kelvin-sign sibling", { wikiDir: kelvin });
+    mkdirSync(kelvin);
+    check("Kelvin-sign sibling is a separate directory", !sameStat(statSync(kelvin, { bigint: true }), wikiStat));
+    checkIgnored("existing Kelvin-sign sibling", { wikiDir: kelvin });
+  }
+
+  const tildeHome = join(box, "tilde-home");
+  const tildeDecoyHome = join(box, "tilde-decoy-home");
+  const tildeDecoy = join(tildeDecoyHome, "~");
+  cpSync(wiki, tildeHome, { recursive: true });
+  cpSync(wiki, tildeDecoy, { recursive: true });
+  for (const wikiDir of ["~", "~/", "~\\"]) checkScanned(`${wikiDir} as HOME`, wikiDir, { target: tildeHome, home: tildeHome });
+  checkScanned("~\\ prefix", "~\\Wiki");
+  checkIgnored("~ against HOME/~", { wikiDir: "~" }, { target: tildeDecoy, home: tildeDecoyHome });
+
+  const teamHome = join(box, "team-home");
+  const teamWiki = join(box, "~team", "Wiki");
+  const teamDecoy = join(teamHome, "~team", "Wiki");
+  for (const d of [teamWiki, teamDecoy]) cpSync(wiki, d, { recursive: true });
+  checkScanned("~team/Wiki relative to cwd", "~team/Wiki", { target: teamWiki, home: teamHome });
+  checkIgnored("~team/Wiki against HOME/~team/Wiki", { wikiDir: "~team/Wiki" }, { target: teamDecoy, home: teamHome });
+
+  cpSync(cliRaw, join(box, "~team", "raw"), { recursive: true });
+  for (const [rawArg, home] of [["~team/raw", teamHome], ["~", cliRaw], ["~/", cliRaw]]) {
+    const r = runWith({}, ["--raw", rawArg], { home });
+    check(`--raw ${rawArg} scans the expected directory`, r.code === 0 && r.stdout.includes("Scanned 1 raw evidence files") && r.stdout.includes(STALE_B), r.stdout);
+  }
+
+  const UNSET_HINT = "Skipped — rawDir not found (pass --raw or set knowledgeBase.wikiDir and knowledgeBase.rawDir)";
+  for (const [label, kb] of [["blank rawDir entries", { wikiDir: wiki, rawDir: ["   "] }], ["null knowledgeBase", null], ["numeric knowledgeBase", 123]]) {
+    const r = runWith(kb);
+    check(`${label} prints the default hint, exit 0`, r.code === 0 && r.stdout.includes(UNSET_HINT), r.stdout);
+  }
+  const rPaddedRaw = runWith({ wikiDir: wiki, rawDir: [" ~"] });
+  check("space-padded rawDir ' ~' is not expanded to HOME",
+    rPaddedRaw.code === 0 && rPaddedRaw.stdout.includes("Skipped — rawDir not found:  ~") && !rPaddedRaw.stdout.includes(tildeHome), rPaddedRaw.stdout);
+  const badEnv = join(box, "bad-env.json");
+  writeFileSync(badEnv, "{not-json\n");
+  const rBadEnv = run(["--wiki", wiki], { env: { SKILL_ENV: badEnv } });
+  check("malformed SKILL_ENV reports invalid/unreadable without echoing path or claiming rawDir ignored",
+    rBadEnv.code === 0 && rBadEnv.stdout.includes("env config is invalid or unreadable") && !rBadEnv.stdout.includes("knowledgeBase.rawDir ignored") && !rBadEnv.stdout.includes(badEnv), rBadEnv.stdout);
+
+  const missingRaw = join(box, "gone-raw");
+  const rMissing = runWith({ wikiDir: wiki, rawDir: missingRaw });
+  check("matching wikiDir with missing rawDir names the rawDir",
+    rMissing.code === 0 && rMissing.stdout.includes(`Skipped — rawDir not found: ${missingRaw}`) && !rMissing.stdout.includes("ignored"), rMissing.stdout);
+
+  for (const [label, wikiDir] of [["matches", wiki], ["does not match", other]]) {
+    const r = runWith({ wikiDir, rawDir: envRaw }, ["--raw", cliRaw]);
+    check(`explicit --raw overrides env rawDir when wikiDir ${label}`,
+      r.code === 0 && r.stdout.includes("Scanned 1 raw evidence files") && r.stdout.includes(STALE_B) && !r.stdout.includes(STALE_A), r.stdout);
+  }
+}
+
+// ============ 场景 31: 仓内真实 wiki 零回归，且不读别库的 rawDir ============
+{
+  console.log("\n[31] in-repo real wikis");
+  const box = join(ROOT, "real-wiki-box");
+  const raw = join(box, "raw");
+  const unrelated = join(box, "unrelated-wiki");
+  for (const d of [raw, unrelated]) mkdirSync(d, { recursive: true });
+  const envFile = join(box, "skill-env.json");
+  writeFileSync(envFile, JSON.stringify({ knowledgeBase: { wikiDir: unrelated, rawDir: raw } }));
+  const inRepo = existsSync(join(HERE, "..", "..", "..", "package.json")) && existsSync(join(HERE, "..", "..", "product"));
+  const scaffoldLower = new Set(["schema.md", "index.md", "log.md"]);
+  for (const skill of ["ceo-copilot", "lixiang-product-grill"]) {
+    const wiki = join(HERE, "..", "..", "product", skill, "references", "wiki");
+    if (!existsSync(wiki)) {
+      if (inRepo) check(`${skill} wiki exists in repo`, false, wiki);
+      else console.log(`  SKIP  ${skill}: 仓内 wiki 不存在（独立安装副本）`);
+      continue;
+    }
+    let page = null;
+    for (const f of readdirSync(wiki, { recursive: true })) {
+      if (!f.endsWith(".md")) continue;
+      const name = basename(f);
+      if (!scaffoldLower.has(name.toLowerCase())) { page = name; break; }
+    }
+    writeFileSync(join(raw, `recurrence-${page}`), "---\nrecorded_at: 2099-01-01\n---\nNewer.\n");
+    const r = run(["--wiki", wiki], { env: { SKILL_ENV: envFile } });
+    check(`${skill} wiki passes without reading another wiki's rawDir`,
+      r.code === 0 && /Status:\s*PASS/.test(r.stdout) && r.stdout.includes("Skipped — rawDir not found"), `code=${r.code}\n${r.stdout}`);
+  }
 }
 
 rmSync(ROOT, { recursive: true, force: true });

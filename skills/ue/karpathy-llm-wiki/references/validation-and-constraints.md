@@ -20,7 +20,7 @@ node {skill-dir}/scripts/validate-wiki.mjs --wiki "{wikiDir}" (--report "{roundR
 ```
 
 子集模式（`--report` 或 `--files`，文件名含逗号时重复传 `--files`）仅校验本批次页面：跳过合入前尚不成立的 `index.md` 完整性与全局孤儿检查，但强制要求**本批零缺陷**（断链 = 0、复读退化 = 0、自引用 = 0、frontmatter 闭合且 `title` 与文件名逐字一致、目录合法、标签合规、行数与出链达标、与既有页面无跨目录同名或冲突别名碰撞）；`--planned-targets` 允许链接同波/后续轮次计划创建的页面名（但仍拦截 `[[Page|alias]]` 无锚点别名）。`--planned-targets` 禁止在整库模式下单独传入（退出码 2）。
-`--raw` 可省略且支持重复传入多个目录合并扫描：解析链 `--raw`（数组累加）> `$SKILL_ENV` > `~/.config/parking-agents/skill-env.json` 的 `knowledgeBase.rawDir`。找不到 rawDir 时 staleness 检查跳过（报告中标明），不影响其余维度。
+`--raw` 可省略且支持重复传入多个目录合并扫描：传入 `--raw` 时只用传入的目录；省略时读环境层配置，仅当 `knowledgeBase.wikiDir` 与 `--wiki` 指向同一真实目录时才使用 `knowledgeBase.rawDir`（完整路径规范化与目录判等规则见 [configuration.md](configuration.md)）。没有可用的 rawDir 或环境层文件不可读/无效时 staleness 检查跳过（报告中标明原因），不影响 8 维评分（但仅存在于该 rawDir 的来源条目会出现在 advisory 的 `Dangling Sources` 中）。
 
 ### 检查维度（8 维度 + staleness + v7 图结构体检）
 

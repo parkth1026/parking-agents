@@ -15,7 +15,7 @@ description: 维护持久化互链的 markdown 知识 wiki（Karpathy 式）—�
 
 合并后的关键字段：
 - `knowledgeBase.wikiDir` — **wiki 知识库本体** — 所有 wiki 页面（`entities/`、`concepts/`、`SCHEMA.md`、`index.md`、`log.md`）和全部产出都落在这里。
-- `knowledgeBase.rawDir` — 原始素材存放处（待 ingest 的原文文章、论文、转录稿）。同时供 Lint 的 staleness 检查使用（raw 证据日期 vs 页面 `updated`）。
+- `knowledgeBase.rawDir` — 原始素材存放处（待 ingest 的原文文章、论文、转录稿）。同时供 Lint 的 staleness 检查使用（校验脚本仅在 `knowledgeBase.wikiDir` 与 `--wiki` 指向同一目录时回退读取它；校验其他 wiki 须显式传 `--raw`）。
 - `scoring.minScore` — 通过校验的最低质量分（默认：9.0）
 - `scoring.indexCountsAsInbound` — `index.md` 目录链接是否计入孤儿页检测的入链（默认：`true`；`index.md` 是本文语义下的官方目录——无论此开关如何，其中的链接同样参与断链检查）
 - `scoring.stalenessEnforce` — 为 `true` 时，任何 stale 页面（raw 证据新于页面 `updated` 日期）直接判校验失败；默认 `false`（存量 stale 积压清完之前仅报告）
