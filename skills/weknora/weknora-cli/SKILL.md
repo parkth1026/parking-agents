@@ -46,7 +46,7 @@ weknora agent list
 weknora session ask --agent agent-example-id "问题" --reference
 ```
 
-- `weknora kb list` 默认只返回 30 条。发现 `meta.has_more` 为 `true` 时，先提高 `--limit` 重新拉取再匹配名称。
+- `weknora kb list` 与 `weknora agent list` 默认都只返回 30 条（`--limit` 客户端截断）。任一命令返回 `meta.has_more: true` 时，先提高 `--limit` 重新拉取再匹配名称。
 - 名称命中 0 个或多个时，立即停下，列出候选并询问用户，不自行猜测。
 - 需要跨领域调用自定义助手时，用 `weknora agent list` 查到 ID 后再执行 `weknora session ask`；若只是纯检索或问答选择，回到 `weknora-rag-search`。
 
@@ -56,14 +56,14 @@ weknora session ask --agent agent-example-id "问题" --reference
 
 - `weknora api GET /api/v1/knowledge-bases`（反例：传了 2 个位置参数，退出 2）。
 - `weknora api --help` 中关于哪些方法需要确认的文字已过时，不得引用；以 `weknora schema api` 的 `warnings` 为准。
-- 按 `v0.9.1:cli/cmd/api/api.go:134-143`，不带 `-y` 时 `DELETE`、`PUT`、`PATCH` 都退出 10；写方法中只有 `POST` 没有内置确认门。
+- 按 `v0.9.1:cli/cmd/api/api.go:134-143` 与 `cli/internal/cmdutil/confirm.go:164-180`，不带 `-y` 时 `DELETE`、`PUT`、`PATCH` 在非 TTY 或 JSON 输出模式下退出 10（JSON 错误写入 `stderr`，`error.type = input.confirmation_required`），在交互式 TTY 下会提示确认后执行；写方法中只有 `POST` 没有内置确认门。
 
 | 请求类别 | CLI 内置确认 | 技能执行规则 |
 | --- | --- | --- |
 | `GET` | 无 | 直接执行；禁止加 `--dry-run`（会退出 2） |
-| 只读 `POST /api/v1/wiki-search` | 无 | 直接执行，不需要确认；请求体必须带 `knowledge_base_ids`（或 `knowledge_base_id`） |
+| 只读 `POST /api/v1/wiki-search` | 无 | 直接执行，不需要确认；请求体必须带 `knowledge_base_ids`（单库也接受 `knowledge_base_id`） |
 | 其他 `POST`（写入或治理类，含带 `-d`/`--input`/`-F` 的隐式 POST） | 无 | 必须显式写 `-X POST` 并先运行 `--dry-run -X POST`；用户明确同意后去掉 `--dry-run` 再执行 |
-| `PUT`、`PATCH`、`DELETE` | 不带 `-y` 退出 10 | 先用 `--dry-run` 预览（退出 0、不发请求）；用户明确同意后去掉 `--dry-run` 并加 `-y`。不得把触发 exit 10 当作预览 |
+| `PUT`、`PATCH`、`DELETE` | 非 TTY / JSON 下不带 `-y` 退出 10；TTY 下交互确认 | 先用 `--dry-run` 预览（退出 0、不发请求）；用户明确同意后去掉 `--dry-run` 并加 `-y`。不得把触发 exit 10 当作预览 |
 
 常用调用模板（占位值 `kb-example-id`、`my-wiki-page` 不对应真实资源）：
 
@@ -96,9 +96,9 @@ MSYS_NO_PATHCONV=1 weknora api --dry-run -X DELETE /api/v1/knowledgebase/kb-exam
 
 错误判读边界：
 
-- **403**：权限不足（角色或 API key 能力不够），不得解释为接口不存在。具体守卫与能力映射见 `references/wiki.md`。
-- **404**：先确认服务器版本以及 `kb_id` / `slug` 是否存在。部分 Wiki 路由晚于 `v0.9.1`。
-- **400（`wiki-search`）**：确认请求体同时包含 `query` 与至少一个 `knowledge_base_ids` 或 `knowledge_base_id`。
+- **403**：权限不足（角色、库归属或 API key 能力不够），不得解释为接口不存在。具体守卫与能力映射见 `references/wiki.md`。
+- **404**：先确认服务器版本、`kb_id` / `slug` 是否存在，以及调用方是否有访问权限（跨库搜索的非受限 API key 路径对无权访问的库会返回 404）。部分 Wiki 路由晚于 `v0.9.1`。
+- **400**：确认目标库已启用 Wiki；调用 `wiki-search` 时同时确认 `query` 非空、提供至少一个 `knowledge_base_ids`（或 `knowledge_base_id`）、去重后不超过 32 个知识库，且 PostgreSQL 下查询词为合法正则。
 
 ## 版本基线与参考文件
 

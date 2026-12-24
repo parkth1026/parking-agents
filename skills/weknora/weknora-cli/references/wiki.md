@@ -8,7 +8,7 @@
 
 | 路由（方法 完整路径） | 守卫 | API key 能力 | 关键参数或请求体 |
 | --- | --- | --- | --- |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/pages` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `page`（默认 1）、`page_size`（默认 20）、`category_path`、`category_depth`、`page_type`、`status`、`query`、`sort_by`（默认 `updated_at`）、`sort_order`（默认 `desc`） |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/pages` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `page`（默认 1）、`page_size`（默认 20，上限 200）、`folder_id`（显式空串表示根目录，省略表示不过滤）、`category_path`、`category_depth`、`page_type`、`status`、`query`、`sort_by`（默认 `updated_at`）、`sort_order`（默认 `desc`） |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/pages/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `slug` 支持层级路径 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/revisions/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `content_version`、`version`、`limit`（默认 50）、`offset`（默认 0） |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/folders` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `parent_id`、`page_types` |
@@ -16,9 +16,9 @@
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/graph` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `mode`、`center`、`depth`、`limit`、`types` |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/stats` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数，返回页面统计、孤页与待处理任务/问题计数 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/search` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `q`、`limit`（默认 10，上限 50） |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/lint` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数 |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/lint` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数；大库响应可能超过 1 MiB（Node 默认 `maxBuffer` 会报 `ENOBUFS`） |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/issues` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `slug`、`status` |
-| `POST /api/v1/knowledgebase/{kb_id}/wiki/pages` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 页面 JSON 对象（如 `title`、`slug`、`content`、`page_type`、`status`） |
+| `POST /api/v1/knowledgebase/{kb_id}/wiki/pages` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 页面 JSON 对象，`slug` 必填（缺失在 `v0.9.1` 返回 500）；可选 `title`、`content`、`page_type`、`status` |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/revert` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 必填 `slug`、`version`（≥1） |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/folders` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | `parent_id`（空为根目录）、`name` |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/rebuild-links` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 重建库内页面双链 |
@@ -44,8 +44,8 @@
 
 - 读路由（10 条单库 GET 与 `POST /api/v1/wiki-search`）要求 `Viewer` 角色；单库路由校验 `KBAccessRead`，跨库搜索逐库调用 `AuthorizeTenantAPIKeyKnowledgeTargets`。API key 需具备 `retrieve` 或 `full access`。
 - 写路由（单库 5 条 POST、4 条 PUT、2 条 DELETE）要求 `OwnedWikiKBOrAdmin`（Admin 或该 Wiki 知识库创建者）与 `KBAccessWrite`。API key 需具备 `ingest` 或 `full access`。
-- **403 含义**：表示当前用户角色、知识库归属或 API key 能力不足，不得解释为接口不存在。排查时先核对是否为库所有者或 Admin，以及 key 是否包含所需能力；跨库搜索需对请求体里的每个目标库均有授权。
-- **404 含义**：核对 `kb_id` / `slug` 是否存在，以及服务器版本是否早于目标接口。
+- **403 含义**：表示当前用户角色、知识库归属或 API key 能力不足，不得解释为接口不存在。受限 API key 在 `POST /api/v1/wiki-search` 中引用允许范围外的库也会返回 403（`v0.9.1:internal/types/tenant_api_key.go:392-404`）。排查时先核对是否为库所有者或 Admin，以及 key 是否包含所需能力。
+- **404 含义**：核对 `kb_id` / `slug` 是否存在、服务器版本是否早于目标接口，以及调用方是否有权访问目标库（`SearchPagesAcross` 对非受限 API key 路径的越权目标库返回 404，见 `v0.9.1:internal/application/service/wiki_page.go:1326-1330`）。
 
 ## 4. 跨库搜索请求体
 
@@ -53,8 +53,8 @@
 { "query": "keyword", "knowledge_base_ids": ["kb-example-id"], "limit": 10 }
 ```
 
-- 依据 `v0.9.1:internal/handler/wiki_page.go:1168-1172`，`knowledge_base_id` 与 `knowledge_base_ids` 同时为空时服务器返回 400。
-- `query` 去除空白后为空也会返回 400。
+- 依据 `v0.9.1:internal/handler/wiki_page.go:1164-1172`，`query` 去除空白后为空、或 `knowledge_base_id` 与 `knowledge_base_ids` 同时为空时服务器返回 400。
+- 依据 `v0.9.1:internal/application/service/wiki_page.go:57,1289-1292`，去重后目标库数量超过 32 个也返回 400；PostgreSQL 后端下查询词为非法正则也会触发 400。
 - 目标库必须均为已启用的 Wiki 知识库且对当前凭据可见。
 
 ## 5. 搜索后端差异

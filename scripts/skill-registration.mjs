@@ -168,7 +168,7 @@ export function discoverDiskSkills(root = repoRoot) {
 
 /**
  * 纯函数：校验 catalog 的套装与分类技能引用。返回中文可读问题数组。
- * 数量断言（4 套装 / 6 分类）留在调用方测试，不写死在这里。
+ * 数量断言（5 套装 / 6 分类）留在调用方测试，不写死在这里。
  */
 export function validateCatalogAssignments(catalog, skills) {
   const problems = [];

@@ -35,7 +35,7 @@
 
 ## 15 个上游来源分层裁决表（#264）
 
-当前 `config/upstream-skills.json` 共纳管 15 个来源（实测 `skills/third-party/` 1,059 文件 / 51,979 KiB，`third-party/upstream/` 1,002 文件 / 24,602 KiB，合计 **76,581 KiB**）。按上述规则逐源核验后：
+当前 `config/upstream-skills.json` 共纳管 15 个来源（按 `git ls-files` 统计：`skills/third-party/` 1,056 文件 / 51,823 KiB，`third-party/upstream/` 1,002 文件 / 24,602 KiB，合计 **76,425 KiB**）。按上述规则逐源核验后：
 
 - **保留为第 2 层二开（保留副本）**：**3 个来源**（`mattpocock-skills`、`ui-ux-pro-max-skill`、`weknora`）。
 - **裁决为第 1 层拉取（去副本）**：**12 个来源**（将在 [#265](https://github.com/parkth1026/parking-agents/issues/265) 按每源一提交迁入 `config/tier1-sources.json` 并物理删除仓内副本）。

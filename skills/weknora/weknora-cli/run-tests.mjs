@@ -11,29 +11,31 @@ const SKILL_DIR = dirname(fileURLToPath(import.meta.url));
 const POST_LOCK_MARK = '晚于 v0.9.1';
 const NEGATIVE_MARK = '反例';
 
+const READ_GUARD = ['Viewer', 'KBAccessRead', 'retrieve'];
+const WRITE_GUARD = ['OwnedWikiKBOrAdmin', 'KBAccessWrite', 'ingest'];
 const LOCKED_ROUTES = [
-  'GET /api/v1/knowledgebase/{}/wiki/pages',
-  'GET /api/v1/knowledgebase/{}/wiki/pages/{}',
-  'GET /api/v1/knowledgebase/{}/wiki/revisions/{}',
-  'GET /api/v1/knowledgebase/{}/wiki/folders',
-  'GET /api/v1/knowledgebase/{}/wiki/index',
-  'GET /api/v1/knowledgebase/{}/wiki/graph',
-  'GET /api/v1/knowledgebase/{}/wiki/stats',
-  'GET /api/v1/knowledgebase/{}/wiki/search',
-  'GET /api/v1/knowledgebase/{}/wiki/lint',
-  'GET /api/v1/knowledgebase/{}/wiki/issues',
-  'POST /api/v1/knowledgebase/{}/wiki/pages',
-  'POST /api/v1/knowledgebase/{}/wiki/revert',
-  'POST /api/v1/knowledgebase/{}/wiki/folders',
-  'POST /api/v1/knowledgebase/{}/wiki/rebuild-links',
-  'POST /api/v1/knowledgebase/{}/wiki/auto-fix',
-  'PUT /api/v1/knowledgebase/{}/wiki/move-page',
-  'PUT /api/v1/knowledgebase/{}/wiki/pages/{}',
-  'PUT /api/v1/knowledgebase/{}/wiki/folders/{}',
-  'PUT /api/v1/knowledgebase/{}/wiki/issues/{}/status',
-  'DELETE /api/v1/knowledgebase/{}/wiki/pages/{}',
-  'DELETE /api/v1/knowledgebase/{}/wiki/folders/{}',
-  'POST /api/v1/wiki-search',
+  ['GET /api/v1/knowledgebase/{}/wiki/pages', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/pages/{}', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/revisions/{}', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/folders', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/index', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/graph', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/stats', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/search', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/lint', READ_GUARD],
+  ['GET /api/v1/knowledgebase/{}/wiki/issues', READ_GUARD],
+  ['POST /api/v1/knowledgebase/{}/wiki/pages', WRITE_GUARD],
+  ['POST /api/v1/knowledgebase/{}/wiki/revert', WRITE_GUARD],
+  ['POST /api/v1/knowledgebase/{}/wiki/folders', WRITE_GUARD],
+  ['POST /api/v1/knowledgebase/{}/wiki/rebuild-links', WRITE_GUARD],
+  ['POST /api/v1/knowledgebase/{}/wiki/auto-fix', WRITE_GUARD],
+  ['PUT /api/v1/knowledgebase/{}/wiki/move-page', WRITE_GUARD],
+  ['PUT /api/v1/knowledgebase/{}/wiki/pages/{}', WRITE_GUARD],
+  ['PUT /api/v1/knowledgebase/{}/wiki/folders/{}', WRITE_GUARD],
+  ['PUT /api/v1/knowledgebase/{}/wiki/issues/{}/status', WRITE_GUARD],
+  ['DELETE /api/v1/knowledgebase/{}/wiki/pages/{}', WRITE_GUARD],
+  ['DELETE /api/v1/knowledgebase/{}/wiki/folders/{}', WRITE_GUARD],
+  ['POST /api/v1/wiki-search', ['Viewer', '逐库授权校验', 'retrieve']],
 ];
 
 let passed = 0;
@@ -43,7 +45,11 @@ function check(name, ok, detail = '') {
   else failures.push(`${name}${detail ? `: ${detail}` : ''}`);
 }
 
-const read = (rel) => readFileSync(join(SKILL_DIR, rel), 'utf8');
+const fileCache = new Map();
+const read = (rel) => {
+  if (!fileCache.has(rel)) fileCache.set(rel, readFileSync(join(SKILL_DIR, rel), 'utf8'));
+  return fileCache.get(rel);
+};
 const listFiles = (dir = SKILL_DIR) =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = join(dir, entry.name);
@@ -99,7 +105,21 @@ check('frontmatter-description-bounds', desc.length > 0 && desc.length <= 1024 &
 check('frontmatter-context-triggered', !/disable-model-invocation:\s*true/.test(fm));
 check('description-scope', desc.includes('Wiki') && desc.includes('治理') && desc.includes('weknora api') && desc.includes('编排'), desc);
 check('delegates-official-skills', skillMd.includes('weknora-shared') && skillMd.includes('weknora-rag-search'));
-check('documents-discovery-and-defaults', skillMd.includes('meta.has_more') && skillMd.includes('default_kb_id') && skillMd.includes('MSYS_NO_PATHCONV=1'));
+check(
+  'documents-discovery-and-defaults',
+  skillMd.includes('weknora kb list') &&
+    skillMd.includes('weknora agent list') &&
+    skillMd.includes('meta.has_more') &&
+    skillMd.includes('default_kb_id') &&
+    skillMd.includes('MSYS_NO_PATHCONV=1'),
+);
+check(
+  'documents-confirm-gate-nuance',
+  skillMd.includes('非 TTY') &&
+    skillMd.includes('stderr') &&
+    /只有 `POST` 没有内置确认门/.test(skillMd) &&
+    !/POST[^。；\n]{0,12}退出\s*10/.test(skillMd),
+);
 
 // 3. 引用路径可解析
 for (const doc of ['SKILL.md', 'references/wiki.md']) {
@@ -128,35 +148,59 @@ check('design-version-trio', designMd.includes('tested_against: v0.10') && desig
 // 6. wiki.md 22 条锁定路由与可选路由标记
 const wikiMd = read('references/wiki.md');
 const shape = (route) => route.replace(/\{[^}]+\}|:[a-z_]+/g, '{}');
-const documented = wikiMd
-  .split(/\r?\n/)
-  .filter((line) => !line.includes(POST_LOCK_MARK))
-  .flatMap((line) => [...line.matchAll(/`(GET|POST|PUT|PATCH|DELETE) (\/api\/v1\/(?:knowledgebase\/[^`?\s]*\/wiki\/[^`?\s]+|wiki-search))[^`]*`/g)])
-  .map((m) => shape(`${m[1]} ${m[2]}`));
-const wantedSet = new Set(LOCKED_ROUTES);
-const docSet = new Set(documented);
-const missingRoutes = LOCKED_ROUTES.filter((r) => !docSet.has(r));
+const wikiLines = wikiMd.split(/\r?\n/);
+const routePattern = /`(GET|POST|PUT|PATCH|DELETE) (\/api\/v1\/(?:knowledgebase\/[^`?\s]*\/wiki\/[^`?\s]+|wiki-search))[^`]*`/g;
+const docSet = new Set();
+const routeCols = new Map();
+for (const line of wikiLines) {
+  if (line.includes(POST_LOCK_MARK)) continue;
+  const cols = line.startsWith('|') ? line.split('|').map((c) => c.trim()) : null;
+  for (const m of line.matchAll(routePattern)) {
+    const shaped = shape(`${m[1]} ${m[2]}`);
+    docSet.add(shaped);
+    if (cols && !routeCols.has(shaped)) routeCols.set(shaped, cols);
+  }
+}
+const wantedRoutes = LOCKED_ROUTES.map(([route]) => route);
+const wantedSet = new Set(wantedRoutes);
+const missingRoutes = wantedRoutes.filter((r) => !docSet.has(r));
 const extraRoutes = [...docSet].filter((r) => !wantedSet.has(r));
 check('wiki-routes-exact-22', LOCKED_ROUTES.length === 22 && missingRoutes.length === 0 && extraRoutes.length === 0,
   `missing=[${missingRoutes.join('; ')}] extra=[${extraRoutes.join('; ')}]`);
+for (const [route, [role, access, scope]] of LOCKED_ROUTES) {
+  const cols = routeCols.get(route);
+  const guardCol = cols?.[2] ?? '';
+  const scopeCol = cols?.[3] ?? '';
+  check(
+    `wiki-route-guard:${route}`,
+    Boolean(cols && guardCol.includes(role) && guardCol.includes(access) && scopeCol.includes(scope) && scopeCol.includes('full access')),
+    cols ? `${guardCol} | ${scopeCol}` : 'missing row',
+  );
+}
 for (const optRoute of ['GET /api/v1/knowledgebase/{kb_id}/wiki/documents', 'POST /api/v1/knowledgebase/{kb_id}/wiki/retry']) {
-  const line = wikiMd.split(/\r?\n/).find((l) => l.includes(optRoute));
+  const line = wikiLines.find((l) => l.includes(optRoute));
   check(`wiki-post-lock-marked:${optRoute}`, Boolean(line && line.includes(POST_LOCK_MARK)), line ?? 'missing');
 }
 check('wiki-rbac-and-403', ['Viewer', 'KBAccessRead', 'OwnedWikiKBOrAdmin', 'KBAccessWrite', 'retrieve', 'ingest', 'full access', '403'].every((s) => wikiMd.includes(s)));
 check('wiki-search-contract', wikiMd.includes('knowledge_base_ids') && wikiMd.includes('PostgreSQL') && wikiMd.includes('SQLite'));
 check('wiki-msys-guard', wikiMd.includes('MSYS_NO_PATHCONV=1'));
 
-// 7. 确认规则与已知错误回归
+// 7. 确认规则与已知错误回归（同时扫描代码块与行内反引号命令）
 for (const doc of ['SKILL.md', 'references/wiki.md']) {
   const content = read(doc);
   check(`no-stale-help-claim:${doc}`, !/Only -X DELETE is confirmation-gated|只有 DELETE 需要确认/.test(content));
   const fences = [];
-  content.replace(/```(?:bash|sh)\r?\n([\s\S]*?)```/g, (_, code) => {
+  const prose = content.replace(/```(?:bash|sh)\r?\n([\s\S]*?)```/g, (_, code) => {
     fences.push(code);
     return '';
   });
-  for (const rawLine of fences.flatMap((c) => c.replace(/\\\r?\n/g, ' ').split(/\r?\n/))) {
+  const lines = fences.flatMap((c) => c.replace(/\\\r?\n/g, ' ').split(/\r?\n/));
+  for (const proseLine of prose.split(/\r?\n/)) {
+    const cleaned = proseLine.replace(/`[^`]+`\s*[（(][^）)]*反例[^）)]*[）)]/g, '');
+    if (cleaned.includes(NEGATIVE_MARK)) continue;
+    for (const match of cleaned.matchAll(/`([^`]+)`/g)) lines.push(match[1]);
+  }
+  for (const rawLine of lines) {
     if (!rawLine.trim() || rawLine.includes(NEGATIVE_MARK)) continue;
     for (const seg of commandSegments(rawLine)) {
       let hasMsys = false;
@@ -165,41 +209,48 @@ for (const doc of ['SKILL.md', 'references/wiki.md']) {
         seg.shift();
       }
       if (seg[0] !== 'weknora' || seg[1] !== 'api') continue;
-      check(`api-has-msys:${doc}`, hasMsys, rawLine);
       const rest = seg.slice(2);
       const flags = new Map();
       const positionals = [];
       for (let i = 0; i < rest.length; i += 1) {
         const tok = rest[i];
-        if (tok === '--dry-run' || tok === '-y' || tok === '--yes') flags.set(tok, true);
+        if (tok === '--dry-run' || tok === '-y' || tok === '--yes' || tok === '--help' || tok === '-h') flags.set(tok, true);
         else if (['-X', '--method', '-d', '--data', '--input', '-F', '--field'].includes(tok)) flags.set(tok, rest[++i]);
         else if (tok.startsWith('-')) flags.set(tok, true);
         else positionals.push(tok);
       }
+      if (rest.length === 0 || flags.has('--help') || flags.has('-h')) continue;
+      check(`api-has-msys:${doc}`, hasMsys, rawLine);
       check(`api-single-positional:${doc}`, positionals.length === 1 && positionals[0].startsWith('/api/v1/'), rawLine);
       const explicitMethod = flags.get('-X') ?? flags.get('--method');
+      const bodyPayload = flags.get('-d') ?? flags.get('--data') ?? '';
       const hasBody = ['-d', '--data', '--input', '-F', '--field'].some((f) => flags.has(f));
       if (hasBody) check(`api-body-explicit-method:${doc}`, Boolean(explicitMethod), rawLine);
       const method = explicitMethod ?? 'GET';
       const isReadOnlySearch = method === 'POST' && positionals[0] === '/api/v1/wiki-search';
-      if (method === 'GET') check(`api-get-no-dry-run:${doc}`, !flags.has('--dry-run'), rawLine);
-      else if (!isReadOnlySearch) check(`api-write-has-dry-run-or-yes:${doc}`, flags.has('--dry-run') || flags.has('-y') || flags.has('--yes'), rawLine);
+      if (isReadOnlySearch) {
+        check(`api-wiki-search-has-kb:${doc}`, /"knowledge_base_ids?"\s*:/.test(bodyPayload), rawLine);
+      } else if (method === 'GET') {
+        check(`api-get-no-dry-run:${doc}`, !flags.has('--dry-run'), rawLine);
+      } else {
+        check(`api-write-requires-dry-run:${doc}`, flags.has('--dry-run') && !flags.has('-y') && !flags.has('--yes'), rawLine);
+      }
     }
   }
 }
 
 // 8. 通用常量正则检查（禁止站点字面量）
-const uuidRe = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
-const privateIpRe = /\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b/g;
-const drivePathRe = /(?<![A-Za-z])[A-Za-z]:[\\/](?![\\/])/g;
+const constantRules = [
+  ['uuid', /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/i],
+  ['private-ip', /\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b/],
+  ['drive-path', /(?<![A-Za-z])[A-Za-z]:[\\/](?![\\/])/],
+  ['unix-home-path', /\/(?:home|Users)\/[A-Za-z0-9._-]+\//],
+];
 for (const file of listFiles()) {
   const body = read(file);
-  check(`no-uuid:${file}`, !uuidRe.test(body));
-  uuidRe.lastIndex = 0;
-  check(`no-private-ip:${file}`, !privateIpRe.test(body));
-  privateIpRe.lastIndex = 0;
-  check(`no-drive-path:${file}`, !drivePathRe.test(body));
-  drivePathRe.lastIndex = 0;
+  for (const [label, re] of constantRules) {
+    check(`no-${label}:${file}`, !re.test(body));
+  }
 }
 
 if (failures.length) {
