@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * weknora-cli 离线结构与回归自测（CI 安全）。
+ * weknora 离线结构与回归自测（CI 安全）。
  * 不调用 weknora 二进制、网络、参考仓或安装器，不含任何站点字面量。
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -100,7 +100,7 @@ check('skill-frontmatter-present', Boolean(fmMatch));
 const fm = fmMatch?.[1] ?? '';
 const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim();
 const desc = fm.match(/^description:\s*(.+)$/m)?.[1]?.trim() ?? '';
-check('frontmatter-name', name === 'weknora-cli', String(name));
+check('frontmatter-name', name === 'weknora', String(name));
 check('frontmatter-description-bounds', desc.length > 0 && desc.length <= 1024 && !/[<>]/.test(desc), `len=${desc.length}`);
 check('frontmatter-context-triggered', !/disable-model-invocation:\s*true/.test(fm));
 check('description-scope', desc.includes('Wiki') && desc.includes('治理') && desc.includes('weknora api') && desc.includes('编排'), desc);
@@ -131,9 +131,9 @@ for (const doc of ['SKILL.md', 'references/wiki.md']) {
 
 // 4. openai.yaml 元数据
 const openaiYaml = read('agents/openai.yaml');
-check('openai-display-name', /display_name:\s*"?weknora-cli"?/.test(openaiYaml));
+check('openai-display-name', /display_name:\s*"?weknora"?/.test(openaiYaml));
 check('openai-short-description', /short_description:\s*"?.+"?/.test(openaiYaml));
-check('openai-default-prompt', /default_prompt:.*\$weknora-cli/.test(openaiYaml));
+check('openai-default-prompt', /default_prompt:.*\$weknora(?:\s|$|")/.test(openaiYaml));
 check('openai-allows-implicit', !/allow_implicit_invocation:\s*false/.test(openaiYaml));
 
 // 5. design.md 四节、AC 与版本三元组
@@ -258,4 +258,4 @@ if (failures.length) {
   console.error(`${passed} passed, ${failures.length} failed`);
   process.exit(1);
 }
-console.log(`PASS weknora-cli run-tests: ${passed} checks`);
+console.log(`PASS weknora run-tests: ${passed} checks`);

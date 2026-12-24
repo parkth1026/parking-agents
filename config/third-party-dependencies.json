@@ -182,7 +182,7 @@
     },
     {
       "kind": "runtime",
-      "consumer": "skills/weknora/weknora-cli/SKILL.md",
+      "consumer": "skills/weknora/weknora/SKILL.md",
       "source": "weknora",
       "skills": [
         "weknora-shared",

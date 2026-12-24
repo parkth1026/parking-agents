@@ -1,5 +1,5 @@
 ---
-name: weknora-cli
+name: weknora
 description: 处理 WeKnora Wiki（页面、目录、修订、回滚、图谱、统计、跨库 wiki-search）、Wiki 治理（rebuild-links、lint、auto-fix、issues）、通过 weknora api 调用未封装 REST 接口，以及跨领域编排（如运行时发现库或助手并串联 Wiki 与治理步骤）时使用。
 ---
 
@@ -26,7 +26,8 @@ description: 处理 WeKnora Wiki（页面、目录、修订、回滚、图谱、
 执行任务前按需确认环境与真实命令契约：
 
 ```bash
-weknora doctor        # 查看 data.summary.all_passed
+weknora doctor        # 查看 data.summary.all_passed；server_version 可能来自缓存
+weknora doctor --no-cache   # 核实服务器当前版本时使用
 weknora --version     # 本地自建可能输出 dev，不能据此推断服务器版本
 weknora config view   # 查看 active_profile 与 project_link
 weknora schema api    # 以 warnings 为准，不要引用过时的 api --help 确认说明
@@ -46,7 +47,7 @@ weknora agent list
 weknora session ask --agent agent-example-id "问题" --reference
 ```
 
-- `weknora kb list` 与 `weknora agent list` 默认都只返回 30 条（`--limit` 客户端截断）。任一命令返回 `meta.has_more: true` 时，先提高 `--limit` 重新拉取再匹配名称。
+- `weknora kb list` 与 `weknora agent list` 默认都只返回 30 条（`--limit` 客户端截断）。仅当 `meta.has_more === true` 时，先提高 `--limit` 重新拉取再匹配名称。未截断的响应不含 `meta.has_more`，只返回 `meta: {count, total_count}`。
 - 名称命中 0 个或多个时，立即停下，列出候选并询问用户，不自行猜测。
 - 需要跨领域调用自定义助手时，用 `weknora agent list` 查到 ID 后再执行 `weknora session ask`；若只是纯检索或问答选择，回到 `weknora-rag-search`。
 
@@ -91,13 +92,14 @@ MSYS_NO_PATHCONV=1 weknora api --dry-run -X DELETE /api/v1/knowledgebase/kb-exam
 
 1. **发现资源**：运行 `weknora kb list --format json`（必要时扩大 `--limit`）或 `weknora agent list`，确认唯一目标 ID。
 2. **分派入口**：普通库/文档/会话命令按 `weknora-shared` 执行；纯问答与片段检索交给 `weknora-rag-search`；Wiki 路由与未封装接口查阅 `references/wiki.md` 后通过 `weknora api` 执行。
+   - 知识库上传文档数为 `0` 但有 Wiki 页面时，`weknora search docs` 与 `weknora search chunks` 在该类库上返回 `0` 条（未测 `chat` / `session ask`）；可改查 `GET /wiki/search` 或 `POST /api/v1/wiki-search`。
 3. **写操作预览与确认**：任何写入或治理动作先用 `--dry-run` 展示请求方法、路径与请求体；等待用户明确同意后再执行真实请求。
 4. **回读校验**：写入成功后调用对应只读 `GET` 接口核对状态与字段。
 
 错误判读边界：
 
 - **403**：权限不足（角色、库归属或 API key 能力不够），不得解释为接口不存在。具体守卫与能力映射见 `references/wiki.md`。
-- **404**：先确认服务器版本、`kb_id` / `slug` 是否存在，以及调用方是否有访问权限（跨库搜索的非受限 API key 路径对无权访问的库会返回 404）。部分 Wiki 路由晚于 `v0.9.1`。
+- **404**：先确认服务器版本、`kb_id` / `slug` 是否存在，以及调用方是否有访问权限（跨库搜索的非受限 API key 路径对无权访问的库会返回 404）。部分 Wiki 路由晚于 `v0.9.1`。`weknora api` 遇到 HTTP 404 时退出 4，并在 `stderr` 输出 `error.type: "resource.not_found"`（不含 `retry_argv`）；`weknora schema api` 仍警告类型化错误覆盖不完整，因此先判断退出码。
 - **400**：确认目标库已启用 Wiki；调用 `wiki-search` 时同时确认 `query` 非空、提供至少一个 `knowledge_base_ids`（或 `knowledge_base_id`）、去重后不超过 32 个知识库，且 PostgreSQL 下查询词为合法正则。
 
 ## 版本基线与参考文件

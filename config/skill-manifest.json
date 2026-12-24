@@ -1109,7 +1109,7 @@
     "scripts/ue-log-analysis.mjs",
     "scripts/validate-patterns.mjs"
   ],
-  "skills/weknora/weknora-cli": [
+  "skills/weknora/weknora": [
     "SKILL.md",
     "agents/openai.yaml",
     "references/design.md",

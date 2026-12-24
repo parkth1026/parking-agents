@@ -9,19 +9,19 @@
 | 路由（方法 完整路径） | 守卫 | API key 能力 | 关键参数或请求体 |
 | --- | --- | --- | --- |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/pages` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `page`（默认 1）、`page_size`（默认 20，上限 200）、`folder_id`（显式空串表示根目录，省略表示不过滤）、`category_path`、`category_depth`、`page_type`、`status`、`query`、`sort_by`（默认 `updated_at`）、`sort_order`（默认 `desc`） |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/pages/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `slug` 支持层级路径 |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/revisions/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `content_version`、`version`、`limit`（默认 50）、`offset`（默认 0） |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/pages/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `slug` 支持层级路径；含 `/` 时，原样书写与编码为 `%2F` 在当前 CLI 上均可用 |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/revisions/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `content_version`、`version`、`limit`（默认 50）、`offset`（默认 0）；含 `/` 的 `slug` 写法同上 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/folders` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `parent_id`、`page_types` |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/index` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `types`、`limit`、`cursor` |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/index` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `types`、`limit`、`cursor`（偏移量，对选中的分组统一生效） |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/graph` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `mode`、`center`、`depth`、`limit`、`types` |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/stats` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数，返回页面统计、孤页与待处理任务/问题计数 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/search` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `q`、`limit`（默认 10，上限 50） |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/lint` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数；大库响应可能超过 1 MiB（Node 默认 `maxBuffer` 会报 `ENOBUFS`） |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/lint` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数；大库响应实测约 2.96 MB（2.82 MiB），接近 Node 默认 `maxBuffer`（1 MiB）的 3 倍，不调大会报 `ENOBUFS`；`--format text` 原文与 JSON 信封的字节数略有差异 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/issues` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `slug`、`status` |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/pages` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 页面 JSON 对象，`slug` 必填（缺失在 `v0.9.1` 返回 500）；可选 `title`、`content`、`page_type`、`status` |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/revert` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 必填 `slug`、`version`（≥1） |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/folders` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | `parent_id`（空为根目录）、`name` |
-| `POST /api/v1/knowledgebase/{kb_id}/wiki/rebuild-links` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 重建库内页面双链 |
+| `POST /api/v1/knowledgebase/{kb_id}/wiki/rebuild-links` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 重建库内页面双链；接受空请求体 |
 | `POST /api/v1/knowledgebase/{kb_id}/wiki/auto-fix` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 自动修复可修问题 |
 | `PUT /api/v1/knowledgebase/{kb_id}/wiki/move-page` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 必填 `slug`，目标 `folder_id`（空为根目录） |
 | `PUT /api/v1/knowledgebase/{kb_id}/wiki/pages/{slug}` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 可选 `title`、`content`、`summary`、`page_type`、`status`、`aliases`、`version`（>0 时启用乐观锁，冲突返回 409） |
@@ -29,11 +29,20 @@
 | `PUT /api/v1/knowledgebase/{kb_id}/wiki/issues/{issue_id}/status` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 必填 `status`：`pending`、`ignored` 或 `resolved` |
 | `DELETE /api/v1/knowledgebase/{kb_id}/wiki/pages/{slug}` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 删除指定页面 |
 | `DELETE /api/v1/knowledgebase/{kb_id}/wiki/folders/{folder_id}` | `OwnedWikiKBOrAdmin` + `KBAccessWrite` | `ingest` 或 `full access` | 删除指定目录 |
-| `POST /api/v1/wiki-search` | `Viewer` + 逐库授权校验 | `retrieve` 或 `full access` | 必填 `query` 与 `knowledge_base_ids`（或 `knowledge_base_id`），可选 `limit` |
+| `POST /api/v1/wiki-search` | `Viewer` + 逐库授权校验 | `retrieve` 或 `full access` | 必填 `query` 与 `knowledge_base_ids`（或 `knowledge_base_id`），可选 `limit`（默认 10，上限 50，所有目标库合计） |
+
+响应结构（2026-12-24 在服务器 `0.9.1` 实测；单库路由省略前缀，字段位于 CLI JSON 信封的 `data` 下）：
+
+- `GET /wiki/pages`：`{page, page_size, pages, total, total_pages}`。
+- `GET /wiki/revisions/{slug}`：`{current_version, revisions, total}`。
+- `GET /wiki/folders`：`{folders, parent_id}`。
+- `GET /wiki/index`：顶层为 `{groups, intro, version}`。`next_cursor` 位于每个被截断的 `groups[]` 条目内，未截断的条目不含该字段。`cursor` 是偏移量，对所有选中的分组统一生效；省略 `types` 时仍返回全部 5 个分组。只翻某一分组时，同时传该分组的 `types` 与它的 `next_cursor`（作为 `cursor`）。
+- `GET /wiki/stats`：主要字段为 `total_pages`、`total_links`、`pages_by_type`、`orphan_count`、`pending_issues`、`pending_tasks`、`is_active`、`recent_updates`。
+- `POST /api/v1/wiki-search`：CLI JSON 为双层嵌套，即 `envelope.data = {data: [...], success: true}`，结果数组位于 `envelope.data.data`。
 
 ## 2. 晚于锁定版本的可选接口
 
-以下接口不在 `v0.9.1` 路由表内，调用前先核对目标服务器版本；返回 404 时按版本不支持处理：
+以下接口不在 `v0.9.1` 路由表内，调用前先核对目标服务器版本；返回 404 时，先核对 `kb_id` 与访问权限，若确无此路由再按版本不支持处理（`weknora api` 遇到 HTTP 404 均退出 4，缺失页面同样如此）：
 
 - `GET /api/v1/knowledgebase/{kb_id}/wiki/documents`（晚于 v0.9.1）
 - `POST /api/v1/knowledgebase/{kb_id}/wiki/retry`（晚于 v0.9.1）
@@ -45,7 +54,7 @@
 - 读路由（10 条单库 GET 与 `POST /api/v1/wiki-search`）要求 `Viewer` 角色；单库路由校验 `KBAccessRead`，跨库搜索逐库调用 `AuthorizeTenantAPIKeyKnowledgeTargets`。API key 需具备 `retrieve` 或 `full access`。
 - 写路由（单库 5 条 POST、4 条 PUT、2 条 DELETE）要求 `OwnedWikiKBOrAdmin`（Admin 或该 Wiki 知识库创建者）与 `KBAccessWrite`。API key 需具备 `ingest` 或 `full access`。
 - **403 含义**：表示当前用户角色、知识库归属或 API key 能力不足，不得解释为接口不存在。受限 API key 在 `POST /api/v1/wiki-search` 中引用允许范围外的库也会返回 403（`v0.9.1:internal/types/tenant_api_key.go:392-404`）。排查时先核对是否为库所有者或 Admin，以及 key 是否包含所需能力。
-- **404 含义**：核对 `kb_id` / `slug` 是否存在、服务器版本是否早于目标接口，以及调用方是否有权访问目标库（`SearchPagesAcross` 对非受限 API key 路径的越权目标库返回 404，见 `v0.9.1:internal/application/service/wiki_page.go:1326-1330`）。
+- **404 含义**：核对 `kb_id` / `slug` 是否存在、服务器版本是否早于目标接口，以及调用方是否有权访问目标库（`SearchPagesAcross` 对非受限 API key 路径的越权目标库返回 404，见 `v0.9.1:internal/application/service/wiki_page.go:1326-1330`）。此时 `weknora api` 退出 4，`stdout` 为空，`stderr` 含 `error.type: "resource.not_found"`。
 
 ## 4. 跨库搜索请求体
 
@@ -56,6 +65,7 @@
 - 依据 `v0.9.1:internal/handler/wiki_page.go:1164-1172`，`query` 去除空白后为空、或 `knowledge_base_id` 与 `knowledge_base_ids` 同时为空时服务器返回 400。
 - 依据 `v0.9.1:internal/application/service/wiki_page.go:57,1289-1292`，去重后目标库数量超过 32 个也返回 400；PostgreSQL 后端下查询词为非法正则也会触发 400。
 - 目标库必须均为已启用的 Wiki 知识库且对当前凭据可见。
+- 服务器一次查询所有目标库，按 `match_rank`、`updated_at` 降序排序，再对总数应用 `limit`（默认 10，上限 50），不是每库各取 `limit` 条。排序没有唯一的末级排序键，两项都相同的结果不保证顺序（`v0.9.1:internal/application/repository/wiki_page.go:1518-1565`）。2026-12-24 实测中，颠倒 `knowledge_base_ids` 顺序时前 10 条顺序相同。
 
 ## 5. 搜索后端差异
 
