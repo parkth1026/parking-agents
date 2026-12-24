@@ -2,7 +2,7 @@
 
 本文件记录一个已交付案例的具体取值，用作参考，不作为通用规范。不要把港口项目的事实、媒体或结论复制到其他案例。
 
-目录：`agent/product/2026-12-18-OICT-CAD港口场景生成能力说明书/`（相对仓库根）
+两个案例页是项目交付物，不在技能的源码仓库里，也不在安装副本里。需要用到它们时，由用户提供所在目录。
 
 | 文件 | 类型 | 参考点 |
 |---|---|---|
@@ -18,9 +18,7 @@
 
 ## 刷新基准案例
 
-只在需要刷新这两个原生基准案例时执行（PowerShell，仓库根）。`$skill` 填本技能目录的绝对路径：
+只在需要刷新这两个原生基准案例时执行。`<本技能目录>` 和 `<案例目录>` 都换成绝对路径：
 
-    $skill = '<本技能目录的绝对路径>'
-    $dir = 'agent/product/2026-12-18-OICT-CAD港口场景生成能力说明书'
-    node "$skill/scripts/build-page.mjs" "$dir/Scene-Agent.html" --title "Scene Agent" --top start
-    node "$skill/scripts/build-page.mjs" "$dir/OICT2-Horizon-WebGL-UE.html" --title "Render Comparison"
+    node "<本技能目录>/scripts/build-page.mjs" "<案例目录>/Scene-Agent.html" --title "Scene Agent" --top start
+    node "<本技能目录>/scripts/build-page.mjs" "<案例目录>/OICT2-Horizon-WebGL-UE.html" --title "Render Comparison"
