@@ -1,0 +1,7 @@
+interface:
+  display_name: "use-gemini"
+  short_description: "通过已登录的 Gemini 网页端 Chat 调研、分析与评审"
+  default_prompt: "Use $use-gemini"
+
+policy:
+  allow_implicit_invocation: true
