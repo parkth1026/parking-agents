@@ -129,7 +129,7 @@ const VERIFIED_BENIGN_ALLOWLIST = new Map([
     { "credential-token": new Set([["ghp", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].join("_")]) },
   ],
   [
-    ".agents/skills/ai-env-check/run-tests.mjs",
+    "skills/pub/ai-model-check/tests/env-tests.mjs",
     {
       "credential-token": new Set([
         ["http://alice", "s3cret@"].join(":"),
@@ -137,6 +137,7 @@ const VERIFIED_BENIGN_ALLOWLIST = new Map([
         ["sk", "ant", "should", "hide", "1234567890"].join("-"),
         ["sk", "abcdefghijklmnop1234"].join("-"),
       ]),
+      "private-ip": new Set([ip(192, 168, 1, 1)]),
     },
   ],
 ]);

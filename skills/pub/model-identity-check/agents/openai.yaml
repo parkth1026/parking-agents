@@ -1,7 +1,0 @@
-interface:
-  display_name: "model-identity-check"
-  short_description: "核对请求的模型是否就是实际提供服务的模型，检测静默换模与降级"
-  default_prompt: "使用 $model-identity-check 先列出请求计划，确认额度后对待测账号跑指纹、能力差分与开销差分，再按判决规则给出身份结论。"
-
-policy:
-  allow_implicit_invocation: false

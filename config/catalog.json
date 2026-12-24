@@ -165,7 +165,7 @@
     {
       "id": "ai",
       "title": "AI 协作与生活",
-      "blurb": "多模型网页协作、角色生成、任务升维、概念测验与选购调研",
+      "blurb": "多模型网页协作、角色生成、任务升维、概念测验、选购调研与 AI 账号体检",
       "skills": [
         "use-deepseek",
         "use-gpt-pro",
@@ -173,7 +173,7 @@
         "ambitious",
         "concept-understanding-test",
         "shopping-deep-research",
-        "model-identity-check"
+        "ai-model-check"
       ]
     }
   ],
