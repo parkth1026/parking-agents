@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -245,7 +245,7 @@ test("AC-2: pskills --version, --help, list, install, status, remove, ui, and no
 
     // 4. install --agents codex --skills story-workflow --json (real copy install)
     const realInstall = runPskills(
-      ["install", "--agents", "codex", "--skills", "story-workflow", "--json"],
+      ["install", "--agents", "codex", "--skills", "story-workflow", "--copy", "--json"],
       { env },
     );
     assert.equal(realInstall.status, 0, realInstall.stderr);
@@ -341,13 +341,13 @@ test("AC-3: pskills doctor [--json] & exported runDoctor detect all 4 anomaly ca
   try {
     // Part A: Healthy sandbox -> exit 0, healthy: true, 0 anomalies (Claude + Codex standard install is NOT a duplicate)
     const cleanEnv = makeIsolatedEnv(cleanHome);
-    const seedClean = runPskills(["install", "--agents", "codex,claude", "--skills", "story-workflow", "--json"], {
+    const seedClean = runPskills(["install", "--agents", "codex,claude", "--skills", "story-workflow", "--copy", "--json"], {
       env: cleanEnv,
     });
     assert.equal(seedClean.status, 0, seedClean.stderr);
     // Also place same skill in Antigravity private dir (~/.gemini/config/skills) — shadowsShared=true must NOT flag duplicate!
     mkdirSync(join(cleanHome, ".gemini", "config"), { recursive: true });
-    const seedAgy = runPskills(["install", "--target", "gemini", "--skills", "story-workflow", "--json"], {
+    const seedAgy = runPskills(["install", "--target", "gemini", "--skills", "story-workflow", "--copy", "--json"], {
       env: cleanEnv,
     });
     assert.equal(seedAgy.status, 0, seedAgy.stderr);
@@ -381,6 +381,7 @@ test("AC-3: pskills doctor [--json] & exported runDoctor detect all 4 anomaly ca
           "codex,claude",
           "--skills",
           "story-workflow,ceo-copilot,lixiang-product-grill,b2b-product-review,mindmap",
+          "--copy",
           "--json",
         ],
         { env: dirtyEnv },
@@ -389,7 +390,7 @@ test("AC-3: pskills doctor [--json] & exported runDoctor detect all 4 anomaly ca
     );
     // Also install story-workflow into ~/.codex/skills so Codex has an on-disk duplicate across codex + shared
     assert.equal(
-      runPskills(["install", "--target", "codex", "--skills", "story-workflow", "--json"], { env: dirtyEnv }).status,
+      runPskills(["install", "--target", "codex", "--skills", "story-workflow", "--copy", "--json"], { env: dirtyEnv }).status,
       0,
     );
 
@@ -429,7 +430,10 @@ test("AC-3: pskills doctor [--json] & exported runDoctor detect all 4 anomaly ca
       body: "---\nname: b2b-product-review\n---\nold base\n",
     });
     writeFileSync(join(b2bDir, "SKILL.md"), "---\nname: b2b-product-review\n---\nlocal edit on old base\n", "utf8");
-    // (d) install-missing: delete mindmap from claudeSkills after managed install logged it
+    // (d) install-missing: an independent copy in claudeSkills vanishes after its managed install was logged.
+    // A single target holds its own copy; the routed install above only left a link here.
+    assert.equal(runPskills(["install", "--target", "claude", "--skills", "mindmap", "--copy", "--json"], { env: dirtyEnv }).status, 0);
+    assert.equal(lstatSync(join(claudeSkills, "mindmap")).isSymbolicLink(), false);
     rmSync(join(claudeSkills, "mindmap"), { recursive: true, force: true });
     // (e) source-mismatch: plant mindmap in codexSkills with wrong receipt source
     writeSyntheticManagedCopy(codexSkills, {
@@ -1067,7 +1071,7 @@ test("Issue #273: pskills preset list/save/apply/delete, install --preset, expor
     assert.equal(existsSync(join(homeA, ".agents", "skills", "gh")), false);
 
     const applyCodex = runPskills(
-      ["preset", "apply", "team-starter", "--agents", "codex", "--json"],
+      ["preset", "apply", "team-starter", "--agents", "codex", "--mode", "copy", "--json"],
       { env: envA },
     );
     assert.equal(applyCodex.status, 0, `${applyCodex.stdout}\n${applyCodex.stderr}`);
@@ -1075,7 +1079,7 @@ test("Issue #273: pskills preset list/save/apply/delete, install --preset, expor
     assert.equal(existsSync(join(homeA, ".agents", "skills", "mindmap", ".skill-receipt.json")), true);
 
     const installViaFlag = runPskills(
-      ["install", "--preset", "team-starter", "--agents", "claude", "--json"],
+      ["install", "--preset", "team-starter", "--agents", "claude", "--mode", "copy", "--json"],
       { env: envA },
     );
     assert.equal(installViaFlag.status, 0, `${installViaFlag.stdout}\n${installViaFlag.stderr}`);
@@ -1123,11 +1127,11 @@ test("Issue #273: pskills preset list/save/apply/delete, install --preset, expor
     assert.equal(dryImp.status, 0, `${dryImp.stdout}\n${dryImp.stderr}`);
     assert.equal(existsSync(join(homeB, ".agents", "skills", "gh")), false);
 
-    const realImp = runPskills(["import", profilePath, "--agents", "codex,claude", "--json"], { env: envB });
+    const realImp = runPskills(["import", profilePath, "--agents", "codex,claude", "--mode", "copy", "--json"], { env: envB });
     assert.equal(realImp.status, 0, `${realImp.stdout}\n${realImp.stderr}`);
     for (const sk of ["gh", "mindmap", "ext-shared-tool"]) {
       assert.equal(existsSync(join(homeB, ".agents", "skills", sk, ".skill-receipt.json")), true);
-      assert.equal(existsSync(join(homeB, ".claude", "skills", sk, ".skill-receipt.json")), true);
+      assert.equal(realpathSync(join(homeB, ".claude", "skills", sk)), realpathSync(join(homeB, ".agents", "skills", sk)));
     }
 
     // 6. pskills preset delete blocks built-in and deletes custom
@@ -1180,7 +1184,7 @@ test("#288 importing pskills from stdin does not run the CLI", t => {
   assert.equal(r.stdout, "");
 });
 
-test("#288 protocol is read-only and deployments come only from receipts in the requested scope", t => {
+test("#288 protocol is read-only and copy deployments expose their receipts in the requested scope", t => {
   const home = mkdtempSync(join(tmpdir(), "pskills-contract-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const env = makeIsolatedEnv(home);
@@ -1202,9 +1206,10 @@ test("#288 protocol is read-only and deployments come only from receipts in the 
   assert.ok(run("list").skills.some(s => s.name === "mindmap"));
   assert.deepEqual(run("preset", "save", "contract-set", "--title", "Testing", ...skills).preset.skills, ["mindmap"]);
   assert.deepEqual(run("status", ...skills).deployments, []);
+  assert.deepEqual([protocol.installModes, protocol.defaultInstallMode], [["link", "copy"], "link"]);
   const scope = ["--project", project];
-  const plan = run("install", ...skills, ...scope, "--dry-run");
-  run("install", ...skills, ...scope, "--expected-preview", plan.preview);
+  const plan = run("install", ...skills, ...scope, "--copy", "--dry-run");
+  run("install", ...skills, ...scope, "--copy", "--expected-preview", plan.preview);
   assert.deepEqual(run("status", ...skills).deployments, []);
   const deployed = run("status", ...skills, ...scope).deployments;
   assert.equal(deployed.length, 1);
@@ -1212,7 +1217,7 @@ test("#288 protocol is read-only and deployments come only from receipts in the 
   assert.equal(deployed[0].path, path);
   assert.equal(deployed[0].receiptPath, join(path, ".skill-receipt.json"));
   assert.equal(JSON.parse(readFileSync(deployed[0].receiptPath)).name, "mindmap");
-  const shared = run("install", ...skills, "--agents", "codex,zcode");
+  const shared = run("install", ...skills, "--agents", "codex,zcode", "--copy");
   assert.equal(shared.targets.length, 1);
   assert.deepEqual(shared.targets[0].created, ["mindmap"]);
   assert.deepEqual([...shared.targets[0].demandedBy].sort(), ["codex", "zcode"]);
@@ -1225,6 +1230,27 @@ test("#288 protocol is read-only and deployments come only from receipts in the 
   assert.deepEqual(run("protocol"), protocol);
   assert.equal(digest(), before);
   console.log("protocol", JSON.stringify(protocol), "sha256", before, digest());
+});
+
+test("install --preset keeps the preset's saved installMode, the same as preset apply", t => {
+  const home = mkdtempSync(join(tmpdir(), "pskills-preset-mode-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = makeIsolatedEnv(home);
+  const run = (...args) => {
+    const r = runPskills([...args, "--json"], { env });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return JSON.parse(r.stdout);
+  };
+  run("preset", "save", "snap", "--title", "snap", "--skills", "mindmap", "--copy");
+  const modes = () => [["install", "--preset", "snap"], ["preset", "apply", "snap"]]
+    .flatMap(command => [[], ["--link"]].map(flags => run(...command, ...flags, "--agents", "codex,claude", "--dry-run").installMode));
+  assert.deepEqual(modes(), ["copy", "link", "copy", "link"]);
+
+  const file = join(home, ".parking-agents", "presets.json");
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  for (const preset of Array.isArray(saved.presets) ? saved.presets : Object.values(saved.presets)) delete preset.installMode;
+  writeFileSync(file, JSON.stringify(saved));
+  assert.deepEqual(modes(), ["link", "link", "link", "link"]);
 });
 
 test("#288 mixed deployments retain protected paths and explain stale previews", t => {
@@ -1282,7 +1308,7 @@ test("#288 a missing publication file is a failure alongside a completed and a p
   mkdirSync(foreign, { recursive: true });
   writeFileSync(join(foreign, "SKILL.md"), "keep");
   const env = makeIsolatedEnv(home, { PARKING_AGENTS_REPO_ROOT: root });
-  const r = runPskills(["install", "--agents", "codex,claude", "--skills", "ready,unpublished", "--json"], { env });
+  const r = runPskills(["install", "--agents", "codex,claude", "--skills", "ready,unpublished", "--copy", "--json"], { env });
   assert.notEqual(r.status, 0);
   const { details, ok } = JSON.parse(r.stdout);
   assert.equal(ok, false);

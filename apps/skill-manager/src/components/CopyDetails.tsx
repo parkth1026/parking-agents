@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "~/api";
 import { LocalPath } from "~/components/LocalPath";
 import { Button } from "~/components/ui/button";
-import { copyLabels, type SkillComputedStatus } from "~/model";
+import { copyLabels, isHealthyCopy, type SkillComputedStatus } from "~/model";
 import type { FileDiff } from "~/types";
 
 const actions: Record<string, string> = {
@@ -57,7 +57,8 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
       {copies.map(c => {
         const ref = { name: c.name, locationId: c.locationId, preview: c.preview };
         const hasUpstreamSource = c.hasActiveSource ?? (!c.retired && !c.isLocalAdopted);
-        const choices = c.allowedActions.filter(
+        // A link has no bytes of its own to update or archive; it is removed with the regular uninstall.
+        const choices = c.linkTarget ? [] : c.allowedActions.filter(
           a => actions[a] && (hasUpstreamSource || !["update", "refresh", "repair", "restore"].includes(a)),
         );
         const hasProtectedRetiredContent =
@@ -92,17 +93,18 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
         return (
           <div key={c.locationId} className="space-y-2 rounded-xl border border-[#e1ded7] bg-[#faf9f6] p-3 break-all">
             <div className="flex justify-between items-center gap-2">
-              <b>{c.display}</b><b className={c.state === "synced" ? "text-green-800" : "text-amber-800"}>{copyLabels[c.state]}</b>
+              <b>{c.display}</b><b className={isHealthyCopy(c.state) ? "text-green-800" : "text-amber-800"}>{copyLabels[c.state]}</b>
             </div>
             <div>{c.readers.join("、")}</div>
-            {c.sourceDir && <div>仓库 <LocalPath display={c.sourceDir} copyPath={c.sourceDir} reveal={{ kind: "repo-skill", skillName: c.name }} /></div>}
+            {c.linkTarget && <div>联接到 <code className="path">{c.linkTarget}</code></div>}
+            {c.sourceDir && !c.linkTarget && <div>仓库 <LocalPath display={c.sourceDir} copyPath={c.sourceDir} reveal={{ kind: "repo-skill", skillName: c.name }} /></div>}
             <div>本地 <LocalPath display={c.installDir} copyPath={c.installDir} reveal={{ kind: "location", locationId: c.locationId, skillName: c.name }} /></div>
             {c.installedAt && <div>安装于 {new Date(c.installedAt).toLocaleString()}</div>}
-            <div title={`${c.installedRef} → ${c.sourceRef}`}>
+            {!c.linkTarget && <div title={`${c.installedRef} → ${c.sourceRef}`}>
               安装记录 {c.installedRef?.slice(0, 10) ?? "无"} · 当前 {c.tag ?? c.sourceRef?.slice(0, 10) ?? "未知"}
               {c.dirty?.length ? " · 有未提交变化" : ""}
               {c.versionChanged ? " · 版本记录变化" : ""}
-            </div>
+            </div>}
             {c.rules && <div>转换规则 {c.installedRules?.slice(0, 10)} → {c.rules.slice(0, 10)}</div>}
             {c.reason && <p className="text-amber-800">{c.reason}</p>}
             {(c.preservedUserFiles?.length ?? 0) > 0 && (

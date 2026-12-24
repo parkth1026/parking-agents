@@ -30,6 +30,11 @@
  * OS (EBUSY/EPERM/EACCES, e.g. an Agent holds a file open) keeps the old version
  * and reports "deferred"; no process is killed. A crash between the two renames
  * is repaired by recover() on the next run.
+ *
+ * Links to a skill directory go through the same lock and recovery. A swap with a link on
+ * either side is journaled as Swap (see "link transactions"). The directory holding a shared
+ * copy also keeps LINK_INDEX, the links created to it, so a later uninstall still finds them
+ * after an environment variable has moved a host directory.
  */
 
 import { publication, safePath } from "./skill-install-publication.mjs";
@@ -52,11 +57,17 @@ import {
   rmdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { displayHomePath, resolveAllUniqueLocations, userHome } from "./agent-registry.mjs";
+import {
+  expectedRepoInstallName, fileId, isInside, isReadableRegularFile, normalizePathForCompare, physicalPath, readLinkDestination, realOrNull,
+  resolveStoredLinkTarget, sameEntry, samePhysicalPath, slotId,
+} from "./skill-paths.mjs";
 import { deriveView } from "./skill-install-state.mjs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const RECEIPT_FILE = ".skill-receipt.json";
@@ -117,20 +128,6 @@ function parseSkillMdMeta(mdText) {
     return null;
   };
   return { declaredName: readKey("name"), description: readKey("description") };
-}
-
-function stripWinPrefix(raw) {
-  const s = String(raw ?? "");
-  if (/^(?:\\\\\?|\\\?\?)\\UNC\\/i.test(s)) return "\\\\" + s.replace(/^(?:\\\\\?|\\\?\?)\\UNC\\/i, "");
-  return s.replace(/^(?:\\\\\?|\\\?\?)\\/, "");
-}
-
-function resolveLinkPath(linkPath, rawTarget) {
-  const cleaned = stripWinPrefix(rawTarget);
-  if (/^\\\\[^\\]+\\[^\\]+/.test(cleaned) || /^[a-zA-Z]:[\\/]/.test(cleaned) || isAbsolute(cleaned)) {
-    return resolve(cleaned);
-  }
-  return resolve(dirname(linkPath), cleaned);
 }
 
 // --- hashing -----------------------------------------------------------------
@@ -242,6 +239,24 @@ function matchesUnmanagedDir(dir, expectedArtifact) {
   return !tree.irregular.length && !tree.busy.length && tree.artifact === expectedArtifact;
 }
 
+const receiptHash = receipt => "sha256:" + sha256(JSON.stringify(receipt.files));
+
+/**
+ * Only the receipt this transaction moved away may vouch for the files in `dir`: any other valid
+ * receipt could list files that exist nowhere else.
+ */
+function holdsNothingUnique(dir, replacement, root, name, expectedReceiptHash) {
+  if (entryKind(dir) !== "dir") return false;
+  const tree = scanTree(dir, { strict: false });
+  if (tree.irregular.length || tree.busy.length) return false;
+  const current = entryKind(replacement) === "dir" ? scanTree(replacement, { strict: false }).files : [];
+  const receipt = readReceipt(dir, root, name);
+  // Journals of older installers carry no receipt hash, so no receipt found here can be trusted.
+  const own = receipt && expectedReceiptHash && receiptHash(receipt) === expectedReceiptHash ? receipt.files : [];
+  const known = new Set([...own, ...current].map(f => `${f.path}\0${f.sha256}`));
+  return tree.files.every(f => known.has(`${f.path}\0${f.sha256}`));
+}
+
 export function changes(before, after, busy = []) {
   const base = new Map(before.map(f => [f.path, f]));
   const added = [], modified = [];
@@ -331,26 +346,20 @@ function previousInstall(root, name, skill) {
   for (const line of readFileSync(path, "utf8").trim().split("\n").reverse()) {
     if (!line) continue;
     const row = JSON.parse(line);
-    if (row.name === name) return row.op !== "uninstall" && (!skill || skill.source === row.source) ? row : null;
+    // "link" ends the copy as well: the slot has been a link since.
+    if (row.name === name) return !["uninstall", "link"].includes(row.op) && (!skill || skill.source === row.source) ? row : null;
   }
   return null;
 }
 
-function physical(path) {
-  path = resolve(path);
-  if (existsSync(path)) return realpathSync.native(path);
-  const parent = dirname(path);
-  return parent === path ? path : join(physical(parent), basename(path));
-}
-
-function overlapsSource(root, skill) {
+export function overlapsSource(root, skill) {
   if (!skill.dir || skill.delegated) return false;
   const inside = (base, file) => {
     const rel = relative(base, file);
     return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
   };
-  const source = physical(skill.dir);
-  const target = physical(root);
+  const source = physicalPath(skill.dir);
+  const target = physicalPath(root);
   return inside(source, target) || inside(join(target, skill.name), source);
 }
 
@@ -582,7 +591,7 @@ export function inspectForeign(targetRoot, name) {
   let scanDir = null;
   if (ek === "link") {
     res.linkTarget = readlinkSync(installDir);
-    res.resolvedTarget = resolveLinkPath(installDir, res.linkTarget);
+    res.resolvedTarget = resolve(resolveStoredLinkTarget(installDir, res.linkTarget));
     let realTarget;
     try {
       realTarget = resolve(realpathSync.native(installDir));
@@ -611,7 +620,7 @@ export function inspectForeign(targetRoot, name) {
       return finalize();
     }
     res.kind = "foreign-link";
-    const physRoot = physical(root);
+    const physRoot = physicalPath(root);
     const insideDir = (base, candidate) => {
       const rel = relative(base, candidate);
       return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep));
@@ -713,7 +722,8 @@ export function validateSkill(skill) {
 
 /**
  * Decide what install/update would do without writing anything.
- * action: install | update | repair | refresh | migrate | unchanged | deferred | blocked
+ * action: install | update | repair | refresh | migrate | switch | unchanged | deferred | blocked
+ * mode "switch" replaces a managed link with a copy; the caller vouches for the link.
  */
 export function planInstall({ targetRoot, hosts, host, skill, force = false, mode = "install", cache, root }) {
   validateSkill(skill);
@@ -728,6 +738,10 @@ export function planInstall({ targetRoot, hosts, host, skill, force = false, mod
         resolved.name !== skill.name || resolved.source !== skill.source)
       return block(st.publication.error ?? "link does not match source and install name");
     return { ...plan, action: "migrate" };
+  }
+  if (mode === "switch") {
+    if (!st.link) return block("not a link");
+    return plan.artifact ? { ...plan, action: "switch" } : block(st.publication.error);
   }
   if (!["install", "update", "repair", "refresh", "restore"].includes(mode)) return block("unknown mode");
   if (st.kind === "foreign") return block(`name taken by an entry this installer did not create (${st.foreignReason})`);
@@ -852,8 +866,14 @@ function acquireLock(root) {
   };
 }
 
+const heldLocks = new Set();
+
 function withLock(root, name, fn) {
+  const key = normalizePathForCompare(physicalPath(root));
+  // A write nested in holdLock joins the lock this process already has; recovery ran when it was taken.
+  if (heldLocks.has(key)) return { recovery: { actions: [], pending: [] }, ...fn() };
   const release = acquireLock(root);
+  heldLocks.add(key);
   try {
     const recovery = recoverLocked(root);
     if (recovery.pending.length) {
@@ -861,8 +881,21 @@ function withLock(root, name, fn) {
     }
     return { recovery, ...fn() };
   } finally {
+    heldLocks.delete(key);
     release();
   }
+}
+
+/**
+ * Run `fn` while `targetRoot` stays locked. Writes to the same directory inside `fn` join this lock,
+ * so a caller can check a shared entry, convert the hosts linked to it and remove it as one step.
+ * Lock order everywhere: the shared directory first, then a host directory.
+ * Throws when a live process holds the lock or a transaction there cannot be recovered.
+ */
+export function holdLock({ targetRoot, name }, fn) {
+  const held = withLock(targetRoot, name, () => ({ value: fn() }));
+  if (held.action === "blocked") throw new Error(held.reasons.join(", "));
+  return held.value;
 }
 
 function committed(root, tx) {
@@ -871,7 +904,7 @@ function committed(root, tx) {
 }
 
 function logCommit(root, j, recovered) {
-  const tx = j.staged ?? j.backup;
+  const tx = j.txId ?? j.staged ?? j.backup;
   if (recovered && committed(root, tx)) return;
   const { op, name, source, sourceRef, artifact } = j;
   const record = { at: new Date().toISOString(), tx, op, name, source, sourceRef, artifact, recovered };
@@ -911,15 +944,17 @@ function writeJournal(path, transaction) {
 }
 
 function validJournal(j, file) {
-  if (j?.schemaVersion !== SCHEMA_VERSION || file !== j.name + ".json" ||
-      !["install", "update", "repair", "uninstall", "migrate", "adopt"].includes(j.op) ||
-      !HASH_RE.test(j.artifact) || typeof j.keepBackup !== "boolean") return false;
+  if (j?.schemaVersion !== SCHEMA_VERSION || file !== j.name + ".json") return false;
   const { checksum, ...transaction } = j;
   if (sha256(JSON.stringify(transaction)) !== checksum) return false;
   validateName(j.name);
-  const id = j.staged ?? j.backup;
+  const id = j.txId ?? j.staged ?? j.backup;
   if (typeof id !== "string" || !id.startsWith(j.name + "-") ||
       !/^[a-z0-9]+-[a-f0-9]{8}$/.test(id.slice(j.name.length + 1))) return false;
+  if (SWAP_OPS.includes(j.op)) return validSwap(j);
+  if (!["install", "update", "repair", "uninstall", "migrate", "adopt"].includes(j.op) ||
+      !HASH_RE.test(j.artifact) || typeof j.keepBackup !== "boolean" ||
+      (j.beforeReceiptHash !== undefined && !HASH_RE.test(j.beforeReceiptHash))) return false;
   if (j.op === "migrate") return j.staged === id && j.backup === id && j.keepBackup &&
     typeof j.link === "string" && j.link.length > 0 && HASH_RE.test(j.after);
   if (j.op === "adopt") {
@@ -962,7 +997,8 @@ export function retireLink({ targetRoot, name, link }) {
   });
 }
 
-function recoverOne(root, j) {
+function recoverOne(root, j, trustedRoot) {
+  if (SWAP_OPS.includes(j.op)) return recoverSwap(root, j, trustedRoot);
   const target = join(root, j.name);
   const staged = j.staged && stateDir(root, "staging", j.staged);
   const isLinkOp = j.op === "migrate" || (j.op === "adopt" && Boolean(j.link));
@@ -981,11 +1017,15 @@ function recoverOne(root, j) {
   if (isLinkOp && !hasBackup && hasTarget && !sameLink(target, j.link)) return null;
   const tx = j.staged ?? j.backup;
   const alreadyCommitted = Boolean(tx && committed(root, tx));
+  // A committed cleanup may have stopped half way. What is left can go only if each file is
+  // recorded in its receipt or exists unchanged in the new entry; anything else is user data.
+  const disposable = dir => valid(dir, j.before) || (!isLinkOp && holdsNothingUnique(dir, target, root, j.name, j.beforeReceiptHash));
 
   let result = "completed";
   if (j.op === "uninstall") {
     if (hasTarget) return !hasBackup && valid(target, j.before) ? "rolled-back" : null;
     if (alreadyCommitted) {
+      if (hasBackup && !disposable(backup)) return null;
       if (hasBackup) rmSync(backup, { recursive: true, force: true });
       return "completed";
     }
@@ -1010,7 +1050,7 @@ function recoverOne(root, j) {
     }
     if (j.keepBackup) {
       if (backup && (!hasBackup || !valid(backup, j.before))) return null;
-    } else if (!alreadyCommitted && hasBackup && !valid(backup, j.before)) {
+    } else if (hasBackup && !(alreadyCommitted ? disposable(backup) : valid(backup, j.before))) {
       return null;
     }
     logCommit(root, j, result);
@@ -1025,7 +1065,7 @@ function recoverOne(root, j) {
   }
 }
 
-function recoverLocked(root) {
+function recoverLocked(root, trustedRoot) {
   const actions = [];
   const pending = [];
   const jdir = stateDir(root, "journal");
@@ -1035,7 +1075,7 @@ function recoverLocked(root) {
     try {
       if (entryKind(path) !== "file") throw new Error("invalid journal entry");
       const j = JSON.parse(readFileSync(path, "utf8"));
-      const result = validJournal(j, file) && recoverOne(root, j);
+      const result = validJournal(j, file) && recoverOne(root, j, trustedRoot);
       if (!result) {
         pending.push(file);
         continue;
@@ -1049,15 +1089,491 @@ function recoverLocked(root) {
   return { actions, pending };
 }
 
-export function recover({ targetRoot, hosts, host }) {
+/** Whether an interrupted transaction waits here. Reads only, so a repeat install stays free of writes. */
+export function hasJournal(targetRoot) {
+  const dir = stateDir(targetRoot, "journal");
+  return entryKind(dir) === "dir" && readdirSync(dir).some(f => f.endsWith(".json"));
+}
+
+export function recover({ targetRoot, hosts, host, root }) {
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (!existsSync(stateDir(targetRoot))) return { actions: [], pending: [] };
   const release = acquireLock(targetRoot);
   try {
-    return recoverLocked(targetRoot);
+    return recoverLocked(targetRoot, root);
   } finally {
     release();
   }
+}
+
+// --- link transactions -------------------------------------------------------------------
+//
+// Swap journal, for a slot where the old entry, the new entry or both are links:
+//   { schemaVersion, op, name, txId, oldKind: "link" | "copy", newKind: "link" | "copy",
+//     link        raw target of the old link
+//     linkTarget  directory the new link leads to
+//     linkKind, oldLinkKind    scope of the new / old link: "repo" (a skill inside the repo) |
+//                              "shared" (<canonicalRoot>/<name>)
+//     allowedRoot, allowedRootId      (old...) the repo skills/ directory and its `dev:ino`; a "repo"
+//                                     link, or a linked shared entry, must stay inside it
+//     canonicalRoot, canonicalRootId  (old...) the shared directory of a "shared" link and its `dev:ino`
+//     before, after     snapshot of the old / new copy
+//     stagedLinkPath    where the new link waits, relative to STATE_DIR
+//     backupPath        where the old entry waits, relative to STATE_DIR
+//     source, sourceRef, artifact }
+// op "link" puts a link in place, "switch" replaces a link with a copy from the source, and
+// "materialize" replaces a link to a shared copy with that copy. The backup belongs to this
+// transaction only and is removed by txId; the permanent archive of "migrate" is not involved.
+// Recovery puts a link in place, the new one or the old one, only while its destination is still one
+// the installer may link to. When neither side qualifies, every piece of evidence stays.
+
+const SWAP_OPS = ["link", "switch", "materialize"];
+
+const pointsTo = (path, destination) =>
+  entryKind(path) === "link" && normalizePathForCompare(readLinkDestination(path)) === normalizePathForCompare(destination);
+
+const isAbsolutePath = path => typeof path === "string" && isAbsolute(path);
+const isRootId = id => id === null || (typeof id === "string" && /^\d+:\d+$/.test(id));
+
+function linkScope(canonicalRoot, root) {
+  const allowedRoot = resolve(root, "skills");
+  return {
+    linkKind: canonicalRoot ? "shared" : "repo",
+    allowedRoot, allowedRootId: fileId(allowedRoot),
+    canonicalRoot: canonicalRoot ? resolve(canonicalRoot) : null,
+    canonicalRootId: canonicalRoot ? fileId(canonicalRoot) : null,
+  };
+}
+
+/** The journal fields that let recovery judge the old link at `linkPath` before putting it back. */
+function oldLinkFields(linkPath, link, root) {
+  const destination = resolve(resolveStoredLinkTarget(linkPath, link));
+  const scope = linkScope(isInside(destination, resolve(root, "skills")) ? null : dirname(destination), root);
+  return {
+    oldLinkKind: scope.linkKind, oldAllowedRoot: scope.allowedRoot, oldAllowedRootId: scope.allowedRootId,
+    oldCanonicalRoot: scope.canonicalRoot, oldCanonicalRootId: scope.canonicalRootId,
+  };
+}
+
+const newScope = j => ({
+  kind: j.linkKind, destination: j.linkTarget, allowedRoot: j.allowedRoot, allowedRootId: j.allowedRootId,
+  canonicalRoot: j.canonicalRoot, canonicalRootId: j.canonicalRootId,
+});
+
+const oldScope = (j, linkPath) => ({
+  kind: j.oldLinkKind, destination: linkPath && resolve(resolveStoredLinkTarget(linkPath, j.link)),
+  allowedRoot: j.oldAllowedRoot, allowedRootId: j.oldAllowedRootId,
+  canonicalRoot: j.oldCanonicalRoot, canonicalRootId: j.oldCanonicalRootId,
+});
+
+function validLinkScope({ kind, allowedRoot, allowedRootId, canonicalRoot, canonicalRootId }) {
+  if (!isAbsolutePath(allowedRoot) || !isRootId(allowedRootId)) return false;
+  if (kind === "repo") return canonicalRoot === null && canonicalRootId === null;
+  return kind === "shared" && isAbsolutePath(canonicalRoot) && isRootId(canonicalRootId);
+}
+
+function validSwap(j) {
+  const toLink = j.op === "link";
+  const validNewLink = () => isAbsolutePath(j.linkTarget) && validLinkScope(newScope(j)) &&
+    (j.linkKind === "repo" || normalizePathForCompare(j.linkTarget) === normalizePathForCompare(join(j.canonicalRoot, j.name)));
+  return ["link", "copy"].includes(j.oldKind) && j.newKind === (toLink ? "link" : "copy") && (toLink || j.oldKind === "link") &&
+    (j.oldKind === "link"
+      ? typeof j.link === "string" && j.link.length > 0 && j.before === null && validLinkScope(oldScope(j))
+      : HASH_RE.test(j.before)) &&
+    (toLink ? validNewLink() && j.after === null : j.linkTarget === null && HASH_RE.test(j.after) && HASH_RE.test(j.artifact)) &&
+    j.stagedLinkPath === (toLink ? "staging/" + j.txId : null) && j.backupPath === "backup/" + j.txId;
+}
+
+/**
+ * The checks inspectManagedLink applies to a healthy managed link, against the boundary the journal
+ * recorded. The boundary itself must be the same directory: a junction put where it was moves it.
+ * `trustedRoot` is the repository the caller vouches for, when it has one.
+ */
+function isAuthorizedLinkDestination({ kind, destination, allowedRoot, allowedRootId, canonicalRoot, canonicalRootId }, name, trustedRoot) {
+  const inRepo = path => {
+    const real = realOrNull(path);
+    const allowed = realOrNull(allowedRoot);
+    return Boolean(real && allowed) && fileId(allowed) === allowedRootId &&
+      (!trustedRoot || samePhysicalPath(allowedRoot, join(trustedRoot, "skills"))) &&
+      isReadableRegularFile(join(real, "SKILL.md")) && expectedRepoInstallName(real) === name && isInside(real, allowed);
+  };
+  if (kind === "repo") return inRepo(destination);
+  const entry = join(canonicalRoot, name);
+  if (normalizePathForCompare(destination) !== normalizePathForCompare(entry) || fileId(canonicalRoot) !== canonicalRootId) return false;
+  if (entryKind(entry) === "link") return inRepo(entry);
+  return entryKind(entry) === "dir" && isReadableRegularFile(join(entry, "SKILL.md")) && Boolean(readReceipt(entry, canonicalRoot, name));
+}
+
+function swapView(root, j) {
+  const target = join(root, j.name);
+  const staged = stateDir(root, "staging", j.txId);
+  const backup = stateDir(root, "backup", j.txId);
+  return {
+    target, staged, backup,
+    isOld: path => j.oldKind === "link" ? sameLink(path, j.link) : matches(path, root, j.name, j.before),
+    isNew: path => j.newKind === "link" ? pointsTo(path, j.linkTarget) : matches(path, root, j.name, j.after),
+  };
+}
+
+/** Never descends through a link. */
+function dropEntry(path) {
+  if (entryKind(path) === "link") unlinkSync(path);
+  else rmSync(path, { recursive: true, force: true });
+}
+
+const journalPath = (root, name) => stateDir(root, "journal", `${name}.json`);
+
+/**
+ * Second half of a swap: the journal is written and the new entry is staged.
+ * Returns null once the new entry is in place, otherwise a result that says why the old one was kept.
+ */
+function commitSwap(root, j) {
+  const { target, staged, backup, isOld } = swapView(root, j);
+  const { name } = j;
+  const abandon = () => {
+    dropEntry(staged);
+    rmSync(journalPath(root, name), { force: true });
+  };
+  mkdirSync(dirname(backup), { recursive: true });
+  const moved = tryRename(target, backup);
+  if (moved) {
+    abandon();
+    if (BUSY_CODES.has(moved.code)) return { name, action: "deferred", reasons: [`kept: ${moved.code} moving the old entry away`], code: moved.code };
+    throw moved;
+  }
+  // Replacing an entry removes and backs up the old one in a single rename.
+  crashPoint("after-trash");
+  crashPoint("after-backup");
+  const err = !isOld(backup) ? { code: "ESTALE" } : entryKind(target) !== "absent" ? { code: "EEXIST" } : trySwapStaged(staged, target);
+  if (err) {
+    const back = entryKind(target) === "absent" ? tryRename(backup, target) : { code: "EEXIST" };
+    if (back) return { name, action: "blocked", reasons: [`swap failed (${err.code}) and rollback failed (${back.code}); journal kept for recover`] };
+    abandon();
+    if (err.code === "ESTALE") return stale(name);
+    if (BUSY_CODES.has(err.code)) return { name, action: "deferred", reasons: [`kept: ${err.code} moving the new entry into place`], code: err.code };
+    throw err;
+  }
+  crashPoint("after-swap");
+  logCommit(root, j);
+  dropEntry(backup);
+  rmSync(journalPath(root, name), { force: true });
+  return null;
+}
+
+function recoverSwap(root, j, trustedRoot) {
+  const { target, staged, backup, isOld, isNew } = swapView(root, j);
+  const [hasTarget, hasStage, hasBackup] = [target, staged, backup].map(path => entryKind(path) !== "absent");
+  const untouched = hasTarget && !hasBackup && isOld(target);
+  // Putting the old link back writes a link too, so its destination is checked like the new one.
+  const restorable = () => j.oldKind !== "link" || isAuthorizedLinkDestination(oldScope(j, target), j.name, trustedRoot);
+  if (j.newKind === "link" && !untouched && !isAuthorizedLinkDestination(newScope(j), j.name, trustedRoot)) {
+    // The destination moved, left the allowed root or lost its copy since the crash: go back, never forward.
+    if (!hasBackup || !isOld(backup) || !restorable()) return null;
+    if (hasTarget) {
+      if (!pointsTo(target, j.linkTarget)) return null;
+      dropEntry(target);
+    }
+    renameSync(backup, target);
+    if (hasStage) dropEntry(staged);
+    return "restored-backup";
+  }
+  if (hasTarget && !hasStage && isNew(target)) {
+    if (hasBackup && !isOld(backup)) return null;
+    logCommit(root, j, "completed");
+    if (hasBackup) dropEntry(backup);
+    return "completed";
+  }
+  if (hasTarget) {
+    if (hasBackup || !isOld(target)) return null;
+    if (hasStage) dropEntry(staged);
+    return "rolled-back";
+  }
+  if (!hasBackup || !isOld(backup)) return null;
+  if (hasStage && isNew(staged)) {
+    renameSync(staged, target);
+    logCommit(root, j, "rolled-forward");
+    dropEntry(backup);
+    return "rolled-forward";
+  }
+  if (!restorable()) return null;
+  renameSync(backup, target);
+  if (hasStage) dropEntry(staged);
+  return "restored-backup";
+}
+
+export function createDirLink(destination, linkPath) {
+  symlinkSync(resolve(destination), linkPath, process.platform === "win32" ? "junction" : "dir");
+}
+
+/**
+ * Put a link to `destination` at `<targetRoot>/<name>`.
+ *   current        what the caller saw there: { kind: "absent" }, { kind: "link", link, verify } or
+ *                  { kind: "copy", preview, skill }. It is checked again under the lock; `verify`
+ *                  repeats the ownership check of the old link.
+ *   canonicalRoot  set when `destination` is a shared copy: that directory stays locked meanwhile,
+ *                  so the copy cannot disappear, and records the link.
+ * Result action: linked | unsupported | blocked | deferred. Only "linked" changes the slot.
+ */
+export function installLink({ targetRoot, name, destination, current, canonicalRoot = null, createLink = createDirLink, root = repoRoot, expectedSlot = null }) {
+  validateName(name);
+  const target = join(targetRoot, name);
+  const place = () => withLock(targetRoot, name, () => {
+    if (!isReadableRegularFile(join(destination, "SKILL.md"))) return { name, action: "blocked", reasons: [`联接目标未就绪: ${destination}`] };
+    if (expectedSlot && slotId(target) !== expectedSlot) return stale(name);
+    let old = null;
+    if (current.kind === "absent") {
+      if (entryKind(target) !== "absent") return stale(name);
+    } else if (current.kind === "link") {
+      if (!sameLink(target, current.link) || !current.verify()) return stale(name);
+      old = { oldKind: "link", link: current.link, ...oldLinkFields(target, current.link, root), before: null, source: null, sourceRef: null, artifact: null };
+    } else {
+      const st = inspect(targetRoot, name, current.skill, undefined, { root });
+      if (st.preview !== current.preview) return stale(name);
+      if (st.kind !== "managed" || st.localChanged || st.preservedUserFiles.length || st.busy.length)
+        return { name, action: "blocked", reasons: [st.state] };
+      old = { oldKind: "copy", link: null, before: st.snapshot, source: st.receipt.source, sourceRef: st.receipt.sourceRef, artifact: st.receipt.hashes.artifact };
+    }
+    const attempt = (path) => {
+      try {
+        createLink(destination, path);
+        return null;
+      } catch (err) {
+        return err.code === "EEXIST" ? stale(name) : { name, action: "unsupported", reasons: [`${err.code ?? err.name}: ${err.message}`] };
+      }
+    };
+    if (!old) return attempt(target) ?? { name, action: "linked", reasons: [] };
+    const txId = `${name}-${token()}`;
+    const transaction = {
+      schemaVersion: SCHEMA_VERSION, op: "link", name, txId, ...old, newKind: "link", linkTarget: resolve(destination), after: null,
+      ...linkScope(canonicalRoot, root),
+      stagedLinkPath: "staging/" + txId, backupPath: "backup/" + txId,
+    };
+    // Journal first: a link staged without one would never be cleaned up.
+    writeJournal(journalPath(targetRoot, name), transaction);
+    mkdirSync(stateDir(targetRoot, "staging"), { recursive: true });
+    const failed = attempt(stateDir(targetRoot, "staging", txId));
+    if (failed) {
+      rmSync(journalPath(targetRoot, name), { force: true });
+      return failed;
+    }
+    return commitSwap(targetRoot, transaction) ?? { name, action: "linked", reasons: [] };
+  });
+  mkdirSync(targetRoot, { recursive: true });
+  if (!canonicalRoot) return place();
+  return withLock(canonicalRoot, name, () => {
+    // The physical path keeps the link findable after a junction above linkPath is retargeted.
+    const entry = {
+      linkPath: resolve(target), physicalLinkPath: join(physicalPath(targetRoot), name),
+      skillName: name, targetPath: join(resolve(canonicalRoot), name),
+    };
+    // Recorded before the link exists: a stale record is harmless, an unrecorded link is not.
+    const known = updateLinkIndex(canonicalRoot, links => [...links.filter(l => !sameRecord(l, entry)), entry]);
+    const result = place();
+    if (result.action !== "linked" && !known.some(l => sameRecord(l, entry))) updateLinkIndex(canonicalRoot, () => known);
+    return result;
+  });
+}
+
+/** Remove a link entry, never its target. `verify` repeats the ownership check under the lock. */
+export function removeLink({ targetRoot, name, link, verify }) {
+  validateName(name);
+  return withLock(targetRoot, name, () => {
+    const target = join(targetRoot, name);
+    if (!sameLink(target, link) || !verify()) return stale(name);
+    unlinkSync(target);
+    return { name, action: "removed", reasons: [] };
+  });
+}
+
+/** Whether `targetRoot` can take a write now: not locked by a live process, nothing left that recovery cannot settle. */
+export function checkTarget({ targetRoot, name }) {
+  try {
+    return withLock(targetRoot, name, () => ({ name, action: "ready", reasons: [] }));
+  } catch (err) {
+    return { name, action: "blocked", reasons: [err.message] };
+  }
+}
+
+// --- links that depend on a copy -----------------------------------------------------------
+
+const LINK_INDEX = "canonical-links.json";
+
+function readLinkIndex(root) {
+  const path = stateDir(root, LINK_INDEX);
+  if (entryKind(path) === "absent") return [];
+  let links = null;
+  try {
+    const doc = JSON.parse(readFileSync(path, "utf8"));
+    if (doc.schemaVersion === SCHEMA_VERSION) links = doc.links;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+  }
+  if (!Array.isArray(links) || !links.every(l => isAbsolutePath(l?.linkPath) && l.skillName === basename(l.linkPath) &&
+      typeof l.targetPath === "string" &&
+      (l.physicalLinkPath === undefined || (isAbsolutePath(l.physicalLinkPath) && basename(l.physicalLinkPath) === l.skillName))))
+    throw new Error(`联接登记文件损坏，无法确认哪些宿主仍在使用共享副本: ${path}`);
+  return links;
+}
+
+/** One record per physical slot: retargeting a junction above linkPath must not overwrite the older record. */
+const recordSlot = l => slotId(l.physicalLinkPath ?? l.linkPath);
+const sameRecord = (a, b) => a.skillName === b.skillName && recordSlot(a) === recordSlot(b);
+
+/** Caller holds the lock of `root`. Returns the records as they were. */
+function updateLinkIndex(root, change) {
+  const before = readLinkIndex(root);
+  const after = change(before);
+  if (JSON.stringify(after) !== JSON.stringify(before))
+    writeJsonAtomic(stateDir(root, LINK_INDEX), { schemaVersion: SCHEMA_VERSION, links: after });
+  return before;
+}
+
+export const recordedLinks = (canonicalRoot) => readLinkIndex(resolve(canonicalRoot));
+
+/** Drop the record of a link that is gone. Readers check every record on disk, so a missed cleanup changes nothing. */
+export function forgetLink({ canonicalRoot, linkPath }) {
+  const gone = { linkPath, skillName: basename(linkPath) };
+  try {
+    if (!readLinkIndex(canonicalRoot).some(l => sameRecord(l, gone))) return;
+    withLock(canonicalRoot, gone.skillName, () => {
+      updateLinkIndex(canonicalRoot, links => links.filter(l => !sameRecord(l, gone)));
+      return {};
+    });
+  } catch {
+  }
+}
+
+/**
+ * Records written before `physicalLinkPath` existed gain it when a write meets the healthy link again.
+ * Result status: noop | updated | failed (with `reason`). A failed record must not pass as kept:
+ * once a junction above the link is retargeted, its old location can no longer be derived.
+ */
+export function backfillRecordedLinkPhysicalPath({ canonicalRoot, linkPath }) {
+  const name = basename(linkPath);
+  const root = resolve(canonicalRoot);
+  try {
+    const slot = slotId(linkPath);
+    const physicalDir = physicalPath(dirname(linkPath));
+    const legacy = l => l.skillName === name && l.physicalLinkPath === undefined;
+    const covers = l => l.skillName === name && l.physicalLinkPath !== undefined && slotId(l.physicalLinkPath) === slot;
+    // Without the lock, where an older record leads can change between two reads, so it proves nothing here.
+    // Only a complete record of this slot, or no older record at all, settles the question.
+    const before = readLinkIndex(root);
+    if (!before.some(legacy) || before.some(covers)) return { status: "noop" };
+    const lacking = l => legacy(l) && recordSlot(l) === slot;
+    const done = withLock(root, name, () => {
+      const blocked = reason => ({ action: "blocked", reasons: [reason] });
+      if (slotId(linkPath) !== slot || physicalPath(dirname(linkPath)) !== physicalDir ||
+          entryKind(linkPath) !== "link" || !sameEntry(readLinkDestination(linkPath), join(root, name)))
+        return blocked("补写旧联接登记时目录已变化或不可达，请恢复原路径后重试");
+      const unmatched = "锁内未找到匹配原物理槽位的旧联接登记，请恢复原路径并重试";
+      const links = readLinkIndex(root);
+      if (!links.some(lacking)) return links.some(covers) ? { action: "noop" } : blocked(unmatched);
+      updateLinkIndex(root, all => all.map(l => lacking(l) ? { ...l, physicalLinkPath: join(physicalDir, name) } : l));
+      return readLinkIndex(root).some(covers) ? { action: "updated" } : blocked(unmatched);
+    });
+    if (["noop", "updated"].includes(done.action)) return { status: done.action };
+    return { status: "failed", reason: done.reasons.join(", ") };
+  } catch (err) {
+    return { status: "failed", reason: err.message };
+  }
+}
+
+/**
+ * Why the directories above `path` cannot be read now, or null. A plain missing directory means the
+ * slot is absent; a junction whose target is gone means nobody can tell.
+ */
+function ancestorProblem(path) {
+  const chain = [];
+  for (let dir = dirname(resolve(path)); dirname(dir) !== dir; dir = dirname(dir)) chain.unshift(dir);
+  for (const dir of chain) {
+    let st;
+    try {
+      st = lstatSync(dir);
+    } catch (err) {
+      return err.code === "ENOENT" ? null : err.code;
+    }
+    if (st.isSymbolicLink()) {
+      try {
+        statSync(dir);
+      } catch (err) {
+        return err.code;
+      }
+    } else if (!st.isDirectory()) return null;
+  }
+  return null;
+}
+
+/**
+ * Whether an unfinished transaction at `linkPath` can still leave or put back a link to `entry`.
+ * A filled slot counts too: recovery may yet return it to the old link.
+ */
+function pendingLinkTo(linkPath, name, entry) {
+  const hostRoot = dirname(linkPath);
+  const file = journalPath(hostRoot, name);
+  if (entryKind(file) === "absent") return false;
+  const j = JSON.parse(readFileSync(file, "utf8"));
+  if (!validJournal(j, `${name}.json`) || !SWAP_OPS.includes(j.op)) return false;
+  return (j.newKind === "link" && j.linkKind === "shared" && sameEntry(j.linkTarget, entry)) ||
+    (j.oldKind === "link" && sameEntry(resolveStoredLinkTarget(linkPath, j.link), entry));
+}
+
+const PENDING_LINK = "存在未完成的联接切换事务，先对该目录运行 recover";
+
+/**
+ * Links that lead to the entry `<targetRoot>/<name>`, from every registered host directory and from
+ * the records. One row per physical slot, in a fixed order.
+ * `unreachable` lists slots that cannot be read now, so nobody can say whether they still depend on it.
+ */
+export function findDependentLinks({ targetRoot, name, home = userHome() }) {
+  const entry = join(resolve(targetRoot), name);
+  const candidates = [
+    ...resolveAllUniqueLocations(home).map(loc => ({ linkPath: join(loc.path, name), display: loc.display, recorded: false })),
+    // A record names both the logical path and where it physically was, which differ after a retarget.
+    ...readLinkIndex(targetRoot).filter(l => l.skillName === name)
+      .flatMap(l => [l.linkPath, l.physicalLinkPath].filter(Boolean))
+      .map(linkPath => ({ linkPath, display: displayHomePath(dirname(linkPath), home), recorded: true })),
+  ];
+  const seen = new Set();
+  const links = [], unreachable = [];
+  for (const { linkPath, display, recorded } of candidates) {
+    const id = slotId(linkPath);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const row = { linkPath, targetRoot: dirname(linkPath), display, slot: id };
+    try {
+      if (recorded && !existsSync(parse(linkPath).root)) {
+        unreachable.push({ ...row, reason: "所在磁盘不可用" });
+        continue;
+      }
+      const problem = ancestorProblem(linkPath);
+      if (problem) {
+        unreachable.push({ ...row, reason: `上级联接不可达 (${problem})` });
+        continue;
+      }
+      const kind = entryKind(linkPath);
+      if (pendingLinkTo(linkPath, name, entry))
+        unreachable.push({ ...row, reason: PENDING_LINK, pending: true });
+      else if (kind === "link" && !sameEntry(linkPath, entry) && sameEntry(readLinkDestination(linkPath), entry))
+        links.push({ ...row, linkTarget: readlinkSync(linkPath) });
+    } catch (err) {
+      if (err.code !== "ENOTDIR") unreachable.push({ ...row, reason: err.code ?? err.message });
+    }
+  }
+  const order = row => normalizePathForCompare(physicalPath(row.targetRoot));
+  const sorted = rows => rows.sort((a, b) => byUtf8(order(a), order(b)));
+  return { links: sorted(links), unreachable: sorted(unreachable) };
+}
+
+/** Checked under the lock right before a copy leaves its slot, whoever asked for it. */
+function keptForDependents(targetRoot, name, home) {
+  const { links, unreachable } = findDependentLinks({ targetRoot, name, home });
+  const dependents = [...links, ...unreachable].map(row => row.linkPath);
+  if (!dependents.length) return null;
+  return {
+    name, action: "blocked", code: "shared_dependents", dependents,
+    reasons: [`仍有联接使用此副本，未删除: ${dependents.join(", ")}（用 pskills remove 可先把它们转为独立副本）`],
+  };
 }
 
 // --- execution --------------------------------------------------------------------------
@@ -1099,9 +1615,10 @@ function copyTree(from, to, files) {
 
 /**
  * install (mode "install") or update (mode "update") one ResolvedSkill.
- * Result action: installed | updated | repaired | unchanged | deferred | blocked
+ * mode "switch" turns a managed link into a copy; `verifyLink` repeats the ownership check under the lock.
+ * Result action: installed | updated | repaired | switched | unchanged | deferred | blocked
  */
-export function installSkill({ targetRoot, hosts, skill, force = false, mode = "install", host = null, expectedPreview, root }) {
+export function installSkill({ targetRoot, hosts, skill, force = false, mode = "install", host = null, expectedPreview, verifyLink, root, expectedSlot = null }) {
   validateSkill(skill);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (skill.delegated || overlapsSource(targetRoot, skill)) {
@@ -1114,6 +1631,8 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
   mkdirSync(targetRoot, { recursive: true });
   return withLock(targetRoot, skill.name, () => {
     if (mode === "migrate" && !expectedPreview) return stale(skill.name);
+    if (mode === "switch" && !verifyLink()) return stale(skill.name);
+    if (expectedSlot && slotId(join(targetRoot, skill.name)) !== expectedSlot) return stale(skill.name);
     const plan = planInstall({ targetRoot, skill, force, mode, root });
     if (expectedPreview !== undefined && plan.preview !== expectedPreview) return stale(skill.name);
     if (plan.action === "blocked") return { name: skill.name, action: "blocked", reasons: plan.reasons };
@@ -1192,6 +1711,17 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
       throw err;
     }
 
+    if (plan.action === "switch") {
+      const transaction = {
+        schemaVersion: SCHEMA_VERSION, op: "switch", name: skill.name, txId: id, oldKind: "link", newKind: "copy",
+        link: plan.status.link, ...oldLinkFields(target, plan.status.link, root ?? repoRoot), linkTarget: null, before: null, after: snapshot(receipt, stagedScan),
+        stagedLinkPath: null, backupPath: "backup/" + id, source: skill.source, sourceRef: src.sourceRef, artifact: src.artifact,
+      };
+      writeJournal(journalPath(targetRoot, skill.name), transaction);
+      return commitSwap(targetRoot, transaction) ??
+        { name: skill.name, action: "switched", reasons: [], artifact: src.artifact, installedSnapshot: transaction.after };
+    }
+
     const migrating = plan.action === "migrate";
     const hadPrevious = migrating || plan.status.kind === "managed";
     const keepBackup =
@@ -1206,6 +1736,7 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
       source: skill.source, sourceRef: src.sourceRef, artifact: src.artifact,
       ...(migrating ? { link: plan.status.link } : {}),
       before: plan.status.snapshot ?? null, after: snapshot(receipt, stagedScan),
+      ...(plan.status.kind === "managed" ? { beforeReceiptHash: receiptHash(plan.status.receipt) } : {}),
     };
     writeJournal(journal, transaction);
 
@@ -1396,6 +1927,47 @@ export function adoptSkill({ targetRoot, hosts, host = null, name, expectedPrevi
   });
 }
 
+/**
+ * Turn a fan-out link into an independent copy of the entity it points to
+ * (`<fromRoot>/<name>`), keeping that copy's provenance. Runs before the entity
+ * is removed, so no host is left with a dangling link.
+ */
+export function materializeLink({ targetRoot, name, link, fromRoot, verify, root = repoRoot }) {
+  validateName(name);
+  return withLock(targetRoot, name, () => {
+    const from = join(fromRoot, name);
+    const origin = readReceipt(from, fromRoot, name);
+    if (!origin || !sameLink(join(targetRoot, name), link) || !verify()) return stale(name);
+    const receipt = { ...origin, target: { root: resolve(targetRoot), host: null }, installedAt: new Date().toISOString() };
+    const txId = `${name}-${token()}`;
+    const staged = stateDir(targetRoot, "staging", txId);
+    const discard = () => rmSync(staged, { recursive: true, force: true });
+    mkdirSync(staged, { recursive: true });
+    let scan;
+    try {
+      copyTree(from, staged, origin.files);
+      scan = scanTree(staged, { strict: false });
+      if (scan.artifact !== origin.hashes.artifact || scan.irregular.length || scan.busy.length) {
+        discard();
+        return stale(name);
+      }
+      writeFileSync(join(staged, RECEIPT_FILE), JSON.stringify(receipt, null, 2) + "\n");
+    } catch (err) {
+      discard();
+      if (BUSY_CODES.has(err.code)) return { name, action: "deferred", reasons: ["in use; link kept"], code: err.code };
+      if (err.code === "ENOENT") return stale(name);
+      throw err;
+    }
+    const transaction = {
+      schemaVersion: SCHEMA_VERSION, op: "materialize", name, txId, oldKind: "link", newKind: "copy",
+      link, ...oldLinkFields(join(targetRoot, name), link, root), linkTarget: null, before: null, after: snapshot(receipt, scan),
+      stagedLinkPath: null, backupPath: "backup/" + txId, source: origin.source, sourceRef: origin.sourceRef, artifact: origin.hashes.artifact,
+    };
+    writeJournal(journalPath(targetRoot, name), transaction);
+    return commitSwap(targetRoot, transaction) ?? { name, action: "materialized", artifact: origin.hashes.artifact, reasons: [] };
+  });
+}
+
 export function relocateBackupDir({ backupSrc, backupDest, targetRoot, name, expectedSnapshot }) {
   const src = resolve(backupSrc);
   const dest = resolve(backupDest);
@@ -1467,7 +2039,7 @@ function verifyBackupLineage(backupSrc, allowedBases = []) {
 }
 
 /** Archive a retired, local-adopted, or external managed copy with local changes or preserved customization files. */
-export function archiveSkill({ targetRoot, hosts, host, name, skill = null, backupDest = null, expectedPreview, root = repoRoot }) {
+export function archiveSkill({ targetRoot, hosts, host, name, skill = null, backupDest = null, expectedPreview, root = repoRoot, home = userHome() }) {
   validateName(name);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (!existsSync(targetRoot)) return expectedPreview === undefined ? { name, action: "absent", reasons: [] } : stale(name);
@@ -1489,6 +2061,8 @@ export function archiveSkill({ targetRoot, hosts, host, name, skill = null, back
     if (tree.irregular.length || tree.busy.length) {
       return { name, action: "blocked", reasons: ["退役副本包含符号链接或被占用文件，拒绝自动归档"] };
     }
+    const kept = keptForDependents(targetRoot, name, home);
+    if (kept) return kept;
     const id = `${name}-${token()}`;
     const localBackup = stateDir(targetRoot, "backup", id);
     mkdirSync(dirname(localBackup), { recursive: true });
@@ -1620,6 +2194,7 @@ export function restoreBackupSkill({
       artifact: backupReceipt.hashes.artifact,
       before: hadPrevious ? cur.snapshot : null,
       after: actualBackupSnapshot,
+      ...(hadPrevious ? { beforeReceiptHash: receiptHash(cur.receipt) } : {}),
     };
     writeJournal(journal, transaction);
 
@@ -1672,14 +2247,19 @@ export function restoreBackupSkill({
   });
 }
 
-/** Remove a managed install. Refuses foreign entries and local modifications. */
-export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, expectedPreview, root = repoRoot }) {
+/**
+ * Remove a managed install. Refuses foreign entries, local modifications and a copy that links
+ * still lead to (code "shared_dependents", paths in `dependents`). There is no override: turn
+ * those links into copies first, then nothing depends on it any more.
+ */
+export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, expectedPreview, root = repoRoot, home = userHome(), expectedSlot = null }) {
   validateName(name);
   targetRoot = resolveTarget({ targetRoot, hosts, host });
   if (skill && (skill.delegated || overlapsSource(targetRoot, skill)))
     return { name, action: "blocked", reasons: ["delegated installation or overlapping source"] };
   if (!existsSync(targetRoot)) return expectedPreview === undefined ? { name, action: "absent", reasons: [] } : stale(name);
   return withLock(targetRoot, name, () => {
+    if (expectedSlot && slotId(join(targetRoot, name)) !== expectedSlot) return stale(name);
     const st = inspect(targetRoot, name, skill, undefined, { root });
     if (expectedPreview !== undefined && st.preview !== expectedPreview) return stale(name);
     if (!skill && st.receipt?.source.startsWith("parking-agents:") && !st.retired)
@@ -1691,6 +2271,8 @@ export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, ex
     if (st.missingFiles.length) return { name, action: "blocked", reasons: [`${DRIFT.MISSING}: ${st.missingFiles.join(", ")}`] };
     if (st.preservedUserFiles?.length) return { name, action: "blocked", reasons: [`contains user customization files: ${st.preservedUserFiles.join(", ")}`] };
     if (destroysLocalBytes(st)) return { name, action: "blocked", reasons: [`${DRIFT.LOCALLY_MODIFIED}: ${[...st.modified, ...st.unknown].join(", ")}`] };
+    const kept = keptForDependents(targetRoot, name, home);
+    if (kept) return kept;
     const id = `${name}-${token()}`;
     const trash = stateDir(targetRoot, "trash", id);
     mkdirSync(dirname(trash), { recursive: true });
@@ -1698,7 +2280,7 @@ export function uninstallSkill({ targetRoot, hosts, host, name, skill = null, ex
     const transaction = {
       schemaVersion: SCHEMA_VERSION, op: "uninstall", name, staged: null, backup: id, keepBackup: false,
       source: st.receipt.source, sourceRef: st.receipt.sourceRef, artifact: st.receipt.hashes.artifact,
-      before: st.snapshot, after: null,
+      before: st.snapshot, after: null, beforeReceiptHash: receiptHash(st.receipt),
     };
     writeJournal(journal, transaction);
     const err = tryRename(join(targetRoot, name), trash);
@@ -1759,7 +2341,7 @@ function describeLink(path) {
 
 /** Read-only census of every registered host skills directory. */
 export async function scanBaseline() {
-  const { resolveAllUniqueLocations, resolveLocationReaders } = await import("./agent-registry.mjs");
+  const { resolveLocationReaders } = await import("./agent-registry.mjs");
   return resolveAllUniqueLocations().map((loc) => {
     const row = {
       id: loc.locationIds.join("+"), locationIds: loc.locationIds, readers: resolveLocationReaders(loc.key),
@@ -1827,7 +2409,8 @@ async function main(argv) {
     print(r, `${r.name}: ${r.action}${r.reasons?.length ? ` — ${r.reasons.join("; ")}` : ""}`);
     return r.action === "deferred" ? 75 : r.action === "blocked" ? 1 : 0;
   };
-  let skills = o.skillDirs.map((d) => resolveSkillDir(d, { tier: o.tier }));
+  const cliRoot = process.env.PARKING_AGENTS_REPO_ROOT ? resolve(process.env.PARKING_AGENTS_REPO_ROOT) : repoRoot;
+  let skills = o.skillDirs.map((d) => resolveSkillDir(d, { tier: o.tier, root: cliRoot }));
   for (const skill of skills) Object.assign(skill, { includeUntracked: o.includeUntracked, excludeUntracked: o.excludeUntracked });
   if (o.cmd === "baseline") {
     const rows = await scanBaseline();
@@ -1840,15 +2423,16 @@ async function main(argv) {
   if (!o.target) throw new Error("--target is required");
   if (["install", "update", "refresh", "repair", "restore"].includes(o.cmd)) {
     if (skills.length !== 1) throw new Error("exactly one --skill-dir is required");
-    return report(installSkill({ targetRoot: o.target, skill: skills[0], force: o.force, expectedPreview: o.expectedPreview, mode: o.cmd, host: o.host ?? null }));
+    return report(installSkill({ targetRoot: o.target, skill: skills[0], force: o.force, expectedPreview: o.expectedPreview, mode: o.cmd, host: o.host ?? null, root: cliRoot }));
   }
   if (!skills.length && ["status", "uninstall"].includes(o.cmd)) {
-    const { discoverRepoSkills } = await import("./skill-links.mjs");
-    skills = discoverRepoSkills().filter(s => o.names.length ? o.names.includes(s.name) :
-      entryKind(join(o.target, s.name)) === "dir").map(s => resolveSkillDir(s.dir, { name: s.name }));
+    const { discoverRepoSkills, discoverSkills } = await import("./skill-links.mjs");
+    const discovered = cliRoot === repoRoot ? discoverRepoSkills() : discoverSkills(join(cliRoot, "skills"));
+    skills = discovered.filter(s => o.names.length ? o.names.includes(s.name) :
+      entryKind(join(o.target, s.name)) === "dir").map(s => resolveSkillDir(s.dir, { name: s.name, root: cliRoot }));
   }
   if (o.cmd === "status") {
-    const rows = status({ targetRoot: o.target, skills, names: o.names, discover: !o.skillDirs.length && !o.names.length });
+    const rows = status({ targetRoot: o.target, skills, names: o.names, discover: !o.skillDirs.length && !o.names.length, root: cliRoot });
     print(rows, rows.map(r => {
       const flags = [r.state, ...r.states];
       if (r.publication.error) flags.push(r.publication.error);
@@ -1860,7 +2444,7 @@ async function main(argv) {
   }
   if (o.cmd === "uninstall") {
     if (o.names.length !== 1) throw new Error("exactly one --name is required");
-    return report(uninstallSkill({ targetRoot: o.target, name: o.names[0], skill: skills[0], expectedPreview: o.expectedPreview }));
+    return report(uninstallSkill({ targetRoot: o.target, name: o.names[0], skill: skills[0], expectedPreview: o.expectedPreview, root: cliRoot }));
   }
   if (o.cmd === "recover") {
     const r = recover({ targetRoot: o.target });

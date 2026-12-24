@@ -3,17 +3,17 @@
  * 与 scripts/skill-links.mjs 保持独立，确保 upstream-sync 的 generatorHash 零漂移。
  */
 
-import { isDeepStrictEqual } from "node:util";
-import { copyBatch } from "./skill-install-batch.mjs";
+import { assertSamePreviews, installBatch, uninstallBatch } from "./skill-install-batch.mjs";
+import { DEFAULT_INSTALL_MODE, assertInstallMode } from "./skill-install-mode.mjs";
+import { normalizePathForCompare } from "./skill-paths.mjs";
 import { resolveSkillDir } from "./skill-install-copy.mjs";
 import {
   existsSync,
   lstatSync,
   readFileSync,
-  readlinkSync,
   statSync,
 } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import {
   SETS,
   declaredName,
@@ -31,7 +31,6 @@ import {
   recordCliLocator,
   resolveAllUniqueLocations,
   resolveLocationReaders,
-  stripWinDevicePrefix,
   userHome,
 } from "./agent-registry.mjs";
 
@@ -98,34 +97,6 @@ export function toResolvedRepoSkill(entry, { repoRoot: explicitRepoRoot = null }
   return resolveSkillDir(entry.dir, { name: entry.name, root: effectiveRepoRoot(explicitRepoRoot) });
 }
 
-/**
- * 平台感知的路径比较归一化：
- *   - Windows (win32) 与 macOS (darwin) 默认折叠大小写；
- *   - Linux 等大小写敏感文件系统保留原大小写；
- *   - 若传入无盘符的 POSIX 绝对路径（如单测跨平台探针 `/REPO/skills`）也可通过 `platform` 指定比较语义。
- */
-export function normalizePathForCompare(p, platform = process.platform) {
-  const cleaned = stripWinDevicePrefix(p);
-  const isUnc = /^\\\\[^\\]+\\[^\\]+/.test(cleaned);
-  const isPosixAbs = cleaned.startsWith("/") && !cleaned.startsWith("//");
-  const abs = isUnc || isPosixAbs || /^[a-zA-Z]:[\\/]/.test(cleaned) ? cleaned : resolve(cleaned);
-  let posix = abs.replace(/\\/g, "/");
-  if (posix.length > 1) posix = posix.replace(/\/+$/, "");
-  return platform === "win32" || platform === "darwin" ? posix.toLowerCase() : posix;
-}
-
-export function resolveStoredLinkTarget(linkPath, rawTarget) {
-  const cleaned = stripWinDevicePrefix(rawTarget);
-  if (/^\\\\[^\\]+\\[^\\]+/.test(cleaned) || /^[a-zA-Z]:[\\/]/.test(cleaned) || isAbsolute(cleaned)) {
-    return cleaned;
-  }
-  return resolve(dirname(linkPath), cleaned);
-}
-
-export function readResolvedLinkTarget(entryPath) {
-  return resolveStoredLinkTarget(entryPath, readlinkSync(entryPath));
-}
-
 export function isPathUnderRepoSources(absPath, sources = repoSources, platform = process.platform) {
   const effectivePlatform =
     platform === process.platform &&
@@ -139,18 +110,6 @@ export function isPathUnderRepoSources(absPath, sources = repoSources, platform 
     const rootNorm = normalizePathForCompare(src, effectivePlatform);
     return norm === rootNorm || norm.startsWith(rootNorm + "/");
   });
-}
-
-export function expectedRepoInstallName(skillDir) {
-  const aliasPath = join(skillDir, ".install-name");
-  if (existsSync(aliasPath)) {
-    try {
-      const alias = readFileSync(aliasPath, "utf8").trim();
-      if (alias) return alias;
-    } catch {
-    }
-  }
-  return basename(skillDir);
 }
 
 export const isHostMetadata = (name) => name.startsWith(".") || name.startsWith("_");
@@ -435,7 +394,7 @@ function projectReaders(readers) {
   }));
 }
 
-function computeCliEquivalent({ verb, agents, skills, set, hasOnlyKeys }) {
+function computeCliEquivalent({ verb, agents, skills, set, hasOnlyKeys, installMode }) {
   const args = ["node scripts/install-skills.mjs"];
   if (verb === "uninstall") {
     args.push("--uninstall", "--skills", skills.join(","));
@@ -446,6 +405,7 @@ function computeCliEquivalent({ verb, agents, skills, set, hasOnlyKeys }) {
   }
   if (verb === "sync-set") args.push("--set", set);
   else args.push("--skills", skills.join(","));
+  args.push("--mode", installMode);
   return {
     exact: Boolean(!hasOnlyKeys && Array.isArray(agents) && agents.length > 0),
     command: args.join(" "),
@@ -457,6 +417,7 @@ export function executeRoutedSkillPlan({
   agents = [],
   skills = null,
   set = "default",
+  installMode = DEFAULT_INSTALL_MODE,
   dryRun = false,
   onlyKeys = null,
   previews,
@@ -467,6 +428,7 @@ export function executeRoutedSkillPlan({
   if (!["install", "uninstall", "sync-set"].includes(verb)) {
     throw badRequest(`未知操作类型: ${verb}`);
   }
+  assertInstallMode(installMode);
   if (typeof dryRun !== "boolean") {
     throw badRequest("dryRun 必须是布尔值");
   }
@@ -537,40 +499,36 @@ export function executeRoutedSkillPlan({
   const byKey = new Map(derived.map(t => [t.key, t]));
   const locations = verb === "uninstall" ? resolveAllUniqueLocations(home) : derived;
   if (!dryRun && previews !== undefined && verb !== "uninstall") {
-    const current = executeRoutedSkillPlan({ verb, agents, skills, set, onlyKeys, dryRun: true, home, repoRoot: wsRoot });
-    if (!isDeepStrictEqual(current.previews, previews)) {
-      throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
-    }
+    const current = executeRoutedSkillPlan({ verb, agents, skills, set, installMode, onlyKeys, dryRun: true, home, repoRoot: wsRoot });
+    assertSamePreviews(current.previews, previews);
   }
-  const targets = [], restore = [], cache = new Map();
-  for (const t of locations) {
-    if (onlyKeySet && !onlyKeySet.has(t.key)) continue;
-    if (verb === "uninstall" && !existsSync(t.path)) continue;
+  const batch = {
+    all: allRepoSkills, selected: selectedSkillNames, dryRun, root: wsRoot, home,
+    expected: !dryRun && previews !== undefined ? previews ?? {} : undefined,
+  };
+  const rowSets = verb === "uninstall"
+    ? uninstallBatch({ ...batch, targets: locations.filter(t => (!onlyKeySet || onlyKeySet.has(t.key)) && existsSync(t.path)), sweepRetired: false })
+    : installBatch({ ...batch, targets: locations, installMode, verb, onlyKeys: onlyKeySet });
+  const targets = [], restore = [];
+  for (const { restore: items, ...t } of rowSets) {
+    if (verb === "uninstall" && !t.removed.length && !t.failures.length && !t.skipped.length) continue;
     const demand = byKey.get(t.key);
-    const { restore: items, ...rows } = copyBatch({
-      all: allRepoSkills, target: t.path, selected: selectedSkillNames, verb, dryRun, cache,
-      root: wsRoot,
-      sweepRetired: verb === "sync-set",
-      expected: !dryRun && previews !== undefined ? previews?.[t.key] ?? {} : undefined,
-    });
-    if (verb === "uninstall" && !rows.removed.length && !rows.failures.length && !rows.skipped.length) continue;
     restore.push(...items.map(item => ({ ...item, locationId: t.locationIds[0] })));
     targets.push({
-      key: t.key, locationIds: t.locationIds, path: t.path, display: t.display, viaEnv: t.viaEnv,
-      shared: t.shared, outsideSelected: !demand, demandedBy: demand?.demandedBy ?? [],
+      ...t, outsideSelected: !demand, demandedBy: demand?.demandedBy ?? [],
       readers: projectReaders(demand?.readers ?? resolveLocationReaders(t.key, home)),
-      ...rows, ok: !rows.failures.length, error: rows.failures.join(", ") || null,
+      ok: !t.failures.length, error: t.failures.join(", ") || null,
     });
   }
   if (!dryRun && targets.every((t) => t.ok)) {
     recordCliLocator({ repoRoot: wsRoot, home });
   }
   return {
-    verb, set: verb === "sync-set" ? set : null, dryRun, skills: selectedSkillNames, targets,
+    verb, set: verb === "sync-set" ? set : null, installMode: verb === "uninstall" ? null : installMode, dryRun, skills: selectedSkillNames, targets,
     previews: Object.fromEntries(targets.map(t => [t.key, t.previews])),
     duplicateRisks: verb === "uninstall" ? [] : detectDuplicateReadRisks(derived, agents, home)
       .map(({ agentId, locationIds }) => ({ agentId, locationIds })),
-    cliEquivalent: computeCliEquivalent({ verb, agents, skills: selectedSkillNames, set, hasOnlyKeys: Boolean(onlyKeySet) }),
+    cliEquivalent: computeCliEquivalent({ verb, agents, skills: selectedSkillNames, set, hasOnlyKeys: Boolean(onlyKeySet), installMode }),
     _restoreCopies: restore,
   };
 }

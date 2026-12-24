@@ -114,9 +114,9 @@ for (const verb of ["install", "sync", "import"]) {
     const profile = { kind: "parking-skills-profile", schemaVersion: 1, builtinSkills: skills, externalSources: [], presets: [] };
     if (verb === "sync") saveCustomPreset({ ...context, id, title: id, skills });
     const run = opts => {
-      if (verb === "install") return runInstallCommand({ agents, skills, ...opts }, context);
-      if (verb === "sync") return applyPreset({ ...context, agents, id, sync: true, ...opts });
-      return importProfile({ ...context, agents, profile, ...opts });
+      if (verb === "install") return runInstallCommand({ agents, skills, installMode: "copy", ...opts }, context);
+      if (verb === "sync") return applyPreset({ ...context, installMode: "copy", agents, id, sync: true, ...opts });
+      return importProfile({ ...context, installMode: "copy", agents, profile, ...opts });
     };
     const plan = run({ dryRun: true });
     assert.equal(plan.targets.length, 2);
@@ -135,25 +135,26 @@ for (const verb of ["install", "sync", "import"]) {
     const installed = copies.map(digest);
     const upgrade = run({ dryRun: true });
     assert.deepEqual(copies.map(digest), installed);
-    for (const row of upgrade.targets) {
-      assert.deepEqual(row.changes, [{
-        name: "mindmap", added: ["new.txt"], modified: ["SKILL.md"], removed: ["old.txt"], preserved: [],
-      }]);
-    }
+    // Only the shared directory holds files; the other host follows it through its link.
+    const [store, linked] = upgrade.targets;
+    assert.deepEqual(store.changes, [{
+      name: "mindmap", added: ["new.txt"], modified: ["SKILL.md"], removed: ["old.txt"], preserved: [],
+    }]);
+    assert.deepEqual([linked.changes, linked.kept], [[], ["mindmap"]]);
     const held = run({});
-    assert.deepEqual(held.summary, { completed: 0, heldBack: 2 });
-    for (const row of held.targets) {
-      assert.deepEqual(row.heldBack, ["mindmap"]);
-      assert.equal(row.skipped.find(s => s.name === "mindmap").reason, "待确认删除清单");
-    }
+    assert.deepEqual(held.summary, { completed: 0, heldBack: 1 });
+    assert.deepEqual(held.targets.map(row => row.heldBack), [["mindmap"], []]);
+    assert.equal(held.targets[0].skipped.find(s => s.name === "mindmap").reason, "待确认删除清单");
     assert.deepEqual(copies.map(digest), installed);
+    // An edit through the linked host lands in the shared copy, and must invalidate the confirmed plan there too.
     writeFileSync(join(copies[1], "old.txt"), "user modification");
+    const edited = digest(copies[0]);
     assert.throws(() => run({ expectedPreview: upgrade.preview }), { status: 409 });
-    assert.equal(digest(copies[0]), installed[0]);
+    assert.equal(digest(copies[0]), edited);
     assert.equal(readFileSync(join(copies[1], "old.txt"), "utf8"), "user modification");
     writeFileSync(join(copies[1], "old.txt"), "v1");
     const refreshed = run({ dryRun: true });
-    assert.deepEqual(run({ expectedPreview: refreshed.preview }).summary, { completed: 2, heldBack: 0 });
+    assert.deepEqual(run({ expectedPreview: refreshed.preview }).summary, { completed: 1, heldBack: 0 });
     for (const copy of copies) {
       assert.equal(existsSync(join(copy, "old.txt")), false);
       assert.equal(readFileSync(join(copy, "new.txt"), "utf8"), "v2");

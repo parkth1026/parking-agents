@@ -4,7 +4,7 @@
  * Zero external dependencies — pure Node built-in modules.
  *
  * Subcommands:
- *   pskills install [--agents a,b] [--skills s1,s2 | --set default|progress|all | --only <cat>] [--target <t>] [--dry-run] [--json]
+ *   pskills install [--agents a,b] [--skills s1,s2 | --set default|progress|all | --only <cat>] [--target <t>] [--mode link|copy] [--dry-run] [--json]
  *   pskills remove  [--skills s1,s2] [--agents a,b] [--target <t> | --all] [--dry-run] [--json]   (alias: uninstall)
  *   pskills adopt   --skills s1,s2 [--target <t>] [--dry-run] [--json]
  *   pskills status  [--agents a,b] [--skills s1,s2] [--json]
@@ -32,7 +32,8 @@ import {
   resolveLocationInfo,
   userHome,
 } from "./agent-registry.mjs";
-import { copyBatch, summarizeTargets } from "./skill-install-batch.mjs";
+import { installBatch, summarizeTargets, uninstallBatch } from "./skill-install-batch.mjs";
+import { DEFAULT_INSTALL_MODE, INSTALL_MODES, combineInstallModeFlag, inspectManagedLink } from "./skill-install-mode.mjs";
 import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt } from "./skill-install-copy.mjs";
 import { SETS, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
@@ -94,16 +95,16 @@ function usageText() {
   protocol    只读查询工具版本、协议和能力（JSON）
   install     安装或按档同步本仓受管技能副本（按目标 Agent 自动物理路径去重）
               选项: --agents <a,b>  --skills <s1,s2>  --preset <id>  --set <default|progress|all>
-                    --only <分类>   --target <目标>   --project <项目目录>   --dry-run  --json
+                    --only <分类>   --target <目标>   --project <项目目录>   --mode <link|copy>  --dry-run  --json
   preset      管理与应用命名预设组（内置场景精选 + ~/.parking-agents/presets.json 自定义预设）
               用法: pskills preset list [--json]
-                    pskills preset save <id> --title <标题> --skills <s1,s2> [--blurb <简介>] [--json]
+                    pskills preset save <id> --title <标题> --skills <s1,s2> [--blurb <简介>] [--mode <link|copy>] [--json]
                     pskills preset delete <id> [--json]
-                    pskills preset apply <id> [--agents <a,b> | --target <目标> | --project <项目目录>] [--fill-missing | --sync] [--dry-run] [--json]
+                    pskills preset apply <id> [--agents <a,b> | --target <目标> | --project <项目目录>] [--fill-missing | --sync] [--mode <link|copy>] [--dry-run] [--json]
   export      导出跨设备可分享的技能配置清单（skills-profile.json，自动剥离本机路径与仅本机项；别名: profile export）
               用法: pskills export [--out <文件>] [--skills <s1,s2>] [--preset <id>] [--json]
   import      预检并导入 skills-profile.json 或社区 skills-lock.json（哈希或路径异常时零写入中止；别名: profile import）
-              用法: pskills import <文件> [--agents <a,b> | --target <目标> | --project <项目目录>] [--dry-run] [--json]
+              用法: pskills import <文件> [--agents <a,b> | --target <目标> | --project <项目目录>] [--mode <link|copy>] [--dry-run] [--json]
   add         从外部技能源（owner/repo、Git URL、本地目录、.zip/.skill）体检并安装外部技能
               用法: pskills add <source> [--ref <ref>] [--skill <s1,s2>]
                     [--agents <a,b> | --target <目标> | --project <项目目录>] [--dry-run] [--json]
@@ -112,9 +113,9 @@ function usageText() {
                     --project <项目目录>  --dry-run  --json
   source      查看或解绑已登记外部技能源
               用法: pskills source list [--json]
-                    pskills source remove <id> [--uninstall] [--dry-run] [--json]
+                    pskills source remove <id> [--uninstall] [--dry-run] [--expected-preview <摘要>] [--json]
   remove      移除本仓或外部受管技能副本（别名: uninstall；保留外来项与本地修改）
-              选项: --skills <s1,s2>  --agents <a,b>  --target <目标>  --all  --dry-run  --json
+              选项: --skills <s1,s2>  --agents <a,b>  --target <目标>  --all  --dry-run  --expected-preview <摘要>  --json
   adopt       只读预览或无损接管外来技能目录/软链为独立受管副本（绝不改动软链外部源目录）
               选项: --skills <s1,s2>  --target <目标>  --dry-run  --json
   status      查看本机已识别 Agent 与技能目录安装状态
@@ -127,6 +128,10 @@ function usageText() {
               选项: --port <0-65535>  --no-open  --rebuild  --build-only
   pack        从本项目的 Git HEAD 打包，在临时目录构建前端，不使用本地 dist。
               用法: pskills pack [--out <输出.zip>] [--json]
+
+安装模式（install、preset apply 与 import）。未指定时，preset 与 import 先用清单中保存的模式，没有保存则为 link:
+  --mode link    默认。各宿主目录直接联接到本仓 skills/ 工作目录，仓库改动立即生效；外部来源、分发包和不支持联接的技能改用副本（别名: --link）
+  --mode copy    写 1 份带回执的副本到 ~/.agents/skills，其余宿主目录联接到它；只有 1 个目标目录时直接写副本（别名: --copy）
 
 全局选项:
   -h, --help     显示帮助信息并退出
@@ -269,6 +274,10 @@ function projectTargetRow(t) {
     changes: t.changes ?? [],
     heldBack: t.heldBack ?? [],
     previews: t.previews,
+    canonicalStore: Boolean(t.canonicalStore),
+    implicit: Boolean(t.implicit),
+    plans: t.plans ?? [],
+    materialized: t.materialized ?? [],
     demandedBy: t.demandedBy ?? [],
     readers: t.readers ?? [],
     created: t.created ?? [],
@@ -418,24 +427,26 @@ function resolveInstallSelection({ skills, only, set, home = userHome(), repoRoo
   return { verb: "sync-set", selected, set: effectiveSet, allRepo };
 }
 
+/** Slot previews of the run the user confirmed, planned again now; undefined when nothing was confirmed. */
+function confirmedPreviews(run, options, context) {
+  if (options.expectedPreview == null) return undefined;
+  const plan = run({ ...options, dryRun: true, expectedPreview: null }, context);
+  if (plan.preview !== options.expectedPreview)
+    throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
+  return Object.fromEntries(plan.targets.map((t) => [t.key, t.previews]));
+}
+
 export function runInstallCommand(options, context) {
-  const { expectedPreview } = options;
   if (options.preset) return installSelected(options, context);
-  let expected;
-  if (expectedPreview != null) {
-    const plan = runInstallCommand({ ...options, dryRun: true, expectedPreview: null }, context);
-    if (plan.preview !== expectedPreview)
-      throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
-    expected = Object.fromEntries(plan.targets.map(t => [t.key, t.previews]));
-  }
+  const expected = confirmedPreviews(runInstallCommand, options, context);
   const report = installSelected({ ...options, expected }, context);
   report.summary = summarizeTargets(report.targets);
-  report.preview = computeOperationPreviewDigest([report.verb, report.skills, report.targets.map(t => [t.key, t.previews])]);
+  report.preview = computeOperationPreviewDigest([report.verb, report.installMode, report.skills, report.targets.map(t => [t.key, t.previews])]);
   return report;
 }
 
 function installSelected(
-  { agents = null, skills = null, preset = null, set = null, only = null, target = null, projectDir = null, dryRun = false, expected, expectedPreview },
+  { agents = null, skills = null, preset = null, set = null, only = null, target = null, projectDir = null, installMode, dryRun = false, expected, expectedPreview },
   { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
@@ -464,6 +475,7 @@ function installSelected(
       agents,
       target,
       sync: false,
+      installMode,
       dryRun,
       home,
       repoRoot: wsRoot,
@@ -473,6 +485,7 @@ function installSelected(
       ok: applied.ok,
       command: "install",
       verb: "install",
+      installMode: applied.installMode,
       dryRun,
       agents: applied.agents,
       target,
@@ -486,6 +499,7 @@ function installSelected(
     };
   }
 
+  installMode ??= DEFAULT_INSTALL_MODE;
   const sel = resolveInstallSelection({ skills, only, set, home, repoRoot: wsRoot });
   const explicitSkills = Boolean(skills?.length);
 
@@ -493,32 +507,21 @@ function installSelected(
     const locations = projectDir !== null
       ? resolveExternalWriteTargets({ home, projectDir, agents, target }).targets
       : resolveTargetLocations(target, { mode: "install", home });
-    const cache = new Map();
-    const targets = [];
     let failed = false;
-    for (const loc of locations) {
-      const rows = copyBatch({
-        all: sel.allRepo,
-        expected: expected?.[loc.key],
-        target: loc.path,
-        selected: sel.selected,
-        verb: sel.verb,
-        dryRun,
-        cache,
-        root: wsRoot,
-        sweepRetired: sel.verb === "sync-set",
-      });
-      const ok = rows.failures.length === 0 && !hasFatalSourceSkip(rows, { explicitSkills });
-      if (!ok) failed = true;
-      targets.push(
-        projectTargetRow({
-          ...loc,
-          ...rows,
-          ok: rows.failures.length === 0,
-          error: rows.failures.join(", ") || null,
-        }),
-      );
-    }
+    const targets = installBatch({
+      installMode,
+      targets: locations,
+      all: sel.allRepo,
+      selected: sel.selected,
+      verb: sel.verb,
+      dryRun,
+      expected,
+      root: wsRoot,
+      home,
+    }).map((rows) => {
+      if (rows.failures.length > 0 || hasFatalSourceSkip(rows, { explicitSkills })) failed = true;
+      return projectTargetRow({ ...rows, ok: rows.failures.length === 0, error: rows.failures.join(", ") || null });
+    });
     if (!dryRun && !failed) {
       recordCliLocator({ repoRoot: wsRoot, home });
     }
@@ -527,6 +530,7 @@ function installSelected(
       ok: !failed,
       command: "install",
       verb: sel.verb,
+      installMode,
       dryRun,
       agents: null,
       target,
@@ -544,6 +548,7 @@ function installSelected(
     agents: effectiveAgents,
     skills: sel.verb === "sync-set" ? null : sel.selected,
     set: sel.set ?? "default",
+    installMode,
     dryRun,
     home,
     repoRoot: wsRoot,
@@ -563,6 +568,7 @@ function installSelected(
     ok: !failed,
     command: "install",
     verb: res.verb,
+    installMode,
     dryRun,
     agents: effectiveAgents,
     target: null,
@@ -573,8 +579,25 @@ function installSelected(
   };
 }
 
+function printTopologyNotes(report) {
+  console.log(`安装模式 ${report.installMode}（${report.installMode === "link" ? "直链仓库工作目录" : "共享副本 + 其余宿主联接"}）`);
+  for (const t of report.targets ?? []) {
+    if (t.implicit) console.log(`  ${t.display} 不在所选目标内，作为共享副本存放目录写入`);
+    for (const reason of new Set(t.plans.map((p) => p.fallbackReason).filter(Boolean))) {
+      const names = t.plans.filter((p) => p.fallbackReason === reason).map((p) => p.name);
+      console.log(`  ${t.display} ${names.length} 项未按 ${report.installMode} 安装 (${names.join(", ")}) · ${reason}`);
+    }
+  }
+}
+
+/** The summary line names skipped skills; why each one was skipped goes here. */
+function printSkipReasons(row) {
+  for (const { name, reason } of row.skipped ?? []) console.warn(`    跳过 ${name} · ${reason}`);
+}
+
 function printInstallHuman(report) {
   printChanges(report);
+  printTopologyNotes(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   const scopeLabel = report.agents ? `目标 Agent: ${report.agents.join(", ")}` : `目标位置: ${report.target}`;
   console.log(`${prefix}${scopeLabel} → 物理目录 ${report.targets.length} 处：`);
@@ -591,11 +614,20 @@ function printInstallHuman(report) {
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过 (${t.skippedConflict.join(", ")})`);
     if (t.skippedSource.length) parts.push(`${t.skippedSource.length} 源未就绪跳过 (${t.skippedSource.join(", ")})`);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+    printSkipReasons(t);
   }
 }
 
-export function runRemoveCommand(
-  { skills = null, agents = null, target = null, all = false, dryRun = false },
+/** The preview digest covers every slot to be removed and every host outside the scope that still reads a shared copy. */
+export function runRemoveCommand(options, context) {
+  const expected = confirmedPreviews(runRemoveCommand, options, context);
+  const report = removeSelected({ ...options, expected }, context);
+  report.preview = computeOperationPreviewDigest(["remove", report.skills, report.targets.map((t) => [t.key, t.previews])]);
+  return report;
+}
+
+function removeSelected(
+  { skills = null, agents = null, target = null, all = false, dryRun = false, expected },
   { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
@@ -618,6 +650,7 @@ export function runRemoveCommand(
       skills,
       onlyKeys,
       dryRun,
+      previews: expected,
       home,
       repoRoot: wsRoot,
     });
@@ -644,28 +677,24 @@ export function runRemoveCommand(
   const effectiveTarget = all ? "all" : target;
   const locations = resolveTargetLocations(effectiveTarget, { mode: "uninstall", home });
   const selected = skills ?? allRepo.map((s) => s.name);
-  const sweepRetired = skills === null;
-  const cache = new Map();
   const targets = [];
   let failed = false;
 
-  for (const loc of locations) {
-    if (!existsSync(loc.path)) continue;
-    const rows = copyBatch({
-      all: allRepo,
-      target: loc.path,
-      selected,
-      verb: "uninstall",
-      dryRun,
-      cache,
-      root: wsRoot,
-      sweepRetired,
-    });
+  const rowSets = uninstallBatch({
+    targets: locations.filter((loc) => existsSync(loc.path)),
+    all: allRepo,
+    selected,
+    dryRun,
+    expected,
+    root: wsRoot,
+    home,
+    sweepRetired: skills === null,
+  });
+  for (const rows of rowSets) {
     if (!rows.removed.length && !rows.failures.length && !rows.skipped.length && skills !== null) continue;
     if (rows.failures.length > 0) failed = true;
     targets.push(
       projectTargetRow({
-        ...loc,
         ...rows,
         ok: rows.failures.length === 0,
         error: rows.failures.join(", ") || null,
@@ -688,7 +717,15 @@ export function runRemoveCommand(
   };
 }
 
+function printMaterialized(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  for (const t of report.targets) {
+    for (const m of t.materialized) console.log(`${prefix}  ${m.display}/${m.name} 原联接到此共享副本，${report.dryRun ? "将" : "已"}转为独立安装`);
+  }
+}
+
 function printRemoveHuman(report) {
+  printChanges(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   if (report.targets.length === 0) {
     console.log(`${prefix}未在目标目录发现可移除的本仓受管副本（外来与手工安装目录未改动）。`);
@@ -699,8 +736,10 @@ function printRemoveHuman(report) {
       console.error(`  ✗ ${t.display}: ${t.error}`);
     } else {
       console.log(`${prefix}${t.display.padEnd(28)} 移除 ${t.removed.length} 项${t.removed.length ? `: ${t.removed.join(", ")}` : ""}`);
+      for (const { name, reason } of t.skipped) console.warn(`  跳过 ${name} · ${reason}`);
     }
   }
+  printMaterialized(report);
 }
 
 export function runAdoptCommand(
@@ -719,6 +758,8 @@ export function runAdoptCommand(
       : resolveAllUniqueLocations(home).filter((loc) => existsSync(loc.path));
 
   const requestedSkills = skills ? [...new Set(skills)] : null;
+  const wsRoot = effectiveRepoRoot();
+  const sharedPath = resolveLocationInfo("shared", home).path;
   const foundAnyBySkill = new Set();
   const targets = [];
 
@@ -749,7 +790,10 @@ export function runAdoptCommand(
     const entries = [];
 
     for (const name of candidateNames) {
+      const managed = inspectManagedLink({ targetRoot: loc.path, name, repoRoot: wsRoot, sharedPath })?.healthy;
+      if (managed && !requestedSkills) continue;
       const info = inspectForeign(loc.path, name);
+      if (managed) Object.assign(info, { kind: "managed", adoptable: false, reasons: ["already managed by this installer"] });
       if (info.kind === "absent" && (target === null || locations.length > 1)) continue;
       if (info.kind !== "absent") foundAnyBySkill.add(name);
 
@@ -841,7 +885,8 @@ function printAdoptHuman(report) {
   }
 }
 
-function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, wsRoot = effectiveRepoRoot()) {
+function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, wsRoot = effectiveRepoRoot(), home = userHome()) {
+  const sharedPath = resolveLocationInfo("shared", home).path;
   const exists = existsSync(loc.path);
   const copies = [];
   const foreign = [];
@@ -852,7 +897,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
       display: loc.display,
       path: loc.path,
       exists: false,
-      counts: { managed: 0, synced: 0, drifted: 0, retired: 0, foreign: 0 },
+      counts: { managed: 0, synced: 0, linked: 0, drifted: 0, retired: 0, foreign: 0 },
       copies,
       foreign,
     };
@@ -866,7 +911,16 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
     const fullPath = join(loc.path, entry.name);
     const lst = lstatSync(fullPath);
     if (lst.isSymbolicLink()) {
-      foreign.push({ name: entry.name, kind: "link" });
+      const link = inspectManagedLink({ targetRoot: loc.path, name: entry.name, repoRoot: wsRoot, sharedPath });
+      const { state, target, resolvedTarget, reason } = link;
+      if (link.healthy) {
+        copies.push({ name: entry.name, path: fullPath, source: link.canonicalSource, state, linkTarget: target, resolvedTarget,
+          retired: false, localChanged: false, sourceChanged: false });
+      } else if (state === "broken-managed-link") {
+        foreign.push({ name: entry.name, kind: state, linkTarget: target, reason });
+      } else {
+        foreign.push({ name: entry.name, kind: "link" });
+      }
       continue;
     }
     if (!lst.isDirectory()) {
@@ -913,10 +967,12 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
   foreign.sort((a, b) => a.name.localeCompare(b.name));
 
   let synced = 0;
+  let linked = 0;
   let drifted = 0;
   let retired = 0;
   for (const c of copies) {
-    if (c.retired) retired += 1;
+    if (c.linkTarget) linked += 1;
+    else if (c.retired) retired += 1;
     else if (c.state === "synced") synced += 1;
     else drifted += 1;
   }
@@ -930,6 +986,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
     counts: {
       managed: copies.length,
       synced,
+      linked,
       drifted,
       retired,
       foreign: foreign.length,
@@ -976,8 +1033,8 @@ export function runStatus({ agents = null, skills = null, projectDir = null } = 
   const scope = projectDir !== null ? resolveExternalWriteTargets({ home, agents, projectDir }) : null;
   const locations = (scope?.targets ?? resolveAllUniqueLocations(home))
     .filter((loc) => !relevantLocIds || loc.locationIds.some((id) => relevantLocIds.has(id)))
-    .map((loc) => scanLocationState(loc, repoSkillByName, cache, skillFilter, wsRoot));
-  const deployments = locations.flatMap(loc => loc.copies.filter(c => c.receiptPath));
+    .map((loc) => scanLocationState(loc, repoSkillByName, cache, skillFilter, wsRoot, home));
+  const deployments = locations.flatMap(loc => loc.copies.filter(c => c.receiptPath || c.linkTarget));
 
   const summary = {
     detectedAgents: selectedAgents.filter((a) => a.detected).length,
@@ -985,6 +1042,7 @@ export function runStatus({ agents = null, skills = null, projectDir = null } = 
     activeLocations: locations.filter((l) => l.exists).length,
     managedCopies: deployments.length,
     syncedCopies: locations.reduce((acc, l) => acc + l.counts.synced, 0),
+    linkedEntries: locations.reduce((acc, l) => acc + l.counts.linked, 0),
     driftedCopies: locations.reduce((acc, l) => acc + l.counts.drifted, 0),
     retiredCopies: locations.reduce((acc, l) => acc + l.counts.retired, 0),
     foreignEntries: locations.reduce((acc, l) => acc + l.counts.foreign, 0),
@@ -1019,11 +1077,11 @@ export function runStatus({ agents = null, skills = null, projectDir = null } = 
 
 function printStatusHuman(report) {
   console.log(
-    `已探测 Agent: ${report.summary.detectedAgents}/${report.summary.totalAgents} · 活跃目录: ${report.summary.activeLocations} · 受管副本: ${report.summary.managedCopies}（同步 ${report.summary.syncedCopies} / 漂移 ${report.summary.driftedCopies} / 退役 ${report.summary.retiredCopies}） · 外来项: ${report.summary.foreignEntries}`,
+    `已探测 Agent: ${report.summary.detectedAgents}/${report.summary.totalAgents} · 活跃目录: ${report.summary.activeLocations} · 受管安装: ${report.summary.managedCopies}（同步 ${report.summary.syncedCopies} / 联接 ${report.summary.linkedEntries} / 漂移 ${report.summary.driftedCopies} / 退役 ${report.summary.retiredCopies}） · 外来项: ${report.summary.foreignEntries}`,
   );
   for (const loc of report.locations.filter((l) => l.exists)) {
     console.log(
-      `  ${loc.display.padEnd(28)} 受管 ${String(loc.counts.managed).padStart(3)} (同步 ${loc.counts.synced}, 漂移 ${loc.counts.drifted}, 退役 ${loc.counts.retired}) · 外来 ${loc.counts.foreign}`,
+      `  ${loc.display.padEnd(28)} 受管 ${String(loc.counts.managed).padStart(3)} (同步 ${loc.counts.synced}, 联接 ${loc.counts.linked}, 漂移 ${loc.counts.drifted}, 退役 ${loc.counts.retired}) · 外来 ${loc.counts.foreign}`,
     );
   }
   if (report.delegated?.length) {
@@ -1082,6 +1140,7 @@ function printExternalAddHuman(report) {
     if (t.kept.length) parts.push(`${t.kept.length} 保持`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过 (${t.skippedConflict.join(", ")})`);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+    printSkipReasons(t);
   }
 }
 
@@ -1117,6 +1176,7 @@ function printExternalUpdateHuman(report) {
         if (row.kind === "source_gone") parts.push(row.name + " 跳过 · " + row.reason);
       }
       console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+      printSkipReasons({ skipped: t.skipped.filter(row => row.kind !== "source_gone") });
     }
   }
 }
@@ -1145,6 +1205,7 @@ function printPresetListHuman(presets) {
 
 function printPresetApplyHuman(report) {
   printChanges(report);
+  printTopologyNotes(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   const modeNote = report.sync ? "（整组对齐 --sync）" : "（增量补齐）";
   console.log(`${prefix}应用预设 '${report.preset.title}' (${report.preset.id}) ${modeNote} → ${report.targets.length} 处目录：`);
@@ -1160,11 +1221,13 @@ function printPresetApplyHuman(report) {
     if (t.removed.length) parts.push(`-${t.removed.length} 移除`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过`);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+    printSkipReasons(t);
   }
 }
 
 function printProfileImportHuman(report) {
   printChanges(report);
+  if (!report.blocked) printTopologyNotes(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
   console.log(
     `${prefix}导入配置清单 (${report.format})：内置 ${report.builtinSkills.length} 项，外部 Git 源 ${report.externalSources.length} 个`,
@@ -1185,6 +1248,7 @@ function printProfileImportHuman(report) {
     if (t.kept.length) parts.push(`${t.kept.length} 保持`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过`);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+    printSkipReasons(t);
   }
 }
 
@@ -1210,6 +1274,7 @@ function parseSubcommandFlags(sub, rest) {
     target: null,
     all: false,
     dryRun: false,
+    installMode: null,
     strict: false,
     includePrivate: false,
     json: false,
@@ -1224,12 +1289,18 @@ function parseSubcommandFlags(sub, rest) {
     };
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--json") opts.json = true;
-    else if (arg === "--expected-preview" && ["install", "add", "update", "preset", "import"].includes(sub)) opts.expectedPreview = nextVal();
+    else if (arg === "--expected-preview" && ["install", "remove", "add", "update", "source", "preset", "import"].includes(sub)) opts.expectedPreview = nextVal();
     else if (
       arg === "--dry-run" &&
       ["install", "remove", "adopt", "add", "update", "source", "preset", "import"].includes(sub)
     ) {
       opts.dryRun = true;
+    } else if (["--mode", "--link", "--copy"].includes(arg) && ["install", "preset", "import"].includes(sub)) {
+      try {
+        opts.installMode = combineInstallModeFlag(opts.installMode, arg === "--mode" ? nextVal() : arg.slice(2));
+      } catch (err) {
+        throw new CliUsageError(err.message);
+      }
     } else if (arg === "--strict" && sub === "import") opts.strict = true;
     else if (arg === "--include-private" && sub === "export") opts.includePrivate = true;
     else if (arg === "--sync" && sub === "preset") opts.sync = true;
@@ -1284,13 +1355,15 @@ function printResult(report) {
 
 function finishMutation(report, json, printHuman) {
   const targets = report.targets ?? (report.command === "update" ? report.sources.flatMap(s => s.targets) : []);
-  const details = { planned: [], completed: [], protected: [], failed: [] };
+  const details = { planned: [], completed: [], materialized: [], protected: [], failed: [] };
   const changes = report.dryRun ? details.planned : details.completed;
   for (const t of targets) {
     const item = name => ({ name, path: join(t.path, name) });
     for (const action of ["created", "repaired", "adopted", "removed"]) {
       for (const name of t[action] ?? []) changes.push({ ...item(name), action });
     }
+    // Not counted as completed: a removal that only converted its readers still left the shared copy in place.
+    for (const { name, path } of t.materialized ?? []) details.materialized.push({ name, path });
     for (const { name, kind, reason } of t.skipped ?? []) {
       if (kind === "conflict" || kind === "held") details.protected.push({ ...item(name), reason });
       if (kind === "source") details.failed.push({ ...item(name), reason });
@@ -1324,7 +1397,7 @@ function printCommandError(err, json, command) {
   const code = stale ? "preview_changed" : err.code ?? (err instanceof CliUsageError ? "invalid_arguments" : "command_failed");
   const error = String(err.message).replace(/(?:https?|ssh):\/\/\S+|(?:token|password|secret)=\S+|(?:sk-|ghp_)\S+/gi, "[已隐藏]");
   const hint = stale ? "目标或来源已变化，请重新预览并确认" : "检查参数、来源和目标后重试";
-  if (json) console.log(JSON.stringify({ schemaVersion: 1, ok: false, code, error, hint, details: { command } }));
+  if (json) console.log(JSON.stringify({ schemaVersion: 1, ok: false, code, ...(stale ? { previewChanged: true } : {}), error, hint, details: { command } }));
   else console.error("ERROR: " + error);
 }
 
@@ -1352,6 +1425,8 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(JSON.stringify({
       schemaVersion: 1, tool: "pskills", version, protocolVersion: 1,
       implementationDigest: "sha256:" + implementation.digest("hex"),
+      installModes: INSTALL_MODES,
+      defaultInstallMode: DEFAULT_INSTALL_MODE,
       capabilities: [
         "preview", "install", "adopt", "remove", "add", "update", "source.remove",
         "preset.save", "preset.delete", "preset.apply", "preset.fillMissing", "import", "export", "pack", "ui",
@@ -1448,6 +1523,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (normalizedSub === "preset") {
       if (opts.dryRun && opts.positionals[0] !== "apply") throw new CliUsageError("只有 preset apply 支持 --dry-run");
       const action = opts.positionals[0];
+      if (opts.installMode && !["apply", "save"].includes(action)) throw new CliUsageError("只有 preset apply 与 preset save 支持 --mode / --link / --copy");
       if (opts.fillMissing && action !== "apply") throw new CliUsageError("只有 preset apply 支持 --fill-missing");
       if (action === "list" && opts.positionals.length === 1) {
         const presets = listPresets();
@@ -1466,6 +1542,7 @@ export async function main(argv = process.argv.slice(2)) {
           title: opts.title,
           blurb: opts.blurb ?? "",
           skills: opts.skills,
+          installMode: opts.installMode,
         });
         const report = { schemaVersion: 1, ok: true, command: "preset-save", preset };
         if (opts.json) printResult(report);
@@ -1488,6 +1565,7 @@ export async function main(argv = process.argv.slice(2)) {
           projectDir: opts.projectDir,
           sync: opts.sync,
           fillMissing: opts.fillMissing,
+          installMode: opts.installMode,
           dryRun: opts.dryRun,
         });
         return finishMutation(report, opts.json, printPresetApplyHuman);
@@ -1509,6 +1587,7 @@ export async function main(argv = process.argv.slice(2)) {
         ok: true,
         command: "export",
         outputPath: res.outputPath,
+        installMode: res.installMode,
         excludedLocalItems: res.excludedLocalItems,
         profile: res.profile,
       };
@@ -1521,6 +1600,8 @@ export async function main(argv = process.argv.slice(2)) {
       } else {
         console.log(res.json.trimEnd());
       }
+      if (!opts.json && res.installMode === "mixed")
+        console.error("本机同时有直链与副本安装，清单未记录 installMode。导入时用 --link 或 --copy 指定，缺省为 link。");
       return 0;
     }
 
@@ -1534,6 +1615,7 @@ export async function main(argv = process.argv.slice(2)) {
         agents: opts.agents,
         target: opts.target,
         projectDir: opts.projectDir,
+        installMode: opts.installMode,
         dryRun: opts.dryRun,
         strict: opts.strict,
       });
@@ -1589,11 +1671,14 @@ export async function main(argv = process.argv.slice(2)) {
           target: opts.target,
           projectDir: opts.projectDir,
           dryRun: opts.dryRun,
+          expectedPreview: opts.expectedPreview,
         });
         if (opts.json) printResult(report);
         else {
           const prefix = report.dryRun ? "[DRY-RUN] " : "";
           console.log(`${prefix}已解绑外部技能源: ${report.removedSource.label} (${report.removedSource.id})`);
+          printMaterialized(report);
+          printChanges(report);
         }
         return report.ok ? 0 : 1;
       }

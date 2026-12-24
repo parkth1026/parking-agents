@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   recordCliLocator,
   resolveAllUniqueLocations,
+  resolveLocationPath,
   userHome,
 } from "./agent-registry.mjs";
 import {
@@ -40,12 +41,15 @@ import {
   resolveVerifiedExternalSkillCommit,
   saveExternalSourcesRegistry,
 } from "./skill-external-sources.mjs";
-import { copyBatch, summarizeTargets } from "./skill-install-batch.mjs";
+import { describeReaders, describeTopology, findSharedReaders, installBatch, projectRowSet, resolveTopology, summarizeTargets } from "./skill-install-batch.mjs";
+import { DEFAULT_INSTALL_MODE, INSTALL_MODES, assertInstallMode, inspectManagedLink } from "./skill-install-mode.mjs";
+import { normalizePathForCompare, samePhysicalPath } from "./skill-paths.mjs";
 import { inspect, readReceipt, scanTree } from "./skill-install-copy.mjs";
 import { SETS, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
   isSafePresetSlug,
   isSafeSkillSlug,
+  installedMode,
   listPresets,
   loadBuiltInPresets,
   loadCustomPresetsStore,
@@ -57,7 +61,6 @@ import {
   isHostMetadata,
   listAvailableRepoSkillMeta,
   loadCatalog,
-  normalizePathForCompare,
   toResolvedRepoSkill,
 } from "./skill-routing.mjs";
 import { inspectExternalCandidates } from "./skill-static-doctor.mjs";
@@ -248,8 +251,10 @@ export function assertSerializedProfilePrivacy(serializedJson, home, { forbidden
   }
 }
 
-function scanInstalledManagedReceipts(home) {
+function scanInstalledManagedReceipts(home, wsRoot) {
   const byName = new Map();
+  const linkedNames = new Set();
+  const sharedPath = resolveLocationPath("shared", home);
   for (const loc of resolveAllUniqueLocations(home)) {
     if (!existsSync(loc.path)) continue;
     let entries;
@@ -262,14 +267,20 @@ function scanInstalledManagedReceipts(home) {
       if (isHostMetadata(entry.name)) continue;
       const fullDir = join(loc.path, entry.name);
       const lst = lstatSync(fullDir, { throwIfNoEntry: false });
-      if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) continue;
+      if (lst?.isSymbolicLink()) {
+        // A fan-out link names an entity the shared directory already contributes; only direct links are new here.
+        if (inspectManagedLink({ targetRoot: loc.path, name: entry.name, repoRoot: wsRoot, sharedPath }).state === "linked-repo")
+          linkedNames.add(entry.name);
+        continue;
+      }
+      if (!lst?.isDirectory()) continue;
       const receipt = readReceipt(fullDir, loc.path, entry.name);
       if (receipt && !byName.has(entry.name)) {
         byName.set(entry.name, { receipt, dir: fullDir });
       }
     }
   }
-  return byName;
+  return { byName, linkedNames };
 }
 
 export function exportProfile({
@@ -296,7 +307,7 @@ export function exportProfile({
       }
     }
   }
-  const installedReceipts = scanInstalledManagedReceipts(home);
+  const { byName: installedReceipts, linkedNames } = scanInstalledManagedReceipts(home, wsRoot);
 
   const hasExplicitSelection =
     (Array.isArray(skills) && skills.length > 0) ||
@@ -337,7 +348,7 @@ export function exportProfile({
       throw profileError(400, `未知技能: ${unknown.join(", ")}`, "bad_request");
     }
   } else {
-    for (const name of installedReceipts.keys()) {
+    for (const name of [...installedReceipts.keys(), ...linkedNames]) {
       selectedNames.add(name);
     }
   }
@@ -554,14 +565,18 @@ export function exportProfile({
         title: String(p.title ?? p.id).trim(),
         blurb: String(p.blurb ?? "").trim(),
         skills: portableMemberSkills,
+        ...(INSTALL_MODES.includes(p.installMode) ? { installMode: p.installMode } : {}),
       });
     }
   }
 
+  // A machine that mixes modes has no single value to restore; the report says so and the field stays out.
+  const machineMode = installedMode({ names: builtinSkills, home, repoRoot: wsRoot });
   const profile = {
     kind: "parking-skills-profile",
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
+    ...(INSTALL_MODES.includes(machineMode) ? { installMode: machineMode } : {}),
     builtinSkills,
     externalSources,
     presets: exportedPresets,
@@ -584,6 +599,7 @@ export function exportProfile({
     ok: true,
     command: "export",
     outputPath: resolvedOut,
+    installMode: machineMode,
     excludedLocalItems,
     profile,
     json,
@@ -722,6 +738,9 @@ function parseAndValidateProfileDocument(rawInput, { repoRoot }) {
     );
   }
 
+  if (doc.installMode !== undefined && !INSTALL_MODES.includes(doc.installMode)) {
+    throw profileError(400, `配置清单的 installMode 非法: ${String(doc.installMode)}`, "invalid_schema");
+  }
   if (doc.builtinSkills !== undefined && !Array.isArray(doc.builtinSkills)) {
     throw profileError(400, "builtinSkills 必须是字符串数组", "invalid_schema");
   }
@@ -893,16 +912,21 @@ function parseAndValidateProfileDocument(rawInput, { repoRoot }) {
         cleanSkills.push(skName);
       }
     }
+    if (rawPreset.installMode !== undefined && !INSTALL_MODES.includes(rawPreset.installMode)) {
+      throw profileError(400, `预设 '${rawPreset.id}' 的 installMode 非法: ${String(rawPreset.installMode)}`, "invalid_schema");
+    }
     presets.push({
       id: rawPreset.id,
       title,
       blurb: typeof rawPreset.blurb === "string" ? rawPreset.blurb.trim() : "",
       skills: cleanSkills,
+      ...(rawPreset.installMode ? { installMode: rawPreset.installMode } : {}),
     });
   }
 
   return {
     format: "parking-skills-profile",
+    installMode: doc.installMode ?? null,
     builtinSkills,
     externalSources,
     presets,
@@ -1012,6 +1036,7 @@ export function importProfile({
   agents = null,
   target = null,
   projectDir = null,
+  installMode: requestedMode = null,
   dryRun = false,
   strict = false,
   expectedPreview = null,
@@ -1027,6 +1052,7 @@ export function importProfile({
   if (typeof strict !== "boolean") {
     throw profileError(400, "strict 必须是布尔值", "bad_request");
   }
+  if (requestedMode != null) assertInstallMode(requestedMode);
 
   let rawInput = profile;
   if (filePath !== null && filePath !== undefined && String(filePath).trim() !== "") {
@@ -1043,6 +1069,7 @@ export function importProfile({
   const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   // Step 1 & 2: Parse JSON + validate schema & path traversal BEFORE any fetch or disk write
   const parsed = parseAndValidateProfileDocument(rawInput, { repoRoot: wsRoot });
+  const installMode = requestedMode ?? parsed.installMode ?? DEFAULT_INSTALL_MODE;
   const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
 
   // Step 3: Validate built-in skills against repository & delegated list BEFORE any fetch or disk write
@@ -1229,6 +1256,7 @@ export function importProfile({
         targets: targetScope.targets,
         sourceId: classified.sourceId,
         platform,
+        home,
       });
       perSourceDoctorReports.push(docReport);
 
@@ -1271,16 +1299,23 @@ export function importProfile({
       s.commit,
       s.skills.map((k) => [k.name, k.subdir, k.artifact, k.files]),
     ]);
-    const targetDigests = [...targetScope.targets]
+    const batch = {
+      installMode, targets: targetScope.targets, selected: allSelectedNames, verb: "install",
+      confirmed: expectedPreview != null, home, platform,
+    };
+    const stagedAll = [...selectedBuiltinEntries, ...stagedExternalResolvedSkills];
+    const { topology } = resolveTopology({ ...batch, all: stagedAll, root: wsRoot });
+    const sharedPath = resolveLocationPath("shared", home);
+    const targetDigests = [...topology.targets]
       .sort((a, b) => a.key.localeCompare(b.key))
-      .map((loc) => [
-        loc.key,
-        [...allSelectedNames].sort().map((n) => computeTargetSlotDigest(loc.path, n)),
-      ]);
+      .map((loc) => {
+        const readers = samePhysicalPath(loc.path, sharedPath) ? (n) => describeReaders(findSharedReaders({ name: n, home })) : () => [];
+        return [loc.key, [...allSelectedNames].sort().map((n) => [computeTargetSlotDigest(loc.path, n), readers(n)])];
+      });
     const existingCustomPresetById = new Map(
       (loadCustomPresetsStore({ home }).presets ?? [])
         .filter((p) => p && typeof p.id === "string")
-        .map((p) => [p.id, [p.id, p.title ?? "", p.blurb ?? "", p.skills ?? []]]),
+        .map((p) => [p.id, [p.id, p.title ?? "", p.blurb ?? "", p.skills ?? [], p.installMode ?? null]]),
     );
     const existingTouchedPresetDigests = [...effectivePresets]
       .map((p) => [p.id, existingCustomPresetById.get(p.id) ?? null])
@@ -1303,6 +1338,7 @@ export function importProfile({
         (doctor.collisions ?? []).map((c) => [c.kind, c.name, c.target ?? null, c.existingSource ?? null]),
       ],
       targetDigests,
+      describeTopology(topology),
     ]);
 
     if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
@@ -1318,6 +1354,7 @@ export function importProfile({
           dryRun: true,
           preview,
           command: "import",
+          installMode,
           format: parsed.format,
           builtinSkills: activeBuiltinSkills,
           skippedBuiltins,
@@ -1342,45 +1379,9 @@ export function importProfile({
 
     // Step 5: dryRun preview — zero writes to ~/.parking-agents or host target directories
     if (dryRun) {
-      const cache = new Map();
-      const targetResults = [];
-      let anyFailure = false;
-      const previewBatchAll = [...selectedBuiltinEntries, ...stagedExternalResolvedSkills];
-
-      for (const loc of targetScope.targets) {
-        const rows = copyBatch({
-          confirmed: expectedPreview != null,
-          target: loc.path,
-          all: previewBatchAll,
-          selected: allSelectedNames,
-          verb: "install",
-          dryRun: true,
-          cache,
-          root: wsRoot,
-          sweepRetired: false,
-          platform,
-        });
-        if (rows.failures.length > 0 || rows.skippedSource.length > 0) {
-          anyFailure = true;
-        }
-        targetResults.push({
-          key: loc.key,
-          locationIds: loc.locationIds ?? [],
-          path: loc.path,
-          display: loc.display,
-          changes: rows.changes,
-          heldBack: rows.heldBack,
-          created: rows.created,
-          repaired: rows.repaired,
-          kept: rows.kept,
-          removed: rows.removed,
-          skippedConflict: rows.skippedConflict,
-          skippedSource: rows.skippedSource,
-          skipped: rows.skipped,
-          ok: rows.failures.length === 0,
-          error: rows.failures.join(", ") || null,
-        });
-      }
+      const rowSets = installBatch({ ...batch, all: stagedAll, root: wsRoot, dryRun: true });
+      const targetResults = rowSets.map(projectRowSet);
+      const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
       return {
         schemaVersion: 1,
@@ -1389,6 +1390,7 @@ export function importProfile({
         dryRun: true,
         preview,
         command: "import",
+        installMode,
         format: parsed.format,
         builtinSkills: activeBuiltinSkills,
         skippedBuiltins,
@@ -1422,44 +1424,9 @@ export function importProfile({
     }
 
     const batchAll = [...selectedBuiltinEntries, ...materializedExternalSkills];
-    const cache = new Map();
-    const targetResults = [];
-    let anyFailure = false;
-
-    for (const loc of targetScope.targets) {
-      const rows = copyBatch({
-        confirmed: expectedPreview != null,
-        target: loc.path,
-        all: batchAll,
-        selected: allSelectedNames,
-        verb: "install",
-        dryRun: false,
-        cache,
-        root: repoRoot,
-        sweepRetired: false,
-        platform,
-      });
-      if (rows.failures.length > 0 || rows.skippedSource.length > 0) {
-        anyFailure = true;
-      }
-      targetResults.push({
-        key: loc.key,
-        locationIds: loc.locationIds ?? [],
-        path: loc.path,
-        display: loc.display,
-        changes: rows.changes,
-        heldBack: rows.heldBack,
-        created: rows.created,
-        repaired: rows.repaired,
-        kept: rows.kept,
-        removed: rows.removed,
-        skippedConflict: rows.skippedConflict,
-        skippedSource: rows.skippedSource,
-        skipped: rows.skipped,
-        ok: rows.failures.length === 0,
-        error: rows.failures.join(", ") || null,
-      });
-    }
+    const rowSets = installBatch({ ...batch, all: batchAll, root: wsRoot, dryRun: false });
+    const targetResults = rowSets.map(projectRowSet);
+    const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
     const held = new Set(targetResults.flatMap(row => row.heldBack));
     if (stagedSources.length > 0) {
@@ -1511,6 +1478,7 @@ export function importProfile({
         title: preset.title,
         blurb: preset.blurb,
         skills: preset.skills,
+        installMode: preset.installMode,
         home,
         repoRoot: wsRoot,
       });
@@ -1528,6 +1496,7 @@ export function importProfile({
       dryRun: false,
       preview,
       command: "import",
+      installMode,
       format: parsed.format,
       builtinSkills: activeBuiltinSkills,
       skippedBuiltins,

@@ -23,8 +23,15 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENTS, SKILL_LOCATIONS } from "../../../scripts/agent-registry.mjs";
-import { EVAL_GATE_FILES } from "../../../scripts/run-evals.mjs";
 import { validateSkill } from "../../workflow/parking-skill-creator/scripts/quick-validate.mjs";
+
+const EVAL_GATE_FILES = [
+  "trigger-evals.json",
+  "output-evals.json",
+  "run-tests.mjs",
+  "trigger-benchmark.json",
+  "history.json",
+];
 
 const skillDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(skillDir, "../../..");
@@ -198,7 +205,7 @@ async function testBridgeResolutionAndFourWorkflows() {
     const isoEnv = makeIsolatedEnv(isolatedHome);
     const bootstrapInstall = runNode(
       repoInstallSkillsPath,
-      ["--agents", "codex", "--skills", "manage-skills"],
+      ["--agents", "codex", "--skills", "manage-skills", "--copy"],
       { env: isoEnv, cwd: repoRoot },
     );
     assert.equal(bootstrapInstall.status, 0, bootstrapInstall.stderr || bootstrapInstall.stdout);
@@ -232,7 +239,7 @@ async function testBridgeResolutionAndFourWorkflows() {
     // Workflow B: Routed `install --dry-run --json` + `install --json` (physical deduplication codex+zcode -> shared, claude -> claude)
     const dryInstall = runNode(
       installedBridge,
-      ["install", "--agents", "codex,zcode,claude", "--skills", "story-workflow,simplify", "--dry-run", "--json"],
+      ["install", "--agents", "codex,zcode,claude", "--skills", "story-workflow,simplify", "--copy", "--dry-run", "--json"],
       { env: isoEnv, cwd: isolatedHome },
     );
     assert.equal(dryInstall.status, 0, dryInstall.stderr || dryInstall.stdout);
@@ -248,7 +255,7 @@ async function testBridgeResolutionAndFourWorkflows() {
 
     const applyInstall = runNode(
       installedBridge,
-      ["install", "--agents", "codex,zcode,claude", "--skills", "story-workflow,simplify", "--confirm", dryInstallJson.confirmation, "--json"],
+      ["install", "--agents", "codex,zcode,claude", "--skills", "story-workflow,simplify", "--copy", "--confirm", dryInstallJson.confirmation, "--json"],
       { env: isoEnv, cwd: isolatedHome },
     );
     assert.equal(applyInstall.status, 0, applyInstall.stderr || applyInstall.stdout);

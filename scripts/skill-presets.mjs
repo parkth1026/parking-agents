@@ -26,6 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import {
   recordCliLocator,
   resolveAllUniqueLocations,
+  resolveLocationInfo,
   userHome,
 } from "./agent-registry.mjs";
 import {
@@ -36,9 +37,14 @@ import {
   resolveExternalWriteTargets,
   resolveVerifiedExternalSkillCommit,
 } from "./skill-external-sources.mjs";
-import { copyBatch, recordChanges, summarizeTargets } from "./skill-install-batch.mjs";
+import {
+  describeTopology, detachFanoutLinks, installBatch, pinReaders, projectRowSet, recordChanges, removeOwnedLink, resolveTopology, skipRow, summarizeTargets,
+  withSharedEntry,
+} from "./skill-install-batch.mjs";
+import { DEFAULT_INSTALL_MODE, INSTALL_MODES, assertInstallMode, detectInstallMode, inspectManagedLink } from "./skill-install-mode.mjs";
 import { inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
-import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
+import { fileId, samePhysicalPath, slotId } from "./skill-paths.mjs";
+import { discoverSkills, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
   discoverAvailableRepoSkills,
   effectiveRepoRoot,
@@ -158,6 +164,7 @@ function collectKnownSkillUniverse({ home = userHome(), repoRoot = defaultRepoRo
   }
 
   const installedSet = new Set();
+  const sharedPath = resolveLocationInfo("shared", home).path;
   for (const loc of resolveAllUniqueLocations(home)) {
     if (!existsSync(loc.path)) continue;
     let entries;
@@ -170,7 +177,11 @@ function collectKnownSkillUniverse({ home = userHome(), repoRoot = defaultRepoRo
       if (isHostMetadata(entry.name)) continue;
       const dir = join(loc.path, entry.name);
       const lst = lstatSync(dir, { throwIfNoEntry: false });
-      if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) continue;
+      if (lst?.isSymbolicLink()) {
+        if (inspectManagedLink({ targetRoot: loc.path, name: entry.name, repoRoot: wsRoot, sharedPath }).healthy) installedSet.add(entry.name);
+        continue;
+      }
+      if (!lst?.isDirectory()) continue;
       if (readReceipt(dir, loc.path, entry.name)) {
         installedSet.add(entry.name);
       }
@@ -200,6 +211,7 @@ function enrichPresetRecord(preset, universe) {
     builtin: Boolean(preset.builtin),
     availableSkills,
     missingSkills,
+    ...(INSTALL_MODES.includes(preset.installMode) ? { installMode: preset.installMode } : {}),
     ...(preset.createdAt ? { createdAt: preset.createdAt } : {}),
     ...(preset.updatedAt ? { updatedAt: preset.updatedAt } : {}),
   };
@@ -220,6 +232,7 @@ export function listPresets({ home = userHome(), repoRoot = defaultRepoRoot } = 
           blurb: p.blurb ?? "",
           skills: Array.isArray(p.skills) ? p.skills : [],
           builtin: false,
+          installMode: p.installMode,
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
         },
@@ -229,11 +242,27 @@ export function listPresets({ home = userHome(), repoRoot = defaultRepoRoot } = 
   return [...builtIns, ...customs];
 }
 
+/** How this machine stores the repo skills among `names` now: "link" | "copy" | "mixed" | null. */
+export function installedMode({ names, home = userHome(), repoRoot = defaultRepoRoot }) {
+  const wanted = new Set(names);
+  return detectInstallMode({
+    skills: discoverSkills(join(repoRoot, "skills")).filter((s) => wanted.has(s.name)),
+    roots: resolveAllUniqueLocations(home).map((loc) => loc.path).filter((path) => existsSync(path)),
+    repoRoot,
+    sharedPath: resolveLocationInfo("shared", home).path,
+  });
+}
+
+/**
+ * `installMode` is what applying the preset without an explicit mode will use. Left out, it keeps the
+ * saved value, else the mode these skills are installed in now; a mixed or empty machine saves none.
+ */
 export function saveCustomPreset({
   id,
   title,
   blurb = "",
   skills,
+  installMode = null,
   home = userHome(),
   repoRoot = defaultRepoRoot,
   allowUnresolved = false,
@@ -257,6 +286,7 @@ export function saveCustomPreset({
     throw presetError(400, "预设标题 title 不能为空", "bad_request");
   }
   const cleanBlurb = typeof blurb === "string" ? blurb.trim() : "";
+  if (installMode != null) assertInstallMode(installMode);
 
   if (!Array.isArray(skills) || skills.length === 0) {
     throw presetError(400, "预设技能列表 skills 必须是非空数组", "bad_request");
@@ -297,11 +327,14 @@ export function saveCustomPreset({
   const existingIdx = store.presets.findIndex((p) => p?.id?.toLowerCase() === rawId.toLowerCase());
   const prev = existingIdx >= 0 ? store.presets[existingIdx] : null;
 
+  const mode = installMode ?? prev?.installMode ??
+    installedMode({ names: dedupedSkills, home, repoRoot: effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot) });
   const record = {
     id: prev?.id ?? rawId,
     title: cleanTitle,
     blurb: cleanBlurb,
     skills: dedupedSkills,
+    ...(INSTALL_MODES.includes(mode) ? { installMode: mode } : {}),
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   };
@@ -401,6 +434,7 @@ export function applyPreset({
   projectDir = null,
   sync = false,
   fillMissing = false,
+  installMode: requestedMode = null,
   dryRun = false,
   expectedPreview = null,
   home = userHome(),
@@ -412,6 +446,7 @@ export function applyPreset({
   if (!cleanId) {
     throw presetError(400, "缺少预设 ID", "bad_request");
   }
+  if (requestedMode != null) assertInstallMode(requestedMode);
   if (typeof fillMissing !== "boolean" || (sync && fillMissing)) {
     throw presetError(400, "补齐与整组同步不能同时使用", "bad_request");
   }
@@ -428,6 +463,7 @@ export function applyPreset({
   if (!preset) {
     throw presetError(404, `未找到预设: ${cleanId}`, "not_found");
   }
+  const installMode = requestedMode ?? preset.installMode ?? DEFAULT_INSTALL_MODE;
 
   const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
   const allRepoMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
@@ -502,22 +538,33 @@ export function applyPreset({
     const extDigests = resolvedExternalSkills
       .map((ext) => [ext.name, ext.source, ext.sourceRef, ext.expectedArtifact])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    const targetDigests = [...targetScope.targets]
+    const batch = {
+      installMode, targets: targetScope.targets, all: batchAll, selected: preset.skills, root: wsRoot, home, fillMissing,
+    };
+    const { topology } = resolveTopology(batch);
+    const sharedPath = resolveLocationInfo("shared", home).path;
+    // What the confirmation saw; the writes and the sweep must still find these directories and reader slots.
+    const pins = new Map(topology.targets.map((t) => [t.path, { id: fileId(t.path) }]));
+    const readerPins = new Map();
+    const targetDigests = [...topology.targets]
       .sort((a, b) => a.key.localeCompare(b.key))
       .map((loc) => {
         const slotNames = new Set(preset.skills);
-        if (sync && existsSync(loc.path)) {
+        if (sync && !loc.implicit && existsSync(loc.path)) {
           for (const e of readdirSync(loc.path)) {
             if (!isHostMetadata(e)) slotNames.add(e);
           }
         }
-        return [loc.key, [...slotNames].sort().map((n) => computeTargetSlotDigest(loc.path, n))];
+        // Hosts outside the scope that read the shared entry change with it, so they are part of the confirmation.
+        const readers = samePhysicalPath(loc.path, sharedPath) ? (n) => pinReaders(readerPins, { name: n, home }) : () => [];
+        return [loc.key, [...slotNames].sort().map((n) => [computeTargetSlotDigest(loc.path, n), readers(n)])];
       });
     const preview = computeOperationPreviewDigest([
       "preset-apply",
       preset.id,
       sync,
       fillMissing,
+      describeTopology(topology),
       repoDigests,
       extDigests,
       targetDigests,
@@ -527,85 +574,74 @@ export function applyPreset({
       throw presetError(409, "预览已变化，请重新预检后再确认", "conflict");
     }
 
-    const targetResults = [];
-    let anyFailure = false;
+    const rowSets = installBatch({
+      ...batch, verb: sync ? "sync-set" : "install", confirmed: expectedPreview != null, dryRun, cache, platform, pins,
+    });
 
-    for (const loc of targetScope.targets) {
-      const selected = fillMissing ? preset.skills.filter(name => {
-        const path = join(loc.path, name);
-        const stat = lstatSync(path, { throwIfNoEntry: false });
-        return !stat?.isDirectory() || !readReceipt(path, loc.path, name);
-      }) : preset.skills;
-      if (!selected.length) continue;
-      const rows = copyBatch({
-        confirmed: expectedPreview != null,
-        target: loc.path,
-        all: batchAll,
-        selected,
-        verb: sync ? "sync-set" : "install",
-        dryRun,
-        cache,
-        root: wsRoot,
-        sweepRetired: sync,
-        platform,
-      });
-
-      // When sync=true, also sweep unmodified standalone external skills outside preset.skills
-      if (sync && existsSync(loc.path)) {
-        for (const entry of readdirSync(loc.path, { withFileTypes: true })) {
-          if (isHostMetadata(entry.name) || presetNameSet.has(entry.name)) continue;
-          const fullDir = join(loc.path, entry.name);
-          const lst = lstatSync(fullDir, { throwIfNoEntry: false });
-          if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) continue;
-          const receipt = readReceipt(fullDir, loc.path, entry.name);
-          if (!receipt || typeof receipt.source !== "string" || !receipt.source.startsWith("external:")) continue;
-
-          const st = inspect(loc.path, entry.name, null, cache, { root: repoRoot });
-          if (!st.allowedActions.includes("uninstall")) {
-            rows.skippedConflict.push(entry.name);
-            rows.skipped.push({ name: entry.name, reason: st.state, kind: "conflict" });
-            continue;
-          }
-          if (!recordChanges(rows, st, true, dryRun, expectedPreview != null)) continue;
+    // When sync=true, also sweep unmodified standalone external skills outside preset.skills.
+    // Hosts linked to the shared copy come first, so the copy never disappears under a live link.
+    const released = new Set();
+    const sweepOrder = sync ? rowSets.filter((r) => !r.implicit).sort((a, b) => Number(samePhysicalPath(a.path, sharedPath)) - Number(samePhysicalPath(b.path, sharedPath))) : [];
+    for (const rows of sweepOrder) {
+      if (!existsSync(rows.path)) continue;
+      const skip = (name, reason) => skipRow(rows, name, reason);
+      for (const entry of readdirSync(rows.path, { withFileTypes: true })) {
+        if (isHostMetadata(entry.name) || presetNameSet.has(entry.name)) continue;
+        const fullDir = join(rows.path, entry.name);
+        const slot = slotId(fullDir, pins.get(rows.path)?.id);
+        const lst = lstatSync(fullDir, { throwIfNoEntry: false });
+        if (lst?.isSymbolicLink()) {
+          const link = inspectManagedLink({ targetRoot: rows.path, name: entry.name, repoRoot: wsRoot, sharedPath });
+          if (!link.canonicalSource?.startsWith("external:")) continue;
           if (!dryRun) {
-            const un = uninstallSkill({
-              targetRoot: loc.path,
-              name: entry.name,
-              expectedPreview: st.preview,
-              root: repoRoot,
-            });
-            if (un.action !== "uninstalled" && un.action !== "absent") {
-              rows.skippedConflict.push(entry.name);
-              rows.skipped.push({ name: entry.name, reason: un.reasons?.join(", ") || un.action, kind: "conflict" });
+            const row = removeOwnedLink({ targetRoot: rows.path, name: entry.name, link, root: wsRoot, home, slot });
+            if (row.action !== "removed") {
+              skip(entry.name, row.reasons.join(", "));
               continue;
             }
           }
+          released.add(slotId(fullDir));
           rows.removed.push(entry.name);
+          continue;
+        }
+        if (!lst?.isDirectory()) continue;
+        const receipt = readReceipt(fullDir, rows.path, entry.name);
+        if (!receipt || typeof receipt.source !== "string" || !receipt.source.startsWith("external:")) continue;
+
+        const shared = samePhysicalPath(rows.path, sharedPath);
+        const sweepCopy = () => {
+          const st = inspect(rows.path, entry.name, null, cache, { root: repoRoot });
+          if (!st.allowedActions.includes("uninstall")) return skip(entry.name, st.state);
+          if (!recordChanges(rows, st, true, dryRun, expectedPreview != null)) return;
+          if (shared) {
+            const { materialized, blocked } = detachFanoutLinks({ name: entry.name, home, root: wsRoot, dryRun, released, expected: readerPins.get(entry.name) ?? new Set() });
+            rows.materialized.push(...materialized);
+            if (blocked) return skip(entry.name, blocked);
+          }
+          if (!dryRun) {
+            const un = uninstallSkill({
+              targetRoot: rows.path,
+              name: entry.name,
+              expectedPreview: st.preview,
+              expectedSlot: slot,
+              root: repoRoot,
+              home,
+            });
+            if (un.action !== "uninstalled" && un.action !== "absent") return skip(entry.name, un.reasons?.join(", ") || un.action);
+          }
+          rows.removed.push(entry.name);
+        };
+        try {
+          if (shared) withSharedEntry({ name: entry.name, home, dryRun }, sweepCopy);
+          else sweepCopy();
+        } catch (err) {
+          rows.failures.push(`${entry.name}: ${err.message}`);
         }
       }
-
-      if (rows.failures.length > 0 || rows.skippedSource.length > 0) {
-        anyFailure = true;
-      }
-
-      targetResults.push({
-        key: loc.key,
-        locationIds: loc.locationIds ?? [],
-        path: loc.path,
-        display: loc.display,
-        changes: rows.changes,
-        heldBack: rows.heldBack,
-        created: rows.created,
-        repaired: rows.repaired,
-        kept: rows.kept,
-        removed: rows.removed,
-        skippedConflict: rows.skippedConflict,
-        skippedSource: rows.skippedSource,
-        skipped: rows.skipped,
-        ok: rows.failures.length === 0,
-        error: rows.failures.join(", ") || null,
-      });
     }
+
+    const targetResults = rowSets.map(projectRowSet);
+    const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
     if (!dryRun && !anyFailure) {
       recordCliLocator({ repoRoot: wsRoot, home });
@@ -615,6 +651,7 @@ export function applyPreset({
       schemaVersion: 1,
       ok: !anyFailure,
       command: "preset-apply",
+      installMode,
       dryRun,
       sync,
       fillMissing,

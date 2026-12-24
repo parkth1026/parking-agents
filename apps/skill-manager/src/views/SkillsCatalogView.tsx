@@ -49,6 +49,7 @@ import {
   getSkillIssueTag,
   isFormalSkill,
   copyLabels,
+  isHealthyCopy,
   isSkillInstallable,
   isSkillRemovable,
   resolveSkillScope,
@@ -1056,7 +1057,7 @@ export function SkillsCatalogView({
         if (drift && !item.copies.some((c) => (drift === "retired" ? Boolean(c.retired) : c.state === drift))) {
           return false;
         }
-        if (onlyIssue && !item.copies.some((c) => c.state !== "synced")) return false;
+        if (onlyIssue && !item.copies.some((c) => !isHealthyCopy(c.state))) return false;
         if (normalizedQuery) {
           const hit =
             item.name.toLowerCase().includes(normalizedQuery) ||

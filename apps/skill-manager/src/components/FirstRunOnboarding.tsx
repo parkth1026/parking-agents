@@ -19,6 +19,7 @@ import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Spinner } from "~/components/ui/spinner";
+import { InstallModeField, TopologyNotes, useInstallMode } from "~/components/InstallMode";
 import { cn } from "~/lib/utils";
 import { toggleAgentId, type WorkspaceModel } from "~/model";
 import type {
@@ -75,6 +76,7 @@ export function FirstRunOnboarding({
   });
 
   const [profileText, setProfileText] = useState("");
+  const [installMode, setInstallMode] = useInstallMode();
   const [dragActive, setDragActive] = useState(false);
 
   const [presetPreview, setPresetPreview] = useState<PresetApplyResponse | null>(null);
@@ -141,6 +143,7 @@ export function FirstRunOnboarding({
           id: selectedPreset.id,
           fillMissing: true,
           agentIds: selectedAgents,
+          installMode,
           dryRun: true,
         });
         setPresetPreview(res);
@@ -154,6 +157,7 @@ export function FirstRunOnboarding({
         const res = await api.importProfile({
           profile: profileText.trim(),
           agentIds: selectedAgents,
+          installMode,
           dryRun: true,
         });
         setProfilePreview(res);
@@ -178,7 +182,7 @@ export function FirstRunOnboarding({
     setPresetPreview(null);
     setProfilePreview(null);
     try {
-      const options = { agentIds: selectedAgents, dryRun: false, preview: preview.preview };
+      const options = { agentIds: selectedAgents, installMode, dryRun: false, preview: preview.preview };
       const response = "preset" in preview
         ? await api.applyPreset({ ...options, id: preview.preset.id, fillMissing: true })
         : await api.importProfile({ ...options, profile: profileText.trim() });
@@ -349,7 +353,7 @@ export function FirstRunOnboarding({
                   <FolderIcon className="size-3.5 text-[#177245] shrink-0" />
                   <span className="font-semibold text-[#1a1918]">共享直读目录</span>
                   <code className="path font-semibold text-[#177245]">{sharedLocDisplay}</code>
-                  <ToneBadge tone="ok">只写 1 份副本</ToneBadge>
+                  <ToneBadge tone="ok">只写 1 处</ToneBadge>
                 </div>
                 <p className="text-[11.5px] text-[#57544f] leading-relaxed">
                   支持通用 <code className="path">~/.agents/skills</code> 的宿主共用同一物理目录，无需往私有目录双写，彻底避免重复加载与多端漂移。
@@ -376,7 +380,7 @@ export function FirstRunOnboarding({
                   </ToneBadge>
                 </div>
                 <p className="text-[11.5px] text-[#57544f] leading-relaxed">
-                  仅读取自身配置目录的宿主（如 Claude Code 的 <code className="path">~/.claude/skills</code>）自动写入专属目录，独立更新互不覆盖。
+                  仅读取自身配置目录的宿主（如 Claude Code 的 <code className="path">~/.claude/skills</code>）自动写入专属目录。
                 </p>
                 <div className="flex items-center gap-1 flex-wrap pt-0.5">
                   {selectedOwnAgents.length === 0 ? (
@@ -458,6 +462,7 @@ export function FirstRunOnboarding({
 
       {step === 2 && (
         <div className="pt-4 flex flex-col gap-4">
+          <InstallModeField value={installMode} onChange={setInstallMode} disabled={loadingPreview} />
           <div className="inline-flex rounded-xl border border-[#e2dfd7] bg-[#f3f1ec] p-1 gap-1 w-fit flex-wrap">
             <button
               type="button"
@@ -740,8 +745,9 @@ export function FirstRunOnboarding({
                   >
                     <code className="path font-semibold text-[#1a1918] break-all">{t.display}</code>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
-                      {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新副本</ToneBadge>}
+                      <TopologyNotes target={t} />
+                      {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
+                      {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
                       {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
                     </div>
                   </div>

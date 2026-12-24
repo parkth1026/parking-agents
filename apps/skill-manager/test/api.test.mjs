@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { request } from "node:http";
@@ -17,7 +17,8 @@ import {
   resolveLocationPath,
 } from "../../../scripts/agent-registry.mjs";
 import { discoverRepoSkills, repoRoot } from "../../../scripts/skill-links.mjs";
-import { isPathUnderRepoSources, normalizePathForCompare } from "../../../scripts/skill-routing.mjs";
+import { normalizePathForCompare } from "../../../scripts/skill-paths.mjs";
+import { isPathUnderRepoSources } from "../../../scripts/skill-routing.mjs";
 import { validateCatalogAssignments } from "../../../scripts/skill-registration.mjs";
 import { removeSkillEntries, scanSkillDir } from "../server/skill-ops.mjs";
 import {
@@ -424,7 +425,7 @@ test("fix & restore safety: 错指本仓技能识别与保护、非法修复拒�
         );
 
         // 3. 批量卸载产生多位置恢复记录后，若其中一个位置被新外来目录占用，恢复必须 409 原子拒绝（不部分写盘、不标 restored）
-        applyAgentSkills({ verb: "install", agents: ["codex", "claude"], skills: ["ceo-copilot"] });
+        applyAgentSkills({ verb: "install", installMode: "copy", agents: ["codex", "claude"], skills: ["ceo-copilot"] });
         const uninst = applyAgentSkills({ verb: "uninstall", agents: ["codex", "claude"], skills: ["ceo-copilot"] });
         assert.ok(uninst.historyEntry?.restorable);
 
@@ -446,7 +447,7 @@ test("fix & restore safety: 错指本仓技能识别与保护、非法修复拒�
         const restoredOk = restoreHistoryEntry({ historyId: uninst.historyEntry.id });
         assert.equal(restoredOk.ok, true);
         assert.equal(lstatSync(join(sharedDir, "ceo-copilot")).isSymbolicLink(), false);
-        assert.equal(lstatSync(join(claudeDir, "ceo-copilot")).isSymbolicLink(), false);
+        assert.equal(realpathSync(join(claudeDir, "ceo-copilot")), realpathSync(join(sharedDir, "ceo-copilot")), "联接随共享副本一起恢复");
       },
     );
   } finally {
@@ -758,7 +759,7 @@ test("copy: 拒绝过期预览和越界读取，仅允许显式备份后单项�
   try {
     withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(home, "backups") }, () => {
       const name = "ceo-copilot";
-      const req = { agents: ["codex"], skills: [name] };
+      const req = { installMode: "copy", agents: ["codex"], skills: [name] };
       const target = join(home, ".agents", "skills", name);
       const file = join(target, "SKILL.md");
       const initial = planAgentSkills(req);
@@ -768,9 +769,11 @@ test("copy: 拒绝过期预览和越界读取，仅允许显式备份后单项�
       const removal = { ...req, verb: "uninstall", onlyKeys: [initial.targets[0].key] };
       const plan = planAgentSkills(removal);
       writeFileSync(file, "preserve");
-      const blocked = applyAgentSkills({ ...removal, previews: plan.previews });
-      assert.deepEqual(blocked.targets[0].skippedConflict, [name]);
-      assert.match(blocked.targets[0].skipped[0].reason, /预览/);
+      assert.throws(
+        () => applyAgentSkills({ ...removal, previews: plan.previews }),
+        (err) => err.status === 409 && err.code === "preview_changed",
+      );
+      assert.equal(readFileSync(file, "utf8"), "preserve");
       assert.equal(removeFromLocation({ location: "shared", names: [name] }).failures.length, 1);
       const copy = () => buildSnapshot().locations.find(l => l.id === "shared").copies.find(c => c.name === name);
       const { state, preview } = copy();
@@ -851,8 +854,8 @@ test("copy: 拒绝过期预览和越界读取，仅允许显式备份后单项�
 
       // 备份并替换保留 preservedUserFiles（anti-ai-writing-kit-zh/skill-customized.md），且即使外部备份目录不可写也回退保留可恢复历史
       const kitName = "anti-ai-writing-kit-zh";
-      const kitPlan = planAgentSkills({ agents: ["codex"], skills: [kitName] });
-      applyAgentSkills({ agents: ["codex"], skills: [kitName], previews: kitPlan.previews });
+      const kitPlan = planAgentSkills({ installMode: "copy", agents: ["codex"], skills: [kitName] });
+      applyAgentSkills({ installMode: "copy", agents: ["codex"], skills: [kitName], previews: kitPlan.previews });
       const kitTarget = join(home, ".agents", "skills", kitName);
       writeFileSync(join(kitTarget, "skill-customized.md"), "custom-style-rules\n");
       writeFileSync(join(kitTarget, "SKILL.md"), "modified kit doc\n");
@@ -1496,7 +1499,7 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
           method: "POST",
           path: "/api/presets/apply",
           headers: jsonHeaders,
-          body: JSON.stringify({ id: "web-custom", agentIds: ["codex"], dryRun: true }),
+          body: JSON.stringify({ id: "web-custom", installMode: "copy", agentIds: ["codex"], dryRun: true }),
         });
         assert.equal(applyDryCodex.status, 200, applyDryCodex.body);
         const applyDryCodexJson = JSON.parse(applyDryCodex.body);
@@ -1506,7 +1509,7 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
           method: "POST",
           path: "/api/presets/apply",
           headers: jsonHeaders,
-          body: JSON.stringify({ id: "web-custom", agentIds: ["codex"], preview: applyDryCodexJson.preview }),
+          body: JSON.stringify({ id: "web-custom", installMode: "copy", agentIds: ["codex"], preview: applyDryCodexJson.preview }),
         });
         assert.equal(applyReal.status, 200, applyReal.body);
         assert.equal(existsSync(join(homeA, ".agents", "skills", "gh", ".skill-receipt.json")), true);
@@ -1621,7 +1624,7 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
           method: "POST",
           path: "/api/profile/import",
           headers: jsonHeaders,
-          body: JSON.stringify({ profile: exportedJsonText, agentIds: ["codex", "claude"], dryRun: true }),
+          body: JSON.stringify({ profile: exportedJsonText, installMode: "copy", agentIds: ["codex", "claude"], dryRun: true }),
         });
         assert.equal(dryImp.status, 200, dryImp.body);
         const dryJson = JSON.parse(dryImp.body);
@@ -1636,6 +1639,7 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
           headers: jsonHeaders,
           body: JSON.stringify({
             profile: exportedJsonText,
+            installMode: "copy",
             agentIds: ["codex", "claude"],
             dryRun: false,
             preview: dryJson.preview,
@@ -1646,7 +1650,7 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
         assert.equal(realJson.ok, true);
         for (const sk of ["gh", "mindmap", "ext-profile-web"]) {
           assert.equal(existsSync(join(homeB, ".agents", "skills", sk, ".skill-receipt.json")), true);
-          assert.equal(existsSync(join(homeB, ".claude", "skills", sk, ".skill-receipt.json")), true);
+          assert.equal(realpathSync(join(homeB, ".claude", "skills", sk)), realpathSync(join(homeB, ".agents", "skills", sk)));
         }
       },
     );
@@ -2086,10 +2090,10 @@ test("#289 CLI and API agree on filling missing copies versus refreshing a chang
   assert.equal(installSkill({ targetRoot, skill }).action, "installed");
   saveCustomPreset({ id, title: "Modes", skills: [name, "gh"], home });
   await withEnv({ PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home }, async () => {
-    const body = { id, agentIds: ["codex"] };
+    const body = { id, installMode: "copy", agentIds: ["codex"] };
     const cli = (...args) => {
       const result = spawnSync(process.execPath, [join(root, "scripts/pskills.mjs"), "preset", "apply", id,
-        "--agents", "codex", "--json", ...args], { encoding: "utf8" });
+        "--agents", "codex", "--copy", "--json", ...args], { encoding: "utf8" });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return JSON.parse(result.stdout);
     };
@@ -2111,5 +2115,147 @@ test("#289 CLI and API agree on filling missing copies versus refreshing a chang
     const refresh = applyPresetApi({ ...body, dryRun: true });
     cli("--expected-preview", refresh.preview);
     assert.deepEqual(readFileSync(installed), readFileSync(join(root, "skills/pub/mindmap/SKILL.md")));
+  });
+});
+
+test("install modes over HTTP: a confirmation dies with the parent directory it saw", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sm-parent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(home, "backups"), CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined }, async () => {
+    const srv = await startServer({ port: 0, open: false });
+    try {
+      const call = async (path, body) => {
+        const res = await rawHttp({
+          port: srv.port, path, method: "POST", body: JSON.stringify(body),
+          headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+        });
+        return { status: res.status, body: JSON.parse(res.body) };
+      };
+      const name = "mindmap";
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      const A = join(home, "claude-a");
+      mkdirSync(A);
+      symlinkSync(A, join(home, ".claude"), linkType);
+      const shared = join(home, ".agents/skills");
+      const scope = { verb: "install", agents: ["codex", "claude"], skills: [name], installMode: "copy" };
+      const install = await call("/api/skills/plan", scope);
+      assert.equal((await call("/api/skills/apply", { ...scope, previews: install.body.previews })).status, 200);
+
+      const removal = { verb: "uninstall", agents: ["claude"], skills: [name] };
+      const planned = await call("/api/skills/plan", removal);
+      renameSync(join(A, "skills"), join(A, "saved"));
+      mkdirSync(join(A, "skills"));
+      symlinkSync(join(shared, name), join(A, "skills", name), linkType);
+
+      const stale = await call("/api/skills/apply", { ...removal, previews: planned.body.previews });
+      assert.deepEqual([stale.status, stale.body.code], [409, "preview_changed"]);
+      for (const dir of ["skills", "saved"]) assert.ok(lstatSync(join(A, dir, name)).isSymbolicLink(), dir);
+      assert.ok(existsSync(join(shared, name, "SKILL.md")));
+
+      const fresh = await call("/api/skills/plan", removal);
+      assert.equal((await call("/api/skills/apply", { ...removal, previews: fresh.body.previews })).status, 200);
+      assert.equal(lstatSync(join(A, "skills", name), { throwIfNoEntry: false }), undefined);
+    } finally {
+      await new Promise((r) => srv.server.close(r));
+    }
+  });
+});
+
+test("install modes over HTTP: plan, stale mode 409, link rows, duplicate links, history restore", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sm-modes-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(home, "backups"), CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined }, async () => {
+    const srv = await startServer({ port: 0, open: false });
+    try {
+      const call = async (path, body) => {
+        const res = await rawHttp({
+          port: srv.port, path, method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+          headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+        });
+        return { status: res.status, body: JSON.parse(res.body) };
+      };
+      const name = "mindmap";
+      const scope = { verb: "install", agents: ["codex", "claude"], skills: [name] };
+      const [shared, claude] = [join(home, ".agents/skills"), join(home, ".claude/skills")];
+      const source = discoverRepoSkills().find((s) => s.name === name).dir;
+      const copyRow = async (id) => (await call("/api/state")).body.locations.find((l) => l.id === id).copies.find((c) => c.name === name);
+
+      assert.equal((await call("/api/skills/plan", { ...scope, installMode: "hardlink" })).status, 400);
+      const link = await call("/api/skills/plan", scope);
+      assert.equal(link.body.installMode, "link", "link is the default when the client says nothing");
+      assert.match(link.body.cliEquivalent.command, /--mode link$/);
+      const stale = await call("/api/skills/apply", { ...scope, installMode: "copy", previews: link.body.previews });
+      assert.deepEqual([stale.status, stale.body.code], [409, "preview_changed"]);
+      assert.equal(existsSync(shared), false, "a refused apply writes nothing");
+      assert.equal((await call("/api/skills/apply", { ...scope, previews: link.body.previews })).status, 200);
+
+      const linked = await copyRow("claude");
+      assert.deepEqual([linked.state, linked.allowedActions, realpathSync(linked.linkTarget)], ["linked-repo", ["uninstall"], realpathSync(source)]);
+      const foreign = await call(`/api/foreign/inspect?locationId=claude&name=${name}`);
+      assert.deepEqual([foreign.body.kind, foreign.body.adoptable], ["managed", false]);
+      assert.equal((await call("/api/foreign/adopt", { locationId: "claude", name, preview: foreign.body.preview })).status, 409);
+      assert.equal((await call("/api/foreign/remove", { locationId: "claude", name, preview: foreign.body.preview })).status, 409);
+
+      const copy = await call("/api/skills/plan", { ...scope, installMode: "copy" });
+      assert.deepEqual(copy.body.targets.map((r) => r.plans[0].kind), ["canonical-copy", "fanout-link"]);
+      await call("/api/skills/apply", { ...scope, installMode: "copy", previews: copy.body.previews });
+      assert.equal((await copyRow("shared")).state, "synced");
+      assert.equal((await copyRow("claude")).state, "linked-canonical");
+
+      // Both the shared copy and the link to it come back from history, in that order.
+      const removal = await call("/api/skills/plan", { verb: "uninstall", agents: [], skills: [name] });
+      const removed = await call("/api/skills/apply", { verb: "uninstall", agents: [], skills: [name], previews: removal.body.previews });
+      assert.equal(lstatSync(join(claude, name), { throwIfNoEntry: false }), undefined);
+      const restored = await call("/api/history/restore", { historyId: removed.body.historyEntry.id });
+      assert.equal(restored.status, 200, JSON.stringify(restored.body));
+      assert.equal(realpathSync(join(claude, name)), realpathSync(join(shared, name)));
+
+      // A shared-directory host that also has a private link to the same skill loads it twice.
+      const own = join(home, ".codex/skills");
+      mkdirSync(own, { recursive: true });
+      symlinkSync(join(shared, name), join(own, name), process.platform === "win32" ? "junction" : "dir");
+      const twin = await copyRow("codex");
+      assert.equal((await call("/api/issues/fix", { kind: "duplicate-remove", locationId: "codex", skillName: name, preview: "stale" })).status, 409);
+      const fixed = await call("/api/issues/fix", { kind: "duplicate-remove", locationId: "codex", skillName: name, preview: twin.preview });
+      assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+      assert.equal(lstatSync(join(own, name), { throwIfNoEntry: false }), undefined);
+
+      // Scoped uninstall preview exposes materialized promotions; stale or mismatched previews return 409 with zero writes.
+      const fullRemoval = await call("/api/skills/plan", { verb: "uninstall", agents: ["codex", "claude"], skills: [name] });
+      const sharedKey = fullRemoval.body.targets.find((t) => t.shared).key;
+      const mismatch = await call("/api/skills/apply", {
+        verb: "uninstall", agents: ["codex", "claude"], skills: [name], onlyKeys: [sharedKey], previews: fullRemoval.body.previews,
+      });
+      assert.deepEqual([mismatch.status, mismatch.body.code], [409, "preview_changed"]);
+      assert.ok(lstatSync(join(claude, name)).isSymbolicLink(), "mismatched scope preview writes nothing");
+
+      const scopedRemoval = await call("/api/skills/plan", {
+        verb: "uninstall", agents: ["codex", "claude"], skills: [name], onlyKeys: [sharedKey],
+      });
+      assert.equal(scopedRemoval.body.targets.length, 1);
+      assert.equal(scopedRemoval.body.targets[0].materialized.length, 1);
+
+      // Editing shared SKILL.md after full uninstall preview aborts before removing Claude's link.
+      const skillMdPath = join(shared, name, "SKILL.md");
+      const origSkillMd = readFileSync(skillMdPath, "utf8");
+      writeFileSync(skillMdPath, origSkillMd + "\n<!-- stale edit -->\n");
+      const staleUninstall = await call("/api/skills/apply", {
+        verb: "uninstall", agents: ["codex", "claude"], skills: [name], previews: fullRemoval.body.previews,
+      });
+      assert.deepEqual([staleUninstall.status, staleUninstall.body.code], [409, "preview_changed"]);
+      assert.ok(lstatSync(join(claude, name)).isSymbolicLink(), "stale uninstall leaves claude link intact");
+      writeFileSync(skillMdPath, origSkillMd);
+
+      // The per-location endpoints follow the same rules, and removing the shared copy leaves Claude a working one.
+      assert.equal((await call("/api/skills/uninstall-repo", { locations: ["shared"] })).body.results[0].removed.includes(name), true);
+      assert.equal(lstatSync(join(claude, name)).isSymbolicLink(), false);
+      assert.ok(existsSync(join(claude, name, ".skill-receipt.json")));
+      const direct = await call("/api/skills/install", { locations: ["shared"], skills: [name] });
+      assert.deepEqual(direct.body.results[0].created, [name]);
+      assert.equal(realpathSync(join(shared, name)), realpathSync(source));
+      assert.ok(existsSync(join(source, "SKILL.md")));
+    } finally {
+      await new Promise((r) => srv.server.close(r));
+    }
   });
 });

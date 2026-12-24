@@ -4,27 +4,26 @@
  * Reusable by CLI, Web UI (`apps/skill-manager`), and self-management skills.
  */
 
-import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   AGENTS,
   deriveWriteTargets,
   detectAgent,
   detectDuplicateReadRisks,
+  displayHomePath,
   resolveAllUniqueLocations,
   resolveDefaultAgentIds,
   resolveLocationInfo,
   userHome,
 } from "./agent-registry.mjs";
-import { RECEIPT_FILE, STATE_DIR, inspect, readReceipt, retiredRecord } from "./skill-install-copy.mjs";
-import { repoSources } from "./skill-links.mjs";
+import { RECEIPT_FILE, STATE_DIR, findDependentLinks, inspect, readReceipt, recordedLinks, retiredRecord } from "./skill-install-copy.mjs";
+import { inspectManagedLink } from "./skill-install-mode.mjs";
+import { slotId } from "./skill-paths.mjs";
 import {
   discoverAvailableRepoSkills,
   effectiveRepoRoot,
-  expectedRepoInstallName,
   isHostMetadata,
-  isPathUnderRepoSources,
-  resolveStoredLinkTarget,
   toResolvedRepoSkill,
 } from "./skill-routing.mjs";
 
@@ -44,47 +43,6 @@ function withOptionalEnv(env, fn) {
     for (const k of added) delete process.env[k];
     for (const [k, v] of Object.entries(prev)) process.env[k] = v;
   }
-}
-
-function classifyForeignLink(entryPath, entryName, platform) {
-  const linkTarget = readlinkSync(entryPath);
-  const resolvedTarget = resolveStoredLinkTarget(entryPath, linkTarget);
-  const isRepoTarget = isPathUnderRepoSources(resolvedTarget, repoSources, platform);
-  const targetStat = statSync(resolvedTarget, { throwIfNoEntry: false });
-  if (!targetStat) {
-    return { kind: "broken-link", broken: true, reason: "dangling-target", linkTarget, resolvedTarget, isRepoTarget };
-  }
-  if (!targetStat.isDirectory()) {
-    return {
-      kind: "broken-link",
-      broken: true,
-      reason: "target-not-directory",
-      linkTarget,
-      resolvedTarget,
-      isRepoTarget,
-    };
-  }
-  if (!existsSync(join(resolvedTarget, "SKILL.md"))) {
-    return { kind: "broken-link", broken: true, reason: "missing-skill-md", linkTarget, resolvedTarget, isRepoTarget };
-  }
-  if (isRepoTarget && expectedRepoInstallName(resolvedTarget) !== entryName) {
-    return {
-      kind: "broken-link",
-      broken: true,
-      reason: "mismatched-repo-skill",
-      linkTarget,
-      resolvedTarget,
-      isRepoTarget,
-    };
-  }
-  return {
-    kind: isRepoTarget ? "repo-link" : "foreign-link",
-    broken: false,
-    reason: "link/junction",
-    linkTarget,
-    resolvedTarget,
-    isRepoTarget,
-  };
 }
 
 export function runDoctor(options = {}) {
@@ -120,6 +78,8 @@ export function runDoctor(options = {}) {
 
     const uniqueLocations = resolveAllUniqueLocations(home, regOpts);
     const readableSkillsByLocKey = new Map();
+    const sharedPath = resolveLocationInfo("shared", home, regOpts).path;
+    const linkedEntries = [];
     const foreignEntries = [];
     const driftedCopies = [];
     const retiredCopies = [];
@@ -141,12 +101,13 @@ export function runDoctor(options = {}) {
           viaEnv: loc.viaEnv,
           shared: loc.shared,
           exists: false,
-          counts: { managed: 0, synced: 0, drifted: 0, retired: 0, foreign: 0 },
+          counts: { managed: 0, synced: 0, linked: 0, drifted: 0, retired: 0, foreign: 0 },
         });
         continue;
       }
 
       let synced = 0;
+      let linked = 0;
       let drifted = 0;
       let retired = 0;
       let foreignCount = 0;
@@ -179,17 +140,31 @@ export function runDoctor(options = {}) {
         }
 
         if (lst.isSymbolicLink()) {
-          foreignCount += 1;
-          const linkInfo = classifyForeignLink(entryPath, entry.name, platform);
-          if (!linkInfo.broken) readableNames.set(nameFold(entry.name), entry.name);
-          foreignEntries.push({
+          const link = inspectManagedLink({ targetRoot: loc.path, name: entry.name, repoRoot: wsRoot, sharedPath });
+          const readable = link.healthy || (link.state === "foreign-link" && link.reason === "link/junction");
+          if (readable) readableNames.set(nameFold(entry.name), entry.name);
+          const row = {
             locationId: primaryLocId,
             locationIds: loc.locationIds,
             display: loc.display,
             path: entryPath,
             name: entry.name,
+          };
+          if (link.healthy) {
+            linked += 1;
+            linkedEntries.push({ ...row, state: link.state, linkTarget: link.target, resolvedTarget: link.resolvedTarget });
+            continue;
+          }
+          foreignCount += 1;
+          foreignEntries.push({
+            ...row,
             entryType: "link",
-            ...linkInfo,
+            kind: link.state === "foreign-link" && !readable ? "broken-link" : link.state,
+            broken: !readable,
+            reason: link.reason,
+            linkTarget: link.linkTarget,
+            resolvedTarget: link.target,
+            isRepoTarget: link.owned && !link.viaShared,
           });
           continue;
         }
@@ -322,13 +297,40 @@ export function runDoctor(options = {}) {
         shared: loc.shared,
         exists: true,
         counts: {
-          managed: synced + drifted + retired,
+          managed: synced + linked + drifted + retired,
           synced,
+          linked,
           drifted,
           retired,
           foreign: foreignCount,
         },
       });
+    }
+
+    // Links recorded at install time whose host directory is no longer registered, e.g. after CLAUDE_CONFIG_DIR
+    // changed. Records that match nothing on disk any more are ignored here and dropped by the next write.
+    const scannedSlots = new Set(linkedEntries.concat(foreignEntries).map((e) => slotId(e.path)));
+    const orphanRow = (path) => ({
+      locationId: "recorded", locationIds: [], display: displayHomePath(dirname(path), home), path, name: basename(path), recorded: true,
+    });
+    try {
+      for (const name of new Set(recordedLinks(sharedPath).map((l) => l.skillName))) {
+        const { links, unreachable } = findDependentLinks({ targetRoot: sharedPath, name, home });
+        for (const { linkPath, targetRoot, slot } of links) {
+          if (scannedSlots.has(slot)) continue;
+          const link = inspectManagedLink({ targetRoot, name, repoRoot: wsRoot, sharedPath });
+          if (link.healthy) linkedEntries.push({ ...orphanRow(linkPath), state: link.state, linkTarget: link.target, resolvedTarget: link.resolvedTarget });
+          else foreignEntries.push({ ...orphanRow(linkPath), entryType: "link", kind: link.state, broken: true, reason: link.reason,
+            linkTarget: link.linkTarget, resolvedTarget: link.target, isRepoTarget: false });
+        }
+        for (const { linkPath, reason } of unreachable) {
+          foreignEntries.push({ ...orphanRow(linkPath), entryType: "link", kind: "unreachable-link", broken: true, reason,
+            linkTarget: null, resolvedTarget: null, isRepoTarget: false });
+        }
+      }
+    } catch (err) {
+      foreignEntries.push({ ...orphanRow(join(sharedPath, STATE_DIR)), entryType: "other", kind: "link-index", broken: true, reason: err.message,
+        linkTarget: null, resolvedTarget: null, isRepoTarget: false });
     }
 
     // Category 1: duplicateReads — (a) route-risk and (b) actual on-disk duplicate skill entries
@@ -401,6 +403,7 @@ export function runDoctor(options = {}) {
       }
     }
 
+    linkedEntries.sort((a, b) => a.locationId.localeCompare(b.locationId) || a.name.localeCompare(b.name));
     foreignEntries.sort((a, b) => a.locationId.localeCompare(b.locationId) || a.name.localeCompare(b.name));
     driftedCopies.sort((a, b) => a.locationId.localeCompare(b.locationId) || a.name.localeCompare(b.name));
     retiredCopies.sort((a, b) => a.locationId.localeCompare(b.locationId) || a.name.localeCompare(b.name));
@@ -421,6 +424,7 @@ export function runDoctor(options = {}) {
         activeLocations: locationSummaries.filter((l) => l.exists).length,
         totalLocations: locationSummaries.length,
         syncedCopies,
+        linkedEntries: linkedEntries.length,
         duplicateReads: duplicateReads.length,
         foreignEntries: foreignEntries.length,
         driftedCopies: driftedCopies.length,
@@ -430,6 +434,7 @@ export function runDoctor(options = {}) {
       agents,
       locations: locationSummaries,
       duplicateReads,
+      linkedEntries,
       foreignEntries,
       driftedCopies,
       retiredCopies,
@@ -443,7 +448,7 @@ export function printDoctorHuman(report) {
     `Parking Skills Doctor · 平台 ${report.platform} · 已探测宿主 ${report.summary.detectedAgents}/${report.summary.totalAgents}${detectedNames.length ? ` (${detectedNames.join(", ")})` : ""}`,
   );
   console.log(
-    `活跃技能目录: ${report.summary.activeLocations}/${report.summary.totalLocations} · 健康同步副本: ${report.summary.syncedCopies}`,
+    `活跃技能目录: ${report.summary.activeLocations}/${report.summary.totalLocations} · 健康同步副本: ${report.summary.syncedCopies} · 受管联接: ${report.summary.linkedEntries}`,
   );
 
   if (report.healthy) {

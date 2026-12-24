@@ -25,7 +25,7 @@ node .agents/skills/verify-skill-installer/run-tui.mjs --doctor
 node .agents/skills/verify-skill-installer/run-tests.mjs
 ```
 
-驱动调用用户使用的安装和卸载命令，检查目标位置的独立副本、安装回执、实际技能正文和相邻目录，并记录未知技能名的拒绝结果。维护时可直接比较地图里的预期与原始记录。
+驱动调用用户使用的安装和卸载命令，用 `--mode copy` 检查目标位置的独立副本、安装回执、实际技能正文和相邻目录，再用默认模式检查联接指向仓库且卸载后仓库文件仍在，并记录未知技能名的拒绝结果。维护时可直接比较地图里的预期与原始记录。
 
 交互式 TUI 路径：
 
@@ -33,7 +33,7 @@ node .agents/skills/verify-skill-installer/run-tests.mjs
 node .agents/skills/verify-skill-installer/run-tui.mjs
 ```
 
-驱动用 `fake-tty.mjs` 预加载把子进程标记为 TTY，按真实按键完成「精选推荐组合 → 目标 Agent 多选 → 确认写入 → 跳过图形工作台」，核对退出码、stderr 与两个目标目录的安装回执。它覆盖双击 `install-skills.cmd` / `install-skills.command` 进入的同一 TUI 分支。
+驱动用 `fake-tty.mjs` 预加载把子进程标记为 TTY，按真实按键完成「精选推荐组合 → 目标 Agent 多选 → 安装模式（默认 link）→ 确认写入 → 跳过图形工作台」，核对退出码、stderr 与两个目标目录的联接指向。它覆盖双击 `install-skills.cmd` / `install-skills.command` 进入的同一 TUI 分支。
 
 运行 `node tests/skills/test-installed-entries.mjs`。核对安装目录上级存在联接时，入口仍返回有效结果。真实目录迁移使用[安装器说明](../../../docs/agents/skill-installer.md)中的盘点、预览和回读命令。
 

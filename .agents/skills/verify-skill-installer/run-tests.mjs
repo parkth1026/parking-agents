@@ -65,7 +65,7 @@ try {
   const original = "---\nname: external-example\n---\nIndependent skill\n";
   writeFileSync(external, original);
   const initial = readdirSync(target).filter(name => name !== ".skill-install");
-  const install = ["scripts/install-skills.mjs", "--target", "agents", "--skills"];
+  const install = ["scripts/install-skills.mjs", "--target", "agents", "--mode", "copy", "--skills"];
   proof.result = "FAIL";
   const preview = run([...install, subject, "--dry-run"]);
   // A request echo can name the subject even when the actual plan is empty or wrong.
@@ -88,12 +88,20 @@ try {
   assert.ok((rejected.stdout + rejected.stderr).includes(unknown));
   proof.observations.afterRejection = checkInstalled();
 
+  // The default mode links straight to the working tree; removing the link must leave the source alone.
+  run(["scripts/install-skills.mjs", "--target", "agents", "--skills", subject]);
+  assert.equal(realpathSync(installed), realpathSync(source));
+  run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
+  assert.equal(existsSync(installed), false);
+  assert.ok(existsSync(join(source, "SKILL.md")));
+  run([...install, subject]);
+
   // Remove the named install so it cannot hide a missing default install.
   run(["scripts/uninstall-skills.mjs", "--target", "agents"]);
   proof.observations.beforeDefault = readdirSync(target).filter(name => name !== ".skill-install");
   assert.deepEqual(proof.observations.beforeDefault, initial);
   assert.equal(readFileSync(external, "utf8"), original);
-  run(["scripts/install-skills.mjs", "--target", "agents", "--set", "default"]);
+  run(["scripts/install-skills.mjs", "--target", "agents", "--mode", "copy", "--set", "default"]);
   const thirdPartyChecks = [
     ["wayfinder", ["mattpocock-skills", "engineering", "wayfinder"]],
     ["ui-ux-pro-max", ["ui-ux-pro-max-skill", "ui-ux-pro-max"]],

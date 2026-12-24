@@ -11,6 +11,7 @@ import type {
   ForeignAdoptResponse,
   ForeignInspectResponse,
   ForeignRemoveResponse,
+  InstallMode,
   IssueFixKind,
   PlanResponse,
   PlanVerb,
@@ -98,8 +99,14 @@ export function fetchIconObjectUrl(iconUrl: string): Promise<string> {
 
 export const api = {
   state: () => call<Snapshot>("GET", "/api/state"),
-  planSkills: (body: { verb: PlanVerb; agents: string[]; skills?: string[]; set?: string }) =>
-    call<PlanResponse>("POST", "/api/skills/plan", body),
+  planSkills: (body: {
+    verb: PlanVerb;
+    agents: string[];
+    skills?: string[];
+    set?: string;
+    installMode?: InstallMode;
+    onlyKeys?: string[];
+  }) => call<PlanResponse>("POST", "/api/skills/plan", body),
   diff: (body: CopyRef & { path: string }) => call<FileDiff>("POST", "/api/copy/diff", body),
   changeCopy: (body: CopyRef & { action: string; confirm?: string }) =>
     call<{ action: string; backup?: string; receiptOnly?: boolean }>("POST", "/api/copy/action", body),
@@ -109,6 +116,7 @@ export const api = {
     agents: string[];
     skills?: string[];
     set?: string;
+    installMode?: InstallMode;
     dryRun?: boolean;
     onlyKeys?: string[];
   }) => {
@@ -179,6 +187,7 @@ export const api = {
     projectDir?: string;
     sync?: boolean;
     fillMissing?: boolean;
+    installMode?: InstallMode;
     dryRun?: boolean;
     preview?: string;
   }) => call<PresetApplyResponse>("POST", "/api/presets/apply", body),
@@ -192,6 +201,7 @@ export const api = {
     profile: unknown;
     agentIds?: string[];
     projectDir?: string;
+    installMode?: InstallMode;
     dryRun?: boolean;
     strict?: boolean;
     preview?: string;

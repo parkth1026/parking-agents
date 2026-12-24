@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { HEADLESS_CHILD_OPTIONS } from './headless.mjs';
 import { promisify } from 'node:util';
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -756,7 +756,9 @@ function positionLabel(worker) {
   return `#${worker.position.issue} ${worker.mode === 'running' ? '运行中' : '手动推进'}`;
 }
 
-if (norm(process.argv[1] || '') === norm(fileURLToPath(import.meta.url))) {
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && norm(realPath(process.argv[1])) === norm(realPath(fileURLToPath(import.meta.url)))) {
   try {
     const skipGh = process.argv.includes('--no-gh');
     const fixtureIndex = process.argv.indexOf('--issues-fixture');

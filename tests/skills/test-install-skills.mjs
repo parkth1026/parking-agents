@@ -269,7 +269,7 @@ try {
     assert.ok(!isAbsolute(rel) && !rel.startsWith(".."), `escaped sandbox path: ${resolvedPath}`);
   }
   const installRun = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
-    input: "\n\n\n", // plain menu: default targets / default set / confirm
+    input: "\n\n\n\n", // plain menu: default set / default targets / default mode / confirm
     encoding: "utf8",
     env: childEnv,
   });
@@ -281,7 +281,7 @@ try {
   const geminiFake = join(fakeHome, ".gemini", "config", "skills");
   expect(
     existsSync(agentsFake) && readdirSync(agentsFake).length > 0,
-    "interactive install created no copies in the fake home"
+    "interactive install created no skills in the fake home"
   );
   expect(
     !existsSync(geminiFake),
@@ -314,7 +314,7 @@ try {
   // --target gemini still populates ~/.gemini/config/skills and default uninstall cleans both.
   mkdirSync(join(fakeHome, ".gemini", "config"), { recursive: true });
   const installWithGemini = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
-    input: "\n\n\n",
+    input: "\n\n\n\n",
     encoding: "utf8",
     env: childEnv,
   });
@@ -514,7 +514,7 @@ try {
   ]) {
     const runBroken = spawnSync(
       process.execPath,
-      [join(brokenDist, "scripts", "install-skills.mjs"), ...cliArgs],
+      [join(brokenDist, "scripts", "install-skills.mjs"), ...cliArgs, "--copy"],
       { encoding: "utf8", env: confirmGuardEnv },
     );
     expect(

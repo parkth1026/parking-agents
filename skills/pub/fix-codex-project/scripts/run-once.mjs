@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, openSync, closeSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const read = p => JSON.parse(readFileSync(p, 'utf8'));
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -77,7 +77,9 @@ export async function runOnce(folder, overrides = {}) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
   runOnce(path.dirname(fileURLToPath(import.meta.url))).catch(error => {
     console.error('Recovery did not complete:', error.message);
     console.error('This bundle is single-use. Generate a new bundle after resolving the cause.');

@@ -6,7 +6,7 @@
 // 重启后 reconcile 用 `git merge-base --is-ancestor` 去问 Git 到底 merge 没 merge，
 // 而不是相信可能在崩溃前没写完的状态位。这是「无重复 merge / 无假完成」的真正依据。
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HEADLESS_CHILD_OPTIONS } from './headless.mjs';
@@ -1999,7 +1999,9 @@ async function main(argv = process.argv.slice(2)) {
   throw storeError('BAD_REQUEST', '用法: master.mjs runner init|runner update|start|status|reconcile|next-step|stop eval|claim|candidate|review claim|stage review|stage qa|terminal|gate|merge|verify|close|outbox flush|outbox status|outbox acknowledge|release|discovery|attempt interrupt|attempt resume|attempt new|human open|human respond');
 }
 
-if (resolve(process.argv[1] || '') === resolve(fileURLToPath(import.meta.url))) {
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
   try {
     const result = await main();
     console.log(JSON.stringify(result));

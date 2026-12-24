@@ -7,7 +7,7 @@ description: 形式化核对技能安装器对目标目录的突变安全——�
 
 ## 属性（一句话）
 
-安装和卸载必须保留本地改动、未接管目录、旧联接、外来链接和宿主元数据。
+安装和卸载必须保留本地改动、未接管目录、外来链接和宿主元数据。移除受管联接时只删除联接本身。
 
 ## 危害
 
@@ -27,7 +27,7 @@ description: 形式化核对技能安装器对目标目录的突变安全——�
 | 同步提交 | `06f5482` 之后的 #262 工作区，已改用复制安装 |
 | 界 | 抽象条目种类：`absent` / `managed` / `modified` / `repo_link` / `foreign_link` / `real_dir` / `host_meta`；3 个可选技能和 1 个非选集名称，操作序列长度 ≤ 3 |
 | 假设 | 不建模 Windows junction 与 POSIX symlink 差异；不建模 `windows-ssh-link` 安装前检查；不建模 dry-run |
-| 未覆盖 | GUI `apps/skill-manager` 写盘路径、并发双进程抢同一 target、权限失败半写 |
+| 未覆盖 | 受管联接的替换与移除（指向本仓 `skills/` 或共享副本的联接，由 `node --test tests/skills/test-install-modes.mjs` 覆盖）、GUI `apps/skill-manager` 写盘路径、并发双进程抢同一 target、权限失败半写 |
 
 改动触及上表「代码」列时：先跑检查；有意改语义则更新模型与本表同步提交（仅在确认模型仍描述该提交代码后前移）。
 

@@ -21,4 +21,6 @@ export function buildRadar(input,out){
   const receipt={status:'BUILT_NOT_BROWSER_VERIFIED',capabilities:data.capabilities.length,domains:data.domains.length,files,sourceInput:path.resolve(input)};
   writeNew(files.receipt,JSON.stringify(receipt,null,2)+'\n');return receipt;
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))try{const a=flags(process.argv.slice(2),['input','out']);if(!a.input||!a.out)throw Error('用法：node build-radar.mjs --input <json> --out <新目录>');console.log(JSON.stringify(buildRadar(a.input,a.out),null,2));}catch(error){stop(error);}
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+if(process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url)))try{const a=flags(process.argv.slice(2),['input','out']);if(!a.input||!a.out)throw Error('用法：node build-radar.mjs --input <json> --out <新目录>');console.log(JSON.stringify(buildRadar(a.input,a.out),null,2));}catch(error){stop(error);}

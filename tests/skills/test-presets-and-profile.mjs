@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -275,6 +276,7 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
 
     // 1. dryRun: true across codex + cursor (both shared ~/.agents/skills) + claude (~/.claude/skills) -> 2 deduplicated targets, 0 disk writes
     const preview = applyPreset({
+      installMode: "copy",
       id: "hybrid-team",
       agents: ["codex", "cursor", "claude"],
       dryRun: true,
@@ -293,6 +295,7 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
 
     // 2. Real applyPreset (additive default: sync=false) installs receipts across deduplicated targets
     const applied = applyPreset({
+      installMode: "copy",
       id: "hybrid-team",
       agents: ["codex", "cursor", "claude"],
       dryRun: false,
@@ -307,8 +310,9 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
     const claudeRoot = join(homeA, ".claude", "skills");
     for (const targetDir of [sharedRoot, claudeRoot]) {
       for (const sk of ["ceo-copilot", "mindmap", "ext-helper"]) {
-        const rec = readReceipt(join(targetDir, sk), targetDir, sk);
-        assert.ok(rec, `expected valid .skill-receipt.json for ${sk} in ${targetDir}`);
+        const rec = readReceipt(join(sharedRoot, sk), sharedRoot, sk);
+        assert.ok(rec, `expected valid .skill-receipt.json for ${sk} in ${sharedRoot}`);
+        assert.equal(realpathSync(join(targetDir, sk)), realpathSync(join(sharedRoot, sk)));
       }
     }
 
@@ -321,6 +325,7 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
       repoRoot,
     });
     const additiveRes = applyPreset({
+      installMode: "copy",
       id: "mini-addon",
       agents: ["codex"],
       sync: false,
@@ -332,10 +337,11 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
     assert.equal(existsSync(join(sharedRoot, "ceo-copilot", ".skill-receipt.json")), true, "sync=false must keep existing skills");
 
     // 4. Apply mini-addon with sync=true -> removes unmodified skills outside preset
-    const syncScope = { id: "mini-addon", agents: ["codex"], sync: true, home: homeA, repoRoot };
+    const syncScope = { installMode: "copy", id: "mini-addon", agents: ["codex"], sync: true, home: homeA, repoRoot };
     const syncPreview = applyPreset({ ...syncScope, dryRun: true });
     assert.ok(syncPreview.targets[0].changes.some(c => c.name === "ceo-copilot" && c.removed.includes("SKILL.md")));
     const syncRes = applyPreset({
+      installMode: "copy",
       expectedPreview: syncPreview.preview,
       id: "mini-addon",
       agents: ["codex"],
@@ -351,6 +357,7 @@ describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated A
     const projDir = join(caseDir, "my-project");
     mkdirSync(projDir, { recursive: true });
     const projRes = applyPreset({
+      installMode: "copy",
       id: "mini-addon",
       projectDir: projDir,
       home: homeA,
@@ -385,6 +392,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       repoRoot,
     });
     const presetInstallA = applyPreset({
+      installMode: "copy",
       id: "starter-combo",
       agents: ["codex"],
       home: homeA,
@@ -480,6 +488,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
 
     // 5. Dry-run import in Env B first: zero mutations in homeB
     const dryImportB = importProfile({
+      installMode: "copy",
       filePath: profileOutPath,
       agents: ["codex", "claude"],
       dryRun: true,
@@ -495,6 +504,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
 
     // 6. Real import in Env B: installs built-in + external locked skills byte-for-byte identically to Env A
     const realImportB = importProfile({
+      installMode: "copy",
       filePath: profileOutPath,
       agents: ["codex", "claude"],
       dryRun: false,
@@ -512,7 +522,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     for (const targetB of [sharedB, claudeB]) {
       for (const skillName of ["gh", "mindmap", "ext-toolkit"]) {
         const receiptA = readReceipt(join(sharedA, skillName), sharedA, skillName);
-        const receiptB = readReceipt(join(targetB, skillName), targetB, skillName);
+        const receiptB = readReceipt(join(sharedB, skillName), sharedB, skillName);
         assert.ok(receiptA && receiptB, `missing receipt for ${skillName}`);
         assert.equal(receiptB.hashes.artifact, receiptA.hashes.artifact, `artifact hash mismatch for ${skillName}`);
         for (const f of receiptA.files) {
@@ -592,6 +602,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     );
 
     const lockImported = importProfile({
+      installMode: "copy",
       filePath: lockFilePath,
       agents: ["codex"],
       home: homeB,
@@ -645,6 +656,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           filePath: badJsonFile,
           agents: ["codex", "claude"],
           home: homeB,
@@ -659,6 +671,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: {
             kind: "parking-skills-profile",
             schemaVersion: 1,
@@ -684,6 +697,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: {
             kind: "parking-skills-profile",
             schemaVersion: 1,
@@ -702,6 +716,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: {
             kind: "parking-skills-profile",
             schemaVersion: 1,
@@ -741,7 +756,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     });
 
     // Install valid builtin `gh` + external Git skill, then simulate a registered Git URL carrying ?access_token=CANARY
-    applyPreset({ id: "fullstack-dev", agents: ["codex"], home: homeA, repoRoot });
+    applyPreset({ installMode: "copy", id: "fullstack-dev", agents: ["codex"], home: homeA, repoRoot });
     const addRes = addExternalSource({
       source: bareDir,
       ref: "main",
@@ -788,6 +803,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: {
             kind: "parking-skills-profile",
             schemaVersion: 1,
@@ -861,6 +877,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     const homeB = join(caseDir, "home-codex3-b");
     mkdirSync(join(homeB, ".codex"), { recursive: true });
     const imported = importProfile({
+      installMode: "copy",
       profile: exported.profile,
       agents: ["codex"],
       home: homeB,
@@ -897,7 +914,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       home: homeA,
       repoRoot,
     });
-    applyPreset({ id: "mixed-private", agents: ["codex"], home: homeA, repoRoot });
+    applyPreset({ installMode: "copy", id: "mixed-private", agents: ["codex"], home: homeA, repoRoot });
 
     const exported = exportProfile({ home: homeA, repoRoot });
     assert.equal(exported.ok, true);
@@ -921,6 +938,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     };
 
     const dryRes = importProfile({
+      installMode: "copy",
       profile: mixedImportDoc,
       agents: ["codex"],
       dryRun: true,
@@ -934,6 +952,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     ]);
 
     const realRes = importProfile({
+      installMode: "copy",
       profile: mixedImportDoc,
       agents: ["codex"],
       dryRun: false,
@@ -952,6 +971,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: mixedImportDoc,
           agents: ["codex"],
           strict: true,
@@ -966,6 +986,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: {
             kind: "parking-skills-profile",
             schemaVersion: 1,
@@ -1032,6 +1053,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     const homeCleanImport = join(caseDir, "home-legacy-import");
     mkdirSync(join(homeCleanImport, ".codex"), { recursive: true });
     const importedLegacy = importProfile({
+      installMode: "copy",
       profile: exportedLegacy.profile,
       agents: ["codex"],
       home: homeCleanImport,
@@ -1084,6 +1106,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       ],
     };
     const previewRes = importProfile({
+      installMode: "copy",
       profile: raceProfile,
       agents: ["codex"],
       dryRun: true,
@@ -1105,6 +1128,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.throws(
       () =>
         importProfile({
+          installMode: "copy",
           profile: raceProfile,
           agents: ["codex"],
           dryRun: false,
@@ -1159,6 +1183,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     const homeMixedImport = join(caseDir, "home-mixed-import");
     mkdirSync(join(homeMixedImport, ".codex"), { recursive: true });
     const importedAfterMixed = importProfile({
+      installMode: "copy",
       profile: exportedAfterMixed.profile,
       agents: ["codex"],
       home: homeMixedImport,
@@ -1185,6 +1210,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       repoRoot,
     });
     const presetDryBeforeUpdate = applyPreset({
+      installMode: "copy",
       id: "only-leg-b",
       agents: ["codex"],
       dryRun: true,
@@ -1204,6 +1230,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     assert.equal(healedB?.commit, c1, "updateExternalSources must heal and persist leg-b.commit back to c1");
 
     const presetDryAfterUpdate = applyPreset({
+      installMode: "copy",
       id: "only-leg-b",
       agents: ["codex"],
       dryRun: true,
@@ -1223,6 +1250,7 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
     rmSync(join(homeA, ".parking-agents", "cache", "tier1"), { recursive: true, force: true });
 
     const presetDryColdCache = applyPreset({
+      installMode: "copy",
       id: "only-leg-b",
       agents: ["codex"],
       dryRun: true,

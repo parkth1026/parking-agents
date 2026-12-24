@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Unified CLI installer entry: copy skills from this repo's skills/ tree into
- * user-level skill directories.
+ * Unified CLI installer entry: link (default) or copy skills from this repo's
+ * skills/ tree into user-level skill directories.
  *
  *   node scripts/install-skills.mjs                                          interactive TUI / plain menu
  *   node scripts/install-skills.mjs --agents codex,zcode,claude --skills a,b routed by Agent (deduped)
@@ -9,6 +9,7 @@
  *   node scripts/install-skills.mjs --target all --set default               legacy target mode (compatible)
  *   node scripts/install-skills.mjs --target agents --set progress --dry-run
  *   node scripts/install-skills.mjs --skills ceo-copilot --dry-run
+ *   node scripts/install-skills.mjs --agents codex,claude --skills a --mode copy   shared copy + links
  *   node scripts/install-skills.mjs --list
  *
  * GUI workspace has its own standalone launcher: manage-skills.cmd / manage-skills.command
@@ -17,16 +18,15 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
 import {
   SETS,
   TARGET_DIRS,
   discoverRepoSkills,
-  installSkills,
+  discoverSkills,
   repoRoot,
-  repoSources,
 } from "./skill-links.mjs";
 import {
   AGENTS,
@@ -41,7 +41,9 @@ import {
   resolveLocationPath,
   userHome,
 } from "./agent-registry.mjs";
-import { executeRoutedSkillPlan, filterSkillsBySet, loadCatalog } from "./skill-routing.mjs";
+import { installBatch } from "./skill-install-batch.mjs";
+import { DEFAULT_INSTALL_MODE, combineInstallModeFlag } from "./skill-install-mode.mjs";
+import { effectiveRepoRoot, executeRoutedSkillPlan, filterSkillsBySet, loadCatalog } from "./skill-routing.mjs";
 
 const TARGETS = {
   agents: () => resolveLocationPath("shared"),
@@ -52,6 +54,11 @@ const TARGETS = {
 };
 
 const TARGET_KEYS = Object.keys(TARGET_DIRS);
+
+const INSTALL_MODE_CHOICES = [
+  { value: "link", label: "link 直链仓库工作目录（仓库改动立即生效 · 默认）" },
+  { value: "copy", label: "copy 写 1 份副本到 ~/.agents/skills，其余宿主联接到它" },
+];
 
 function resolveLegacyTargetKeys(target) {
   if (target === "all") return Object.keys(TARGET_DIRS);
@@ -77,7 +84,7 @@ function usage() {
 当前机器：${detectNote}。
 
   --agents <id,id,...>          按目标 Agent 路由推导并物理去重写入目录（如 codex,zcode,claude）
-  --uninstall                   与 --skills 搭配：跨所有已登记目录移除指定本仓技能副本（不动外来目录）
+  --uninstall                   与 --skills 搭配：跨所有已登记目录移除指定本仓技能的副本与联接（不动外来目录）
   --target agents|claude|workbuddy|gemini|both|all|<PATH>
                                 按传统 4 目录物理目标安装（兼容既有脚本；all 会写入全部 4 个目录并按需新建；
                                  缺省装 agents + claude + 已存在的 workbuddy；日常推荐用 --agents）
@@ -85,6 +92,9 @@ function usage() {
                                  整档安装会收走套装外的未修改的本仓副本）
   --only <分类>                 只装某个顶层分类（绕过套档排除，外科手术式不做套装外清除）
   --skills a,b,c                只装（或配合 --uninstall 卸载）指定技能
+  --mode link|copy              link（默认）= 各宿主目录直接联接到本仓 skills/ 工作目录，仓库改动立即生效；
+                                copy = 写 1 份带回执的副本到 ~/.agents/skills，其余宿主目录联接到它（单一目标直接写副本）
+  --link, --copy                --mode link / --mode copy 的简写
   --dry-run                     只预览计划，不改动磁盘
   --list                        按分类列出技能与各套档包含关系后退出
   --ui, --manager               直接启动图形化技能管理工作台`);
@@ -107,6 +117,7 @@ function parseArgs(argv) {
     agents: null,
     uninstall: false,
     set: null,
+    installMode: null,
     dryRun: false,
     only: null,
     skillNames: null,
@@ -122,6 +133,8 @@ function parseArgs(argv) {
       return v;
     };
     if (arg === "--dry-run") options.dryRun = true;
+    else if (arg === "--mode") options.installMode = combineInstallModeFlag(options.installMode, value());
+    else if (arg === "--link" || arg === "--copy") options.installMode = combineInstallModeFlag(options.installMode, arg.slice(2));
     else if (arg === "--list") options.list = true;
     else if (arg === "--ui" || arg === "--manager") options.ui = true;
     else if (arg === "--uninstall") options.uninstall = true;
@@ -169,6 +182,9 @@ function parseArgs(argv) {
   if (options.uninstall && (!options.skillNames || options.skillNames.length === 0)) {
     throw new Error("--uninstall 需要搭配 --skills <a,b,...> 指定要卸载的本仓技能名（整目录卸载请用 scripts/uninstall-skills.mjs）");
   }
+  if (options.uninstall && options.installMode !== null) {
+    throw new Error("--uninstall 自动识别副本与联接，不接受 --mode / --link / --copy");
+  }
   if (options.uninstall && options.target !== null) {
     throw new Error("--uninstall 会跨所有已登记目录清理所选 --skills，不支持同时传 --target（整目录卸载请运行 scripts/uninstall-skills.mjs --target <目标>）");
   }
@@ -213,46 +229,62 @@ function hasFatalSourceSkip(result, { explicitSkills = false } = {}) {
   return progressed === 0;
 }
 
-function runLegacyTargetInstall({ target, set, dryRun, only, skillNames }) {
-  const explicitSkills = Boolean(skillNames?.length);
+function printFallbacks(target, indent) {
+  for (const p of target.plans) if (p.fallbackReason) console.log(`${indent}${p.name} 未按所选模式安装 · ${p.fallbackReason}`);
+}
 
-  if (target !== null && isCustomPathTarget(target) && !(target in TARGETS)) {
-    const result = installSkills({
-      sources: repoSources,
-      target: resolve(target),
-      labelBase: repoRoot,
-      dryRun,
-      only,
-      skillNames,
-      excludeCategories: only || skillNames ? [] : SETS[set],
-    });
-    const failed = result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills });
-    if (!dryRun && !failed) recordCliLocator({ repoRoot });
-    return failed;
+function runLegacyTargetInstall({ target, set, installMode, dryRun, only, skillNames }) {
+  const root = effectiveRepoRoot();
+  const all = discoverSkills(join(root, "skills"));
+  const selected = only
+    ? all.filter((s) => s.category === only).map((s) => s.name)
+    : skillNames ?? filterSkillsBySet(all, set).map((s) => s.name);
+  const known = new Set(all.map((s) => s.name));
+  const unknown = selected.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    console.error(`ERROR: 未知技能: ${unknown.join(", ")}`);
+    return true;
+  }
+  if (selected.length === 0) {
+    const available = [...new Set(all.map((s) => s.category).filter(Boolean))].sort().join(", ");
+    console.error(`ERROR: 未知分类 '${only}'（可选: ${available}）`);
+    return true;
   }
 
-  const normalizedTarget = target === "antigravity" ? "gemini" : target;
-  const targets = resolveLegacyTargetKeys(normalizedTarget);
-  const seenPhysical = new Set();
+  const custom = target !== null && isCustomPathTarget(target) && !(target in TARGETS);
+  const locations = custom
+    ? [{ label: resolve(target), path: resolve(target) }]
+    : resolveLegacyTargetKeys(target === "antigravity" ? "gemini" : target).map((label) => ({ label, path: TARGETS[label]() }));
+  const targets = new Map();
+  for (const t of locations) {
+    const key = normalizeLocationKey(t.path);
+    if (!targets.has(key)) targets.set(key, { ...t, key });
+  }
+  const rowSets = installBatch({
+    installMode,
+    targets: [...targets.values()],
+    all,
+    selected,
+    verb: only || skillNames ? "install" : "sync-set",
+    dryRun,
+    root,
+  });
+
+  const dirByName = new Map(all.map((s) => [s.name, s.dir]));
   let failed = false;
-  for (const key of targets) {
-    const targetPath = TARGETS[key]();
-    const norm = normalizeLocationKey(targetPath);
-    if (seenPhysical.has(norm)) continue;
-    seenPhysical.add(norm);
-    if (targets.length > 1) console.log(`\n=== ${key} ===`);
-    const result = installSkills({
-      sources: repoSources,
-      target: targetPath,
-      labelBase: repoRoot,
-      dryRun,
-      only,
-      skillNames,
-      excludeCategories: only || skillNames ? [] : SETS[set],
-    });
-    if (result.failures.length > 0 || hasFatalSourceSkip(result, { explicitSkills })) failed = true;
+  for (const t of rowSets) {
+    if (rowSets.length > 1) console.log(`\n=== ${t.label ?? "agents"} ===`);
+    if (t.implicit) console.log(`${t.display} 不在所选目标内，作为共享副本存放目录写入`);
+    console.log(`安装模式 ${installMode}`);
+    console.log(`created (${t.created.length}):`);
+    for (const name of t.created) console.log(`  ${name}  <-  ${relative(root, dirByName.get(name))}`);
+    for (const { name, reason } of t.skipped) console.warn(`跳过 ${name} · ${reason}`);
+    printFallbacks(t, "");
+    for (const failure of t.failures) console.error(failure);
+    console.log(dryRun ? "预览" : "执行", "更新", t.repaired.join(", "), "保留", t.kept.length, "移除", t.removed.join(", "), "复制字节", t.bytesCopied);
+    if (t.failures.length > 0 || hasFatalSourceSkip(t, { explicitSkills: Boolean(skillNames?.length) })) failed = true;
   }
-  if (!dryRun && !failed) recordCliLocator({ repoRoot });
+  if (!dryRun && !failed) recordCliLocator({ repoRoot: root });
   return failed;
 }
 
@@ -270,7 +302,7 @@ function resolveSkillsSelectionForRouted({ only, skillNames, set }) {
   return { verb: "sync-set", skills: null, set: set ?? "default" };
 }
 
-function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skillNames, uninstall }) {
+function runRoutedCli({ agents, explicitAgents = false, set, installMode, dryRun, only, skillNames, uninstall }) {
   if (uninstall) {
     const scopedAgents = agents ?? resolveDefaultAgentIds();
     const onlyKeys = explicitAgents ? deriveWriteTargets(scopedAgents).map((t) => t.key) : null;
@@ -283,7 +315,7 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
     });
     const prefix = dryRun ? "[DRY-RUN] " : "";
     if (res.targets.length === 0) {
-      console.log(`${prefix}未在任何已登记目录发现所选技能的本仓副本（外来与手工安装目录未改动）。`);
+      console.log(`${prefix}未在任何已登记目录发现所选技能的受管安装（外来与手工安装目录未改动）。`);
       return false;
     }
     let failed = false;
@@ -293,8 +325,9 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
         failed = true;
         console.error(`✗ ${t.display}: ${t.error}`);
       } else {
-        console.log(`${prefix}已从 ${t.display} 移除 ${t.removed.length} 条本仓副本：${t.removed.join(", ")}`);
+        console.log(`${prefix}已从 ${t.display} 移除 ${t.removed.length} 项受管安装：${t.removed.join(", ")}`);
       }
+      for (const m of t.materialized) console.log(`${prefix}  ${m.display}/${m.name} 原联接到此共享副本，${dryRun ? "将" : "已"}转为独立安装`);
     }
     console.log("（外来与手工安装目录未改动）");
     return failed;
@@ -306,11 +339,12 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
     agents,
     skills: sel.skills,
     set: sel.set,
+    installMode,
     dryRun,
   });
 
   const prefix = dryRun ? "[DRY-RUN] " : "";
-  console.log(`${prefix}目标 Agent: ${agents.join(", ")} → 推导物理目录 ${res.targets.length} 处：`);
+  console.log(`${prefix}目标 Agent: ${agents.join(", ")} → 推导物理目录 ${res.targets.length} 处（安装模式 ${installMode}）：`);
   let failed = false;
   for (const t of res.targets) {
     if (!t.ok) {
@@ -319,8 +353,9 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
       continue;
     }
     const parts = [];
-    if (t.created.length) parts.push(`+${t.created.length} ${dryRun ? "将建立副本" : "新建副本"}`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 更新副本`);
+    if (t.implicit) parts.push("共享副本存放目录");
+    if (t.created.length) parts.push(`+${t.created.length} ${dryRun ? "将新建" : "新建"}`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
     if (t.kept.length) parts.push(`${t.kept.length} 已存在保持`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
     for (const change of t.changes) {
@@ -331,6 +366,7 @@ function runRoutedCli({ agents, explicitAgents = false, set, dryRun, only, skill
     if (hasFatalSourceSkip(t, { explicitSkills: Boolean(skillNames?.length) })) failed = true;
     for (const row of t.skipped) console.warn(row.name, row.reason);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
+    printFallbacks(t, "    ");
   }
   return failed;
 }
@@ -412,18 +448,25 @@ async function interactiveTui() {
     clack.cancel("未选择任何目标 Agent，未执行改动。");
     return 0;
   }
+  const installMode = await clack.select({
+    message: "安装模式",
+    initialValue: DEFAULT_INSTALL_MODE,
+    options: INSTALL_MODE_CHOICES,
+  });
+  if (clack.isCancel(installMode)) return cancelled();
   const preview = executeRoutedSkillPlan({
     verb,
     agents: pickedAgents,
     skills: selectedSkills,
     set: "default",
+    installMode,
     dryRun: true,
   });
 
   const planLines = preview.targets.map((t) => {
     const parts = [];
-    if (t.created.length) parts.push(`+${t.created.length} 新建副本`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 更新副本`);
+    if (t.created.length) parts.push(`+${t.created.length} 新建`);
+    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
     if (t.kept.length) parts.push(`${t.kept.length} 已存在跳过`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
     for (const change of t.changes) {
@@ -445,6 +488,7 @@ async function interactiveTui() {
     agents: pickedAgents,
     skills: selectedSkills,
     set: "default",
+    installMode,
     dryRun: false,
   });
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
@@ -459,7 +503,7 @@ async function interactiveTui() {
   }
 
   console.log(
-    `✔ 已完成 ${applied.targets.length} 个物理位置的副本安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项受保护的安装` : ""}${skippedSrcTotal ? `，跳过 ${skippedSrcTotal} 项未就绪源目录` : ""}）`,
+    `✔ 已完成 ${applied.targets.length} 个物理位置的安装（耗时 ${elapsed}s${skippedTotal ? `，跳过 ${skippedTotal} 项受保护的安装` : ""}${skippedSrcTotal ? `，跳过 ${skippedSrcTotal} 项未就绪源目录` : ""}）`,
   );
 
   const openUi = await clack.confirm({
@@ -554,12 +598,21 @@ async function interactivePlain() {
     };
     const chosenAgents = AGENT_CHOICES[agentAnswer] ?? defaultAgents;
 
+    console.log("\n③ 安装模式:");
+    INSTALL_MODE_CHOICES.forEach((c, i) => console.log(`  [${i + 1}] ${c.label}`));
+    const modeAnswer = await ask("选择 [1-2]（回车=1）: ", ["1", "2"], "1");
+    if (modeAnswer === null) {
+      console.log("\n输入流结束，已安全退出（无任何磁盘改动）。");
+      return 0;
+    }
+    const installMode = INSTALL_MODE_CHOICES[Number(modeAnswer) - 1].value;
+
     const resolvedTargets = deriveWriteTargets(chosenAgents);
     const isRecommended = scopeAnswer === "2";
     const chosenSet = scopeAnswer === "3" ? "progress" : scopeAnswer === "4" ? "all" : "default";
     const countLabel = isRecommended ? catalog.recommended.skills.length : setCount(chosenSet);
 
-    console.log(`\n即将把 ${countLabel} 个技能复制到 ${resolvedTargets.map((t) => t.display).join(" + ")}。`);
+    console.log(`\n即将以 ${installMode} 模式把 ${countLabel} 个技能安装到 ${resolvedTargets.map((t) => t.display).join(" + ")}。`);
     let confirmed = null;
     for (;;) {
       process.stdout.write("确认执行? [Y/n]: ");
@@ -589,6 +642,7 @@ async function interactivePlain() {
       agents: chosenAgents,
       skills: isRecommended ? catalog.recommended.skills : null,
       set: chosenSet,
+      installMode,
       dryRun: false,
     });
     const failed = res.targets.some((t) => !t.ok || hasFatalSourceSkip(t));
@@ -635,6 +689,7 @@ try {
     process.exit(launchManagerUi());
   }
   const set = options.set ?? "default";
+  const installMode = options.installMode ?? DEFAULT_INSTALL_MODE;
   if (set !== "default" && (options.only || options.skillNames)) {
     console.warn("warning: --only / --skills 为显式选择，忽略 --set 套档排除（只动选中项，不做套装外清除）");
   }
@@ -643,6 +698,7 @@ try {
       agents: options.agents ?? resolveDefaultAgentIds(),
       explicitAgents: options.agents !== null,
       set,
+      installMode,
       dryRun: options.dryRun,
       only: options.only,
       skillNames: options.skillNames,
@@ -654,6 +710,7 @@ try {
   const failed = runLegacyTargetInstall({
     target,
     set,
+    installMode,
     dryRun: options.dryRun,
     only: options.only,
     skillNames: options.skillNames,

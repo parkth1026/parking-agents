@@ -827,7 +827,8 @@ function ForeignEntriesCard({
 }) {
   if (rows.length === 0 && !notice && !showEmpty) return null;
 
-  const badgeForStatus = (status: SkillEntry["status"]): { label: string; tone: "info" | "muted" | "warn" | "bad" } => {
+  const badgeForStatus = ({ status, linkState }: SkillEntry): { label: string; tone: "info" | "muted" | "warn" | "bad" } => {
+    if (linkState === "broken-managed-link") return { label: "受管断链", tone: "warn" };
     if (status === "foreign-link" || status === "repo-link") return { label: "外来软链", tone: "info" };
     if (status === "foreign-dir") return { label: "外来目录", tone: "muted" };
     if (status === "broken-link") return { label: "坏链接", tone: "warn" };
@@ -871,7 +872,7 @@ function ForeignEntriesCard({
             </TableHeader>
             <TableBody>
               {rows.map((row) => {
-                const badge = badgeForStatus(row.entry.status);
+                const badge = badgeForStatus(row.entry);
                 const copyPath = joinNativePath(row.locationPath, row.entry.name);
                 const canAdoptCandidate =
                   row.entry.status === "foreign-link" ||
@@ -1218,6 +1219,7 @@ function LocationsOverviewCard({
               const adoptedSet = new Set(
                 loc.copies.filter((c) => c.isLocalAdopted).map((c) => c.name),
               );
+              const linkLabels = new Map(loc.copies.filter((c) => c.linkTarget).map((c) => [c.name, copyLabels[c.state]]));
               const repoNames: string[] = [];
               const adoptedNames: string[] = [];
               const foreignList: SkillEntry[] = [];
@@ -1261,6 +1263,9 @@ function LocationsOverviewCard({
                             className="inline-flex items-center gap-1 rounded-md border border-[#d6d3cb] bg-[#faf9f6] px-1.5 py-0.5 font-mono text-[11px] text-[#1a1918]"
                           >
                             {name}
+                            {linkLabels.has(name) && (
+                              <span className="font-sans text-[10px] text-[#2563eb]">{linkLabels.get(name)}</span>
+                            )}
                             <button
                               type="button"
                               title={`在文件管理器中定位 ${joinNativePath(loc.path, name)}`}

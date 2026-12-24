@@ -663,7 +663,7 @@ describe("Slice 1: Tier-1 SHA Fetch, Cache, Hash Verification & Upgrade Diff (#2
     const hostC = join(caseDir, "hosts", "hostC", "skills");
     const batchCli = spawnSync(
       process.execPath,
-      [pskillsScript, "install", "--skills", "in-tree-demo,ghost-tier1", "--target", hostC, "--json"],
+      [pskillsScript, "install", "--skills", "in-tree-demo,ghost-tier1", "--target", hostC, "--copy", "--json"],
       { cwd: workspaceDir, env: cliEnv, encoding: "utf8", windowsHide: true },
     );
     assert.equal(batchCli.status, 1, "CLI exits 1 when explicit batch includes an unreachable skill");

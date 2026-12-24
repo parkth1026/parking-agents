@@ -38,7 +38,11 @@ import {
   userHome,
 } from "./agent-registry.mjs";
 import { fetchUpdate, prefetchUpdates, remoteKey, updateJobs } from "./skill-update-prefetch.mjs";
-import { copyBatch, summarizeTargets } from "./skill-install-batch.mjs";
+import {
+  copyBatch, detachFanoutLinks, pinReaders, removeOwnedLink, skipRow, summarizeTargets, withSharedEntry,
+} from "./skill-install-batch.mjs";
+import { inspectManagedLink } from "./skill-install-mode.mjs";
+import { fileId, samePhysicalPath, slotId } from "./skill-paths.mjs";
 import { RECEIPT_FILE, inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
 import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import { effectiveRepoRoot, listAvailableRepoSkillMeta, loadCatalog } from "./skill-routing.mjs";
@@ -824,8 +828,10 @@ export function resolveExternalWriteTargets({
 export function computeTargetSlotDigest(targetRoot, skillName) {
   const absRoot = resolve(targetRoot);
   const entryPath = join(absRoot, skillName);
+  // The logical path stays the same when a junction above it is retargeted; the physical slot does not.
+  const at = [absRoot, skillName, slotId(entryPath)];
   const lst = lstatSync(entryPath, { throwIfNoEntry: false });
-  if (!lst) return [absRoot, skillName, "absent"];
+  if (!lst) return [...at, "absent"];
   if (lst.isSymbolicLink()) {
     let linkTarget = null;
     try {
@@ -833,12 +839,12 @@ export function computeTargetSlotDigest(targetRoot, skillName) {
     } catch {
       linkTarget = "symlink";
     }
-    return [absRoot, skillName, "link", linkTarget];
+    return [...at, "link", linkTarget];
   }
-  if (!lst.isDirectory()) return [absRoot, skillName, "file", lst.size];
+  if (!lst.isDirectory()) return [...at, "file", lst.size];
   const receipt = readReceipt(entryPath, absRoot, skillName);
   const tree = scanTree(entryPath, { strict: false });
-  return [absRoot, skillName, "dir", receipt, tree.artifact, tree.irregular, tree.busy];
+  return [...at, "dir", receipt, tree.artifact, tree.irregular, tree.busy];
 }
 
 export function computeOperationPreviewDigest(payload) {
@@ -1007,6 +1013,7 @@ export function addExternalSource({
         targets: targetScope.targets,
         sourceId: classified.sourceId,
         platform,
+        home,
       });
     }
 
@@ -1054,6 +1061,7 @@ export function addExternalSource({
           .sort()
           .map((name) => computeTargetSlotDigest(loc.path, name)),
       ]);
+    const pins = new Map(targetScope.targets.map((loc) => [loc.path, { id: fileId(loc.path) }]));
 
     const preview = computeOperationPreviewDigest([
       "external-add",
@@ -1189,8 +1197,10 @@ export function addExternalSource({
         dryRun,
         cache,
         root: wsRoot,
+        home,
         sweepRetired: false,
         platform,
+        pins,
       });
       const ok = rows.failures.length === 0 && rows.skippedConflict.length === 0 && rows.skippedSource.length === 0;
       if (!ok) anyFailure = true;
@@ -1317,6 +1327,7 @@ function collectLocationsForSource(record, home) {
 export function listExternalSources({ home = userHome(), repoRoot = defaultRepoRoot } = {}) {
   const reg = loadExternalSourcesRegistry({ home });
   const cache = new Map();
+  const sharedPath = resolveLocationInfo("shared", home).path;
 
   return reg.sources.map((record) => {
     const candidateLocs = collectLocationsForSource(record, home);
@@ -1326,19 +1337,18 @@ export function listExternalSources({ home = userHome(), repoRoot = defaultRepoR
       for (const sk of record.skills ?? []) {
         const installDir = join(loc.path, sk.name);
         if (!existsSync(installDir)) continue;
+        const source = `external:${record.id}/${sk.name}`;
+        const row = { targetKey: loc.key, locationIds: loc.locationIds, display: loc.display, path: loc.path, skillName: sk.name };
+        const link = inspectManagedLink({ targetRoot: loc.path, name: sk.name, repoRoot, sharedPath });
+        if (link) {
+          if (link.canonicalSource !== source) continue;
+          installations.push({ ...row, state: link.state, localChanged: false, installedRef: link.canonicalReceipt.sourceRef });
+          continue;
+        }
         const receipt = readReceipt(installDir, loc.path, sk.name);
-        if (!receipt || receipt.source !== `external:${record.id}/${sk.name}`) continue;
+        if (receipt?.source !== source) continue;
         const st = inspect(loc.path, sk.name, null, cache, { root: repoRoot });
-        installations.push({
-          targetKey: loc.key,
-          locationIds: loc.locationIds,
-          display: loc.display,
-          path: loc.path,
-          skillName: sk.name,
-          state: st.state,
-          localChanged: Boolean(st.localChanged),
-          installedRef: receipt.sourceRef,
-        });
+        installations.push({ ...row, state: st.state, localChanged: Boolean(st.localChanged), installedRef: receipt.sourceRef });
       }
     }
     return {
@@ -1470,7 +1480,7 @@ function updateContext(options) {
   const explicit = agents || target || projectDir
     ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets : null;
   const root = mkdtempSync(join(tmpdir(), "pskills-ext-update-"));
-  return { ...options, home, records, reg, explicit, root, revision: computeOperationPreviewDigest(reg) };
+  return { ...options, home, records, reg, explicit, root, pins: new Map(), revision: computeOperationPreviewDigest(reg) };
 }
 
 export async function updateExternalSourcesAsync(options = {}) {
@@ -1585,13 +1595,14 @@ function planSource(ctx, record, fetched, index) {
     const doc = doctorInspector({
       candidates: entries.map(e => ({ ...e, folderName: e.name })),
       builtInNames: listAvailableRepoSkillMeta({ repoRoot }).map(s => s.name),
-      targets: explicit ?? [], sourceId: record.id, platform: ctx.platform ?? process.platform,
+      targets: explicit ?? [], sourceId: record.id, platform: ctx.platform ?? process.platform, home,
     });
     if (doc.blocked) {
       for (const check of checks) if (entries.some(e => e.name === check.name)) check.status = "error";
       entries.length = 0;
     }
   }
+  for (const loc of targets) if (!ctx.pins.has(loc.path)) ctx.pins.set(loc.path, { id: fileId(loc.path) });
   const slots = targets.map(loc => [loc.key, loc.names.map(name => computeTargetSlotDigest(loc.path, name))]);
   return { record, previous, entries, checks, targets, slots, commit: source.commit ?? null };
 }
@@ -1600,7 +1611,7 @@ function updateTarget(ctx, entries, loc, checks) {
   const rows = copyBatch({
     target: loc.path, all: entries, selected: entries.map(s => s.name), verb: "install",
     dryRun: ctx.dryRun ?? false, confirmed: ctx.expectedPreview != null,
-    root: ctx.repoRoot ?? defaultRepoRoot, platform: ctx.platform,
+    root: ctx.repoRoot ?? defaultRepoRoot, home: ctx.home, platform: ctx.platform, pins: ctx.pins,
   });
   for (const check of checks) {
     if (check.status === "source_gone" && loc.names.includes(check.name)) {
@@ -1718,50 +1729,86 @@ export function removeExternalSource({
   const record = reg.sources[idx];
   const targetResults = [];
   let anyFailure = false;
+  const sharedPath = resolveLocationInfo("shared", home).path;
+  const isShared = (loc) => samePhysicalPath(loc.path, sharedPath);
+  const hasExplicitTargetScope = agents !== null || target !== null || projectDir !== null;
+  const locations = !uninstall ? [] : hasExplicitTargetScope
+    ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets
+    : collectLocationsForSource(record, home);
+  const skillNames = (record.skills ?? []).map((sk) => sk.name);
+  // What the confirmation saw; removal below must still find these directories and reader slots.
+  const pins = new Map(locations.map((loc) => [loc.key, fileId(loc.path)]));
+  const readerPins = new Map();
+  const preview = computeOperationPreviewDigest(["source-remove", record, uninstall, locations.map((loc) => [
+    loc.key, skillNames.map((name) => [
+      computeTargetSlotDigest(loc.path, name), isShared(loc) ? pinReaders(readerPins, { name, home }) : [],
+    ]),
+  ])]);
+  if (expectedPreview != null && preview !== expectedPreview)
+    throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
 
   if (uninstall) {
-    const hasExplicitTargetScope = agents !== null || target !== null || projectDir !== null;
-    const locations = hasExplicitTargetScope
-      ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets
-      : collectLocationsForSource(record, home);
-
     const cache = new Map();
-    for (const loc of locations) {
+    const released = new Set();
+    // Fan-out links go before the shared copy they point to.
+    for (const loc of [...locations].sort((a, b) => Number(isShared(a)) - Number(isShared(b)))) {
       if (!existsSync(loc.path)) continue;
       const removed = [];
+      const materialized = [];
       const skippedConflict = [];
       const skipped = [];
       const failures = [];
 
-      for (const sk of record.skills ?? []) {
+      const conflict = (name, reason) => skipRow({ skippedConflict, skipped }, name, reason);
+      const removeOne = (sk) => {
         const installDir = join(loc.path, sk.name);
-        if (!existsSync(installDir)) continue;
+        const slot = slotId(installDir, pins.get(loc.key));
+        const source = `external:${record.id}/${sk.name}`;
+        const link = inspectManagedLink({ targetRoot: loc.path, name: sk.name, repoRoot, sharedPath });
+        if (link) {
+          if (link.canonicalSource !== source) return;
+          const gone = dryRun ? null : removeOwnedLink({ targetRoot: loc.path, name: sk.name, link, root: repoRoot, home, slot });
+          if (gone && gone.action !== "removed") return conflict(sk.name, gone.reasons.join(", "));
+          released.add(slotId(installDir));
+          removed.push(sk.name);
+          return;
+        }
         const receipt = readReceipt(installDir, loc.path, sk.name);
-        if (!receipt || receipt.source !== `external:${record.id}/${sk.name}`) continue;
+        if (receipt?.source !== source) return;
 
         const st = inspect(loc.path, sk.name, null, cache, { root: repoRoot });
-        if (!st.allowedActions.includes("uninstall")) {
-          skippedConflict.push(sk.name);
-          skipped.push({ name: sk.name, reason: st.state, kind: "conflict" });
-          continue;
+        if (!st.allowedActions.includes("uninstall")) return conflict(sk.name, st.state);
+        if (isShared(loc)) {
+          const detached = detachFanoutLinks({ name: sk.name, home, root: repoRoot, dryRun, released, expected: readerPins.get(sk.name) ?? new Set() });
+          materialized.push(...detached.materialized);
+          if (detached.blocked) return conflict(sk.name, detached.blocked);
         }
         if (!dryRun) {
           const row = uninstallSkill({
             targetRoot: loc.path,
             name: sk.name,
             expectedPreview: st.preview,
+            expectedSlot: slot,
             root: repoRoot,
+            home,
           });
-          if (row.action !== "uninstalled" && row.action !== "absent") {
-            skippedConflict.push(sk.name);
-            skipped.push({ name: sk.name, reason: row.reasons?.join(", ") || row.action, kind: "conflict" });
-            continue;
-          }
+          if (row.action !== "uninstalled" && row.action !== "absent")
+            return conflict(sk.name, row.reasons?.join(", ") || row.action);
         }
         removed.push(sk.name);
+      };
+
+      for (const sk of record.skills ?? []) {
+        if (!existsSync(join(loc.path, sk.name))) continue;
+        try {
+          if (isShared(loc)) withSharedEntry({ name: sk.name, home, dryRun }, () => removeOne(sk));
+          else removeOne(sk);
+        } catch (err) {
+          failures.push(`${sk.name}: ${err.message}`);
+        }
       }
 
-      if (removed.length > 0 || skippedConflict.length > 0 || failures.length > 0) {
+      if (removed.length > 0 || materialized.length > 0 || skippedConflict.length > 0 || failures.length > 0) {
         if (failures.length > 0) anyFailure = true;
         targetResults.push({
           key: loc.key,
@@ -1772,6 +1819,7 @@ export function removeExternalSource({
           repaired: [],
           kept: [],
           removed,
+          materialized,
           skippedConflict,
           skippedSource: [],
           skipped,
@@ -1795,12 +1843,13 @@ export function removeExternalSource({
     ok: !anyFailure,
     command: "source-remove",
     dryRun,
+    preview,
     uninstall,
     removedSource: {
       id: record.id,
       label: record.label,
       kind: record.kind,
-      skills: (record.skills ?? []).map((s) => s.name),
+      skills: skillNames,
     },
     targets: targetResults,
   };

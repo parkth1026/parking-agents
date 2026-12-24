@@ -23,6 +23,7 @@ export interface SkillEntry {
   linkTarget: string | null;
   target: string | null;
   isRepoTarget?: boolean;
+  linkState?: "linked-repo" | "linked-canonical" | "broken-managed-link";
   expectedName?: string;
   declared: string | null;
   description: string | null;
@@ -35,6 +36,7 @@ export type FileDiff = { path: string; base?: FileInfo; source: FileInfo | null;
 export interface SkillCopy {
   name: string;
   state: string;
+  linkTarget?: string;
   retired?: boolean;
   isLocalAdopted?: boolean;
   isExternalManaged?: boolean;
@@ -248,6 +250,21 @@ export interface Snapshot {
 
 export type PlanVerb = "install" | "uninstall" | "sync-set";
 
+export type InstallMode = "link" | "copy";
+
+export interface TargetTopology {
+  canonicalStore?: boolean;
+  implicit?: boolean;
+  plans?: {
+    name: string;
+    kind: "repo-link" | "canonical-copy" | "independent-copy" | "fanout-link" | "copy-fallback";
+    destination: string | null;
+    effectiveMode: InstallMode;
+    fallbackReason: string | null;
+  }[];
+  materialized?: { name: string; path: string; display: string; becomes?: "repo-link" | "independent-copy" }[];
+}
+
 export interface FileChange {
   name: string;
   added: string[];
@@ -256,7 +273,7 @@ export interface FileChange {
   preserved: string[];
 }
 
-export interface PlanTargetResult {
+export interface PlanTargetResult extends TargetTopology {
   changes?: FileChange[];
   key: string;
   locationIds: string[];
@@ -282,6 +299,7 @@ export interface PlanResponse {
   previews: Record<string, Record<string, string>>;
   verb: PlanVerb;
   set?: string | null;
+  installMode: InstallMode | null;
   dryRun: boolean;
   skills: string[];
   targets: PlanTargetResult[];
@@ -501,7 +519,7 @@ export interface ExternalSourceRecord {
   installations?: ExternalSourceInstallation[];
 }
 
-export interface ExternalTargetMutation {
+export interface ExternalTargetMutation extends TargetTopology {
   heldBack?: string[];
   changes?: FileChange[];
   key: string;
@@ -596,6 +614,7 @@ export type InstallationResponse = PresetApplyResponse | ProfileImportResponse;
 export interface PresetApplyResponse {
   summary: { completed: number; heldBack: number };
   ok: boolean;
+  installMode: InstallMode;
   dryRun: boolean;
   sync: boolean;
   preview?: string;
@@ -656,6 +675,7 @@ export interface ProfileImportResponse {
   summary?: { completed: number; heldBack: number };
   ok: boolean;
   blocked: boolean;
+  installMode: InstallMode;
   dryRun: boolean;
   preview?: string;
   format: "parking-skills-profile" | "skills-lock";

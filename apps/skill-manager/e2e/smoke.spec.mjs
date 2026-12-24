@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, renameSync, readdirSync, lstatSync, symlinkSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, readlinkSync, realpathSync, renameSync, readdirSync, lstatSync, symlinkSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -155,7 +155,7 @@ test("共享副本有本地修改时，只更新独立目录，刷新与卸载�
     writeFileSync(join(older, "SKILL.md"), "previous version");
     mkdirSync(dirname(foreign), { recursive: true });
     writeFileSync(foreign, "external");
-    const cli = spawnSync(process.execPath, [resolve(appDir, "../../scripts/install-skills.mjs"), "--agents", "codex", "--skills", name], { encoding: "utf8" });
+    const cli = spawnSync(process.execPath, [resolve(appDir, "../../scripts/install-skills.mjs"), "--agents", "codex", "--skills", name, "--copy"], { encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
     expect(installSkill({ targetRoot: own, skill: resolveSkillDir(older, { root, manifest: ["SKILL.md"] }) }).action).toBe("installed");
     writeFileSync(local, "keep my local edit");
@@ -199,7 +199,7 @@ test("共享副本有本地修改时，只更新独立目录，刷新与卸载�
   }
 });
 
-test("从技能列表预览并首次安装独立副本", async ({ page }) => {
+test("安装模式：默认直链开发目录，可切到共享副本加联接，徽标与磁盘一致", async ({ page }, testInfo) => {
   const sb = makeSandbox();
   let srv;
   try {
@@ -209,16 +209,53 @@ test("从技能列表预览并首次安装独立副本", async ({ page }) => {
     await page.getByPlaceholder("搜索套装、单技能或用途...").fill("story-workflow");
     const row = page.locator("article").filter({ hasText: "story-workflow" }).first();
     await row.getByRole("button", { name: /^安装 / }).click({ timeout: 6000 });
-    const target = join(process.env.PARKING_AGENTS_HOME, ".agents/skills/story-workflow");
+    const home = process.env.PARKING_AGENTS_HOME;
+    const target = join(home, ".agents/skills/story-workflow");
+    const other = join(home, ".claude/skills/story-workflow");
+    const source = resolve(appDir, "../../skills/workflow/story-workflow");
+    const sheet = page.getByRole("dialog");
+    const link = sheet.getByRole("radio", { name: /link（直链开发目录）/ });
+    const copy = sheet.getByRole("radio", { name: /copy（复制至 \.agents\/skills \+ 联接至其他宿主）/ });
     const confirm = page.getByRole("button", { name: /确认安装 · 2 项变更/ });
     await expect(confirm).toBeEnabled({ timeout: 10000 });
+    await expect(link).toBeChecked();
+    await expect(sheet).toContainText("--mode link");
+    await expect(sheet.getByText("直链仓库 1")).toHaveCount(2);
+    await copy.check();
+    await expect(sheet).toContainText("--mode copy");
+    await expect(sheet.getByText("写入副本 1")).toBeVisible();
+    await expect(sheet.getByText("联接共享副本 1")).toBeVisible();
+    await sheet.screenshot({ path: testInfo.outputPath("mode-copy.png") });
+    await link.check();
+    await expect(sheet.getByText("直链仓库 1")).toHaveCount(2);
+    await sheet.screenshot({ path: testInfo.outputPath("mode-link.png") });
     expect(existsSync(target)).toBe(false);
     await confirm.click();
     await page.getByRole("button", { name: "完成", exact: true }).click({ timeout: 12000 });
-    expect(JSON.parse(readFileSync(join(target, ".skill-receipt.json"), "utf8")).source)
-      .toBe("parking-agents:skills/workflow/story-workflow");
-    await page.getByLabel("副本状态").selectOption("synced");
+    for (const dir of [target, other]) {
+      expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+      expect(realpathSync(dir)).toBe(realpathSync(source));
+    }
+    await page.getByLabel("副本状态").selectOption("linked-repo");
     await expect(row.getByText("已安装")).toBeVisible();
+    await row.getByText("story-workflow").first().click();
+    await expect(sheet.getByText("直链仓库", { exact: true })).toHaveCount(2);
+    await sheet.screenshot({ path: testInfo.outputPath("linked-detail.png") });
+    await page.keyboard.press("Escape");
+
+    // Same skill as a shared copy, installed from the command line, then with a broken link beside it.
+    installForTest("codex,claude", "story-workflow", "copy");
+    symlinkSync(join(source, "../no-longer-here"), join(home, ".claude/skills/no-longer-here"), process.platform === "win32" ? "junction" : "dir");
+    expect(realpathSync(other)).toBe(realpathSync(target));
+    await page.reload();
+    await page.getByLabel("副本状态").selectOption("linked-canonical");
+    await row.getByText("story-workflow").first().click();
+    await expect(sheet.getByText("联接共享副本", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("已同步", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /本机状态/ }).click();
+    await expect(page.getByRole("row").filter({ hasText: "no-longer-here" }).getByText("受管断链").first()).toBeVisible();
+    expect(readFileSync(join(source, "SKILL.md"), "utf8")).toContain("name: story-workflow");
   } finally {
     if (srv) await new Promise(done => srv.server.close(done));
     sb.cleanup();
@@ -435,7 +472,7 @@ test("Issue #273: 场景预设组展示与自定义预设创建/应用/删除，
     await expect(page.getByRole("alert").filter({ hasText: "预设应用完成" })).toContainText(/新建\s*2\s*份/);
     await page.getByRole("button", { name: "完成", exact: true }).click();
 
-    expect(existsSync(join(home, ".agents", "skills", "gh", ".skill-receipt.json"))).toBe(true);
+    expect(readlinkSync(join(home, ".agents", "skills", "gh"))).toContain("gh");
 
     // 3. 打开「导出 / 导入清单」，验证导出无主目录泄露，再通过导入页导入 mindmap
     await page.getByRole("button", { name: "导出 / 导入清单" }).click();
@@ -466,7 +503,7 @@ test("Issue #273: 场景预设组展示与自定义预设创建/应用/删除，
     await expect(page.getByText("导入预检报告")).toHaveCount(0);
     await page.getByRole("button", { name: "完成", exact: true }).click();
 
-    expect(existsSync(join(home, ".agents", "skills", "mindmap", ".skill-receipt.json"))).toBe(true);
+    expect(readlinkSync(join(home, ".agents", "skills", "mindmap"))).toContain("mindmap");
 
     // 4. 删除自定义预设
     await customCard.getByRole("button", { name: "删除预设 E2E 精简预设" }).click();
@@ -537,9 +574,9 @@ test("Issue #274 AC-1: 全新空白目录自动展示首次开箱 3 步向导完
 
     await expect(wizard).toHaveCount(0);
     await expect(page.getByRole("alert").filter({ hasText: "首次开箱配置完成" })).toContainText(/新建\s*4\s*份/);
-    expect(existsSync(join(home, ".agents", "skills", "gh", ".skill-receipt.json"))).toBe(true);
-    expect(existsSync(join(home, ".claude", "skills", "gh", ".skill-receipt.json"))).toBe(true);
-    expect(existsSync(join(home, ".agents", "skills", "mindmap", ".skill-receipt.json"))).toBe(true);
+    expect(readlinkSync(join(home, ".agents", "skills", "gh"))).toContain("gh");
+    expect(readlinkSync(join(home, ".claude", "skills", "gh"))).toContain("gh");
+    expect(readlinkSync(join(home, ".agents", "skills", "mindmap"))).toContain("mindmap");
 
     // 2. 已有受管安装的机器刷新重新进入：直接进入常规主视图，不自动弹出开箱向导
     await page.goto(srv.url);
@@ -830,15 +867,18 @@ function skillFiles(home, host, name) {
     if (lstatSync(join(dir, file)).isFile()) files[file] = readFileSync(join(dir, file), "base64");
   }
   expect(files["SKILL.md"]).toBeTruthy();
+  // Only a real directory carries a receipt for this location; a link shows its target's files.
+  if (lstatSync(dir).isSymbolicLink()) return files;
   const receipt = JSON.parse(Buffer.from(files[".skill-receipt.json"], "base64"));
   expect(receipt.name).toBe(name);
   expect(receipt.target.root).toBe(dirname(dir));
   return files;
 }
 
-function installForTest(agents, skills) {
+/** Pass "copy" whenever the test edits an installed file: through a link the edit would land in this repository. */
+function installForTest(agents, skills, mode = "link") {
   const cli = spawnSync(process.execPath, [
-    resolve(appDir, "../../scripts/pskills.mjs"), "install", "--agents", agents, "--skills", skills, "--json",
+    resolve(appDir, "../../scripts/pskills.mjs"), "install", "--agents", agents, "--skills", skills, "--mode", mode, "--json",
   ], { encoding: "utf8" });
   expect(cli.status, cli.stderr || cli.stdout).toBe(0);
   expect(JSON.parse(cli.stdout).ok).toBe(true);
@@ -1029,8 +1069,8 @@ test("#289 跨筛选的选择和共享目录只执行一次，取消卸载保留
   let srv;
   try {
     mkdirSync(join(home, ".zcode"));
-    installForTest("codex", "mindmap");
-    installForTest("claude", "gh");
+    installForTest("codex", "mindmap", "copy");
+    installForTest("claude", "gh", "copy");
     const own = skillFiles(home, ".claude", "gh");
     const { startServer } = await import("../server/server.mjs");
     srv = await startServer({ port: 0, open: false, trackRuntime: false });
@@ -1098,7 +1138,7 @@ test("#289 跨筛选的选择和共享目录只执行一次，取消卸载保留
     await expect(sheet).toContainText("跳过 1 项");
     await expect(sheet).toContainText("simplify · 无可卸载副本");
     await expect(sheet).toContainText("共享目录 · 实际移除 2 次");
-    await expect(sheet.getByText(/移除此共享目录副本.*Codex.*ZCode/)).toBeVisible();
+    await expect(sheet.getByText(/移除此共享目录中的安装.*Codex.*ZCode/)).toBeVisible();
     await expect(sheet).toContainText("保留未勾选目录中的副本");
     await expect(sheet).not.toContainText("等价 CLI 命令");
     await expect(sheet).not.toContainText("将一并移除");
@@ -1140,6 +1180,72 @@ test("#289 跨筛选的选择和共享目录只执行一次，取消卸载保留
   }
 });
 
+const uninstallDialog = test.extend({
+  uninstall: async ({ page }, use) => {
+    const sb = makeSandbox();
+    const home = process.env.PARKING_AGENTS_HOME;
+    let srv;
+    try {
+      // Copy mode: the shared entry is a real directory, so editing it cannot reach this repository.
+      installForTest("codex,claude", "mindmap", "copy");
+      expect(lstatSync(join(home, ".agents", "skills", "mindmap")).isSymbolicLink()).toBe(false);
+      const { startServer } = await import("../server/server.mjs");
+      srv = await startServer({ port: 0, open: false, trackRuntime: false });
+      await page.goto(srv.url);
+      await page.getByRole("button", { name: "批量选择" }).click();
+      await page.getByPlaceholder("搜索套装、单技能或用途...").fill("mindmap");
+      await page.locator("article[data-skill='mindmap']").first().getByRole("checkbox").click();
+      await page.getByRole("region", { name: "批量操作" }).getByRole("button", { name: "卸载 1" }).click();
+      const sheet = page.getByRole("dialog");
+      const claude = sheet.getByRole("checkbox", { name: "从 ~/.claude/skills 卸载" });
+      const shared = sheet.getByRole("checkbox", { name: "从 ~/.agents/skills 卸载" });
+      const apply = sheet.getByRole("button", { name: /^确认卸载/ });
+      await expect(apply).toBeEnabled();
+      await use({ home, sheet, claude, shared, apply });
+    } finally {
+      if (srv) await new Promise(done => srv.server.close(done));
+      sb.cleanup();
+    }
+  },
+});
+
+uninstallDialog("卸载预览过期自动刷新后，保留用户取消勾选的目录", async ({ page, uninstall }) => {
+  const { home, sheet, claude, shared, apply } = uninstall;
+  const scoped = page.waitForResponse(r => r.url().endsWith("/api/skills/plan") && r.request().postDataJSON().onlyKeys?.length === 1);
+  await claude.uncheck();
+  await scoped;
+  await expect(apply).toHaveText("确认卸载 · 1 项变更");
+  writeFileSync(join(home, ".agents", "skills", "mindmap", "SKILL.md"), "edited after preview");
+  await apply.click();
+  await expect(sheet).toContainText("预览已过期");
+  await expect(sheet).not.toContainText("正在推导");
+  await expect(claude).not.toBeChecked();
+  await expect(shared).toBeChecked();
+  await expect(apply).toBeDisabled();
+  expect(lstatSync(join(home, ".claude", "skills", "mindmap")).isSymbolicLink()).toBe(true);
+});
+
+uninstallDialog("快速取消再勾回目录时，卸载预览不停在推导中", async ({ page, uninstall }) => {
+  const { sheet, claude, apply } = uninstall;
+  let release;
+  const held = new Promise(done => { release = done; });
+  await page.route("**/api/skills/plan", async route => {
+    if (route.request().postDataJSON().onlyKeys) await held;
+    await route.continue();
+  });
+  const delayed = page.waitForRequest(r => r.url().endsWith("/api/skills/plan") && r.postDataJSON().onlyKeys?.length === 1);
+  await claude.uncheck();
+  await delayed;
+  await expect(sheet).toContainText("正在推导");
+  await claude.check();
+  const settled = page.waitForResponse("**/api/skills/plan");
+  release();
+  await settled;
+  await expect(sheet).not.toContainText("正在推导");
+  await expect(apply).toHaveText("确认卸载 · 2 项变更");
+  await expect(apply).toBeEnabled();
+});
+
 test("#289 按两个目录核对预设，仅补齐缺失的一个副本，保留本地差异", async ({ page }, testInfo) => {
   test.setTimeout(90000);
   const sb = makeSandbox();
@@ -1167,10 +1273,10 @@ test("#289 按两个目录核对预设，仅补齐缺失的一个副本，保留
     await expect(card).toContainText("未部署 · 技能装齐 0/2 · 部署目标完成 0/4");
     await card.getByRole("button", { name: "套用勾选" }).click();
     await expect(card).toContainText("未部署");
-    installForTest("codex", "gh,mindmap");
+    installForTest("codex", "gh,mindmap", "copy");
     await page.reload();
     await expect(card).toContainText("部分部署 · 技能装齐 0/2 · 部署目标完成 2/4");
-    installForTest("claude", "gh");
+    installForTest("claude", "gh", "copy");
     writeFileSync(join(home, ".agents", "skills", "mindmap", "SKILL.md"), "local edit");
     await page.reload();
     await expect(card).toContainText("技能装齐 1/2 · 部署目标完成 3/4");

@@ -16,6 +16,7 @@ import {
 import { ApiError, api } from "~/api";
 import { summarizeInstallation } from "~/catalog.mjs";
 import { confirmationError, InstallationResult } from "./InstallationResult";
+import { InstallModeField, TopologyNotes, useInstallMode } from "~/components/InstallMode";
 import { copyLabels } from "~/model";
 import { CopyDetails } from "~/components/CopyDetails";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
@@ -63,6 +64,7 @@ import type {
   ExternalSourcePreviewResponse,
   ForeignInspectKind,
   ForeignInspectResponse,
+  InstallMode,
   PlanRequestState,
   PlanResponse,
   PlanVerb,
@@ -351,7 +353,9 @@ export function AgentTargetPicker({
   );
 }
 
-type TargetExecOutcome = { ok: true } | { ok: false; error: string };
+type TargetExecOutcome =
+  | { ok: true; wrote: boolean; skippedCount: number }
+  | { ok: false; error: string };
 
 export function PlanSheet({
   planReq,
@@ -367,25 +371,37 @@ export function PlanSheet({
   onApplied: () => Promise<void>;
 }) {
   const [syncSet, setSyncSet] = useState<string>(() => planReq.set ?? "default");
+  const [installMode, setInstallMode] = useInstallMode();
   const [preview, setPreview] = useState<PlanResponse | null>(null);
+  const [previewScopeKey, setPreviewScopeKey] = useState<string>("");
+  const [allUninstallTargets, setAllUninstallTargets] = useState<PlanResponse["targets"] | null>(null);
   const [uninstallScope, setUninstallScope] = useState<"selected" | "all">("selected");
   const [checkedTargetKeys, setCheckedTargetKeys] = useState<Set<string> | null>(null);
+  const [planVersion, setPlanVersion] = useState(0);
   const [frozenTargets, setFrozenTargets] = useState<PlanResponse["targets"] | null>(null);
   const [frozenApplyParams, setFrozenApplyParams] = useState<{
     verb: PlanVerb;
     agents: string[];
     skills?: string[];
     set?: string;
+    installMode?: InstallMode;
     onlyKeys?: string[];
   } | null>(null);
   const [execByKey, setExecByKey] = useState<Record<string, TargetExecOutcome> | null>(null);
   const [loadingPlan, setLoadingPlan] = useState(true);
   const [running, setRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const [showList, setShowList] = useState(false);
   const { copied, copy } = useCopyFeedback();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const selectedAgentSet = useMemo(() => new Set(selectedAgents), [selectedAgents]);
+  const isInstall = planReq.verb === "install";
+  const isSyncSet = planReq.verb === "sync-set";
+  const isUninstall = planReq.verb === "uninstall";
+  const scopeChosenFor = useRef<typeof planReq | null>(null);
+  const checkedKeysRef = useRef<Set<string> | null>(null);
+  checkedKeysRef.current = checkedTargetKeys;
 
   useEffect(() => {
     if (frozenApplyParams) return;
@@ -393,33 +409,100 @@ export function PlanSheet({
     setLoadingPlan(true);
     setErrorMsg(null);
     setPreview(null);
+    setPreviewScopeKey("");
+    setAllUninstallTargets(null);
     api
       .planSkills({
         verb: planReq.verb,
         agents: selectedAgents,
         skills: planReq.verb === "sync-set" ? undefined : planReq.names,
         set: planReq.verb === "sync-set" ? syncSet : undefined,
+        installMode: planReq.verb === "uninstall" ? undefined : installMode,
       })
       .then((res) => {
-        if (active) {
-          setPreview(res);
-          if (planReq.verb === "uninstall") {
-            const inScopeKeys = res.targets.filter((t) => !t.outsideSelected).map((t) => t.key);
-            if (inScopeKeys.length > 0) {
-              setUninstallScope("selected");
-              setCheckedTargetKeys(new Set(inScopeKeys));
-            } else {
-              setUninstallScope("all");
-              setCheckedTargetKeys(new Set(res.targets.map((t) => t.key)));
-            }
-          } else {
-            setCheckedTargetKeys(null);
+        if (!active) return;
+        if (planReq.verb === "uninstall") {
+          setAllUninstallTargets(res.targets);
+          const allKeys = res.targets.map((t) => t.key);
+          const inScopeKeys = res.targets.filter((t) => !t.outsideSelected).map((t) => t.key);
+          // A refresh of the same dialog keeps what the user ticked; only a new request picks the defaults.
+          const kept = scopeChosenFor.current === planReq ? checkedKeysRef.current : null;
+          const nextKeys = kept
+            ? allKeys.filter((k) => kept.has(k))
+            : inScopeKeys.length > 0 ? inScopeKeys : allKeys;
+          if (!kept) setUninstallScope(inScopeKeys.length > 0 && inScopeKeys.length < allKeys.length ? "selected" : "all");
+          scopeChosenFor.current = planReq;
+          checkedKeysRef.current = new Set(nextKeys);
+          setCheckedTargetKeys(checkedKeysRef.current);
+          if (nextKeys.length === allKeys.length) {
+            const scopeKey = `${planVersion}|${[...allKeys].sort().join(",")}`;
+            setPreview(res);
+            setPreviewScopeKey(scopeKey);
+            setLoadingPlan(false);
           }
+        } else {
+          setCheckedTargetKeys(null);
+          setPreview(res);
+          setPreviewScopeKey(`${planVersion}|default`);
+          setLoadingPlan(false);
         }
       })
       .catch((err: Error) => {
         if (active) {
           setPreview(null);
+          setErrorMsg(err.message);
+          setLoadingPlan(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [planReq, selectedAgents, syncSet, installMode, frozenApplyParams, planVersion]);
+
+  const sortedCheckedKeys = useMemo(
+    () => (checkedTargetKeys ? [...checkedTargetKeys].sort() : []),
+    [checkedTargetKeys],
+  );
+  const desiredUninstallScopeKey = isUninstall ? `${planVersion}|${sortedCheckedKeys.join(",")}` : "";
+
+  useEffect(() => {
+    if (frozenApplyParams || !isUninstall || allUninstallTargets === null || checkedTargetKeys === null) return;
+    if (sortedCheckedKeys.length === 0) {
+      setPreview(null);
+      setPreviewScopeKey(desiredUninstallScopeKey);
+      setLoadingPlan(false);
+      setErrorMsg(null);
+      return;
+    }
+    // Ticking back to the previewed set cancels the request in flight, so its spinner ends here.
+    if (previewScopeKey === desiredUninstallScopeKey) {
+      setLoadingPlan(false);
+      if (preview) setErrorMsg(null);
+      return;
+    }
+    let active = true;
+    setLoadingPlan(true);
+    setErrorMsg(null);
+    const onlyKeys =
+      sortedCheckedKeys.length < allUninstallTargets.length ? sortedCheckedKeys : undefined;
+    api
+      .planSkills({
+        verb: "uninstall",
+        agents: selectedAgents,
+        skills: planReq.names,
+        onlyKeys,
+      })
+      .then((res) => {
+        if (active) {
+          setPreview(res);
+          setPreviewScopeKey(desiredUninstallScopeKey);
+        }
+      })
+      .catch((err: Error) => {
+        if (active) {
+          setPreview(null);
+          // Marks this set as tried: no retry loop, and another set is fetched again.
+          setPreviewScopeKey(desiredUninstallScopeKey);
           setErrorMsg(err.message);
         }
       })
@@ -429,11 +512,26 @@ export function PlanSheet({
     return () => {
       active = false;
     };
-  }, [planReq, selectedAgents, syncSet, frozenApplyParams]);
+  }, [
+    frozenApplyParams,
+    isUninstall,
+    allUninstallTargets,
+    checkedTargetKeys,
+    sortedCheckedKeys,
+    desiredUninstallScopeKey,
+    previewScopeKey,
+    selectedAgents,
+    planReq.names,
+  ]);
 
-  const isInstall = planReq.verb === "install";
-  const isSyncSet = planReq.verb === "sync-set";
-  const shownTargets = frozenTargets ?? preview?.targets ?? [];
+  const scopedTargetByKey = useMemo(
+    () => new Map((preview?.targets ?? []).map((t) => [t.key, t])),
+    [preview],
+  );
+  const shownTargets = frozenTargets
+    ?? (isUninstall
+      ? (allUninstallTargets ?? []).map((t) => scopedTargetByKey.get(t.key) ?? t)
+      : (preview?.targets ?? []));
   const skillNames = preview?.skills ?? planReq.names;
   const deprecatedSelected = skillNames.filter((n) => model.skillByName.get(n)?.category === "deprecated");
 
@@ -442,7 +540,6 @@ export function PlanSheet({
     displays: risk.locationIds.map((id) => model.locById.get(id)?.display ?? id),
   }));
 
-  const isUninstall = planReq.verb === "uninstall";
   const uncheckedTargets = shownTargets.filter(t => isUninstall && checkedTargetKeys && !checkedTargetKeys.has(t.key));
   const activeTargetsForCount = isUninstall && checkedTargetKeys
     ? shownTargets.filter((t) => checkedTargetKeys.has(t.key))
@@ -474,7 +571,8 @@ export function PlanSheet({
 
   const applyUninstallScopePreset = (mode: "selected" | "all") => {
     setUninstallScope(mode);
-    const list = preview?.targets ?? [];
+    setStaleNotice(null);
+    const list = allUninstallTargets ?? [];
     if (mode === "all") {
       setCheckedTargetKeys(new Set(list.map((t) => t.key)));
     } else {
@@ -483,6 +581,7 @@ export function PlanSheet({
   };
 
   const toggleUninstallTargetKey = (key: string) => {
+    setStaleNotice(null);
     setCheckedTargetKeys((prev) => {
       const next = new Set(prev ?? shownTargets.map((t) => t.key));
       if (next.has(key)) next.delete(key);
@@ -491,47 +590,72 @@ export function PlanSheet({
     });
   };
 
-  const runApply = async (onlyKeys?: string[]) => {
+  const runApply = async (retryKeys?: string[]) => {
     if (!preview && !frozenApplyParams) return;
-    const selectedUninstallKeys =
-      isUninstall && checkedTargetKeys ? [...checkedTargetKeys] : undefined;
+    if (!retryKeys && isUninstall && previewScopeKey !== desiredUninstallScopeKey) return;
+    const allCount = allUninstallTargets?.length ?? preview?.targets.length ?? 0;
     const applyParams = frozenApplyParams ?? {
       verb: planReq.verb,
       agents: [...selectedAgents],
       skills: planReq.verb === "sync-set" ? undefined : [...planReq.names],
       set: planReq.verb === "sync-set" ? syncSet : undefined,
+      installMode: isUninstall ? undefined : installMode,
       onlyKeys:
-        isUninstall && selectedUninstallKeys && preview && selectedUninstallKeys.length < preview.targets.length
-          ? selectedUninstallKeys
+        isUninstall && sortedCheckedKeys.length > 0 && sortedCheckedKeys.length < allCount
+          ? sortedCheckedKeys
           : undefined,
     };
     setRunning(true);
     setErrorMsg(null);
-    if (!frozenTargets && preview) {
-      setFrozenTargets(
-        isUninstall && checkedTargetKeys
-          ? preview.targets.filter((t) => checkedTargetKeys.has(t.key))
-          : preview.targets,
-      );
-    }
-    if (!frozenApplyParams) setFrozenApplyParams(applyParams);
+    setStaleNotice(null);
     try {
+      let previewsToApply = preview?.previews;
+      const targetOnlyKeys = retryKeys ?? applyParams.onlyKeys;
+      if (retryKeys) {
+        const fresh = await api.planSkills({
+          verb: applyParams.verb,
+          agents: applyParams.agents,
+          skills: applyParams.skills,
+          set: applyParams.set,
+          installMode: applyParams.installMode,
+          onlyKeys: retryKeys,
+        });
+        previewsToApply = fresh.previews;
+      }
+      if (!frozenTargets && preview) {
+        setFrozenTargets(preview.targets);
+      }
+      if (!frozenApplyParams) setFrozenApplyParams(applyParams);
       const res = await api.applySkills({
         ...applyParams,
-        previews: onlyKeys ? undefined : preview?.previews,
-        onlyKeys: onlyKeys ?? applyParams.onlyKeys,
+        previews: previewsToApply,
+        onlyKeys: targetOnlyKeys,
       });
       setFrozenTargets(res.targets);
       setExecByKey((prev) => {
         const next: Record<string, TargetExecOutcome> = { ...(prev ?? {}) };
         for (const t of res.targets) {
-          next[t.key] = t.ok ? { ok: true } : { ok: false, error: t.error ?? "写入失败" };
+          if (!t.ok) {
+            next[t.key] = { ok: false, error: t.error ?? "写入失败" };
+          } else {
+            const wrote =
+              t.created.length + t.repaired.length + t.removed.length + (t.materialized?.length ?? 0) > 0;
+            next[t.key] = { ok: true, wrote, skippedCount: t.skipped.length };
+          }
         }
         return next;
       });
       await onApplied();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      if (err instanceof ApiError && err.status === 409 && err.code === "preview_changed") {
+        setFrozenTargets(null);
+        setFrozenApplyParams(null);
+        setExecByKey(null);
+        setStaleNotice("预览已过期（磁盘状态或关联宿主已变化），已自动刷新预览，请核对后重新确认。");
+        setPlanVersion((v) => v + 1);
+      } else {
+        setErrorMsg((err as Error).message);
+      }
     } finally {
       setRunning(false);
     }
@@ -637,10 +761,21 @@ export function PlanSheet({
         </SheetHeader>
 
         <div className="flex-1 overflow-auto p-4 flex flex-col gap-3">
+          {!isUninstall && !hasExecuted && (
+            <InstallModeField value={installMode} onChange={setInstallMode} disabled={running} />
+          )}
           {loadingPlan && !frozenTargets && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
               <Spinner className="size-4" /> 正在推导物理写入目录与变更计划…
             </div>
+          )}
+
+          {staleNotice && (
+            <Alert variant="warning">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>预览已变化，未写入磁盘</AlertTitle>
+              <AlertDescription>{staleNotice}</AlertDescription>
+            </Alert>
           )}
 
           {errorMsg && (
@@ -668,7 +803,7 @@ export function PlanSheet({
               <AlertDescription>
                 {dupRisks.map((r) => (
                   <div key={r.agentName}>
-                    <b>{r.agentName}</b> 同时读取 {r.displays.join(" 与 ")}；为确保 Claude Code 独立可用，两处均需保留副本。
+                    <b>{r.agentName}</b> 同时读取 {r.displays.join(" 与 ")}；为确保 Claude Code 独立可用，两处均需保留安装。
                   </div>
                 ))}
               </AlertDescription>
@@ -690,7 +825,8 @@ export function PlanSheet({
               <InfoIcon className="size-4" />
               <AlertTitle>保留未勾选目录中的副本</AlertTitle>
               <AlertDescription>
-                本次卸载不会改动 {uncheckedTargets.map(t => t.display).join("、")}。
+                本次卸载不会移除 {uncheckedTargets.map(t => t.display).join("、")} 中的技能。
+                {activeTargetsForCount.some(t => t.shared) && "其中联接到共享副本的技能会先转为独立副本，保持可用。"}
               </AlertDescription>
             </Alert>
           )}
@@ -756,13 +892,19 @@ export function PlanSheet({
                       codeClassName="font-semibold text-[#1a1918]"
                     />
                     {t.shared && <ToneBadge tone={isUninstall ? "warn" : "muted"}>{isUninstall ? "共享目录 · 联动影响" : "共享目录"}</ToneBadge>}
-                    {t.outsideSelected && <ToneBadge tone="info">当前范围外</ToneBadge>}
+                    {t.outsideSelected && !t.implicit && <ToneBadge tone="info">当前范围外</ToneBadge>}
                     {t.viaEnv && <ToneBadge tone="info">env:{t.viaEnv}</ToneBadge>}
                   </div>
-                  {outcome?.ok && (
+                  {outcome?.ok && outcome.wrote && (
                     <ToneBadge tone="ok">
                       <CheckIcon className="size-3" /> {isUninstall ? "已移除" : "已写入"}
                     </ToneBadge>
+                  )}
+                  {outcome?.ok && !outcome.wrote && outcome.skippedCount > 0 && (
+                    <ToneBadge tone="warn">已跳过（未写入）</ToneBadge>
+                  )}
+                  {outcome?.ok && !outcome.wrote && outcome.skippedCount === 0 && (
+                    <ToneBadge tone="muted">无变更</ToneBadge>
                   )}
                   {outcome && !outcome.ok && <ToneBadge tone="bad">失败</ToneBadge>}
                 </div>
@@ -774,7 +916,7 @@ export function PlanSheet({
                 )}
                 {!hasExecuted && isUninstall && t.shared && t.removed.length > 0 && sharedReaderNames.length > 0 && isCheckedForUninstall && (
                   <div className="text-[11px] text-[#b45309]">
-                    移除此共享目录副本将同时从共用它的宿主消失：{sharedReaderNames.join("、")}
+                    移除此共享目录中的安装将同时从共用它的宿主消失：{sharedReaderNames.join("、")}
                   </div>
                 )}
                 {t.demandedBy.length > 0 && (
@@ -795,12 +937,13 @@ export function PlanSheet({
 
                 {isCheckedForUninstall && <div className="flex items-center gap-2 flex-wrap pt-0.5">
                   <FileChanges changes={t.changes} />
+                  <TopologyNotes target={t} />
                   {t.skipped.map(item => <p key={item.name} className="break-all text-amber-800 text-xs">{item.name} · {formatSkipReason(item.reason)}</p>)}
-                  {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建副本</ToneBadge>}
-                  {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新副本</ToneBadge>}
+                  {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
+                  {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
                   {t.removed.length > 0 && (
                     <ToneBadge tone="warn">
-                      -{t.removed.length} 移除本仓副本（{t.removed.slice(0, 4).join(", ")}
+                      -{t.removed.length} 移除受管安装（{t.removed.slice(0, 4).join(", ")}
                       {t.removed.length > 4 ? "…" : ""}）
                     </ToneBadge>
                   )}
@@ -871,7 +1014,13 @@ export function PlanSheet({
               </Button>
               <Button
                 variant={planReq.verb === "uninstall" ? "destructive" : "default"}
-                disabled={loadingPlan || running || totalMutations === 0}
+                disabled={
+                  loadingPlan
+                  || running
+                  || !preview
+                  || totalMutations === 0
+                  || (isUninstall && previewScopeKey !== desiredUninstallScopeKey)
+                }
                 onClick={() => void runApply()}
               >
                 {running ? <Spinner className="size-3.5" /> : null}
@@ -911,7 +1060,7 @@ const SUMMARY_SOURCE_LABELS: Record<string, string> = {
 };
 
 function describeTargetRowState(row: PerTargetSkillState): [string, string] {
-  if (row.st === "ok") return ["dot dot-ok", "已安装本仓副本"];
+  if (row.st === "ok") return ["dot dot-ok", "已安装"];
   if (row.conflict) {
     return [
       "dot dot-bad",
@@ -1414,7 +1563,7 @@ function formatByteCount(bytes: number): string {
 
 function formatForeignBlockReason(reason: string): string {
   if (reason === "missing SKILL.md" || reason === "missing regular SKILL.md") return "目录缺少常规 SKILL.md 文件";
-  if (reason === "dangling link target") return "软链指向的目标路径不存在（悬空断链）";
+  if (reason === "dangling link target" || reason === "dangling-target") return "软链指向的目标路径不存在（悬空断链）";
   if (reason === "link target is not a directory") return "软链指向的目标不是目录";
   if (reason === "link target overlaps target directory") return "软链指向与当前技能目录存在嵌套重叠";
   if (reason === "entry is not a directory or link") return "条目是散落文件而非技能目录";
@@ -2250,6 +2399,7 @@ export function PresetApplySheet({
   onApplied: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<"fill" | "refresh" | "sync">("fill");
+  const [installMode, setInstallMode] = useInstallMode();
   const [preview, setPreview] = useState<PresetApplyResponse | null>(null);
   const [retry, setRetry] = useState(0);
   const [appliedRes, setAppliedRes] = useState<PresetApplyResponse | null>(null);
@@ -2270,6 +2420,7 @@ export function PresetApplySheet({
         agentIds: selectedAgents,
         sync: mode === "sync",
         fillMissing: mode === "fill",
+        installMode,
         dryRun: true,
       })
       .then((res) => {
@@ -2287,7 +2438,7 @@ export function PresetApplySheet({
     return () => {
       active = false;
     };
-  }, [preset.id, selectedAgents, mode, appliedRes, retry]);
+  }, [preset.id, selectedAgents, mode, installMode, appliedRes, retry]);
 
   const handleConfirm = async () => {
     if (!preview?.preview || !summary?.canSubmit) return;
@@ -2300,6 +2451,7 @@ export function PresetApplySheet({
         agentIds: selectedAgents,
         sync: mode === "sync",
         fillMissing: mode === "fill",
+        installMode,
         dryRun: false,
         preview: preview.preview,
       });
@@ -2362,6 +2514,8 @@ export function PresetApplySheet({
             </fieldset>
           )}
 
+          {!appliedRes && <InstallModeField value={installMode} onChange={setInstallMode} disabled={installing} />}
+
           <div className="rounded-xl border border-[#eae8e2] bg-white p-3 flex flex-col gap-1.5">
             <div className="sec-title">预设成员技能 ({preset.skills.length})</div>
             <div className="flex flex-wrap gap-1">
@@ -2398,6 +2552,7 @@ export function PresetApplySheet({
               {t.created.length > 0 && <span className="break-all">补齐 {t.created.join("、")}</span>}
               <FileChanges changes={t.changes} />
               <div className="flex items-center gap-1.5 flex-wrap">
+                <TopologyNotes target={t} />
                 {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
                 {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
                 {t.removed.length > 0 && <ToneBadge tone="warn">-{t.removed.length} 移除</ToneBadge>}
@@ -2452,6 +2607,7 @@ export function ProfileSheet({
   const [exportErr, setExportErr] = useState<string | null>(null);
 
   const [importText, setImportText] = useState("");
+  const [installMode, setInstallMode] = useInstallMode();
   const [scopeMode, setScopeMode] = useState<"global" | "project">("global");
   const [projectDirInput, setProjectDirInput] = useState("");
   const [importPreview, setImportPreview] = useState<ProfileImportResponse | null>(null);
@@ -2514,6 +2670,7 @@ export function ProfileSheet({
 
   const buildImportPayload = (dryRun: boolean) => ({
     profile: importText.trim(),
+    installMode,
     dryRun,
     ...(scopeMode === "project"
       ? { projectDir: projectDirInput.trim() }
@@ -2781,6 +2938,17 @@ export function ProfileSheet({
                 </div>
 
                 {!importedRes && (
+                  <InstallModeField
+                    value={installMode}
+                    disabled={busy}
+                    onChange={(next) => {
+                      setInstallMode(next);
+                      setImportPreview(null);
+                    }}
+                  />
+                )}
+
+                {!importedRes && (
                   <div className="flex justify-end">
                     <Button
                       size="sm"
@@ -2878,7 +3046,8 @@ export function ProfileSheet({
                         <div key={t.key} className="flex items-center justify-between gap-2 flex-wrap">
                           <code className="path font-medium text-[#1a1918]">{t.display}</code>
                           <FileChanges changes={t.changes} />
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <TopologyNotes target={t} />
                             {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
                             {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
                             {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}

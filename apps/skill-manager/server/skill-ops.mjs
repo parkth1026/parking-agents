@@ -16,15 +16,13 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { expectedRepoInstallName, normalizePathForCompare, realOrNull, resolveStoredLinkTarget } from "../../../scripts/skill-paths.mjs";
 import { declaredName, repoSources } from "../../../scripts/skill-links.mjs";
 import {
-  expectedRepoInstallName,
   isHostMetadata,
   isPathUnderRepoSources,
   isValidSkillEntryName,
-  normalizePathForCompare,
   parseSkillFrontmatterDescription,
-  resolveStoredLinkTarget,
 } from "../../../scripts/skill-routing.mjs";
 
 export function timestamp() {
@@ -104,7 +102,9 @@ export function scanSkillDir(target, { sources = repoSources, metaCache = null }
         row.linkTarget = readlinkSync(entryPath);
         const abs = resolveStoredLinkTarget(entryPath, row.linkTarget);
         row.target = abs;
-        const isRepo = isPathUnderRepoSources(abs, sources);
+        // A junction below skills/ may lead out of the repository, so an existing target is judged by its real path.
+        const real = realOrNull(abs);
+        const isRepo = isPathUnderRepoSources(abs, sources) && (!real || isPathUnderRepoSources(real, sources.map((s) => realOrNull(s) ?? s)));
         row.isRepoTarget = isRepo;
         const targetStat = statSync(abs, { throwIfNoEntry: false });
         if (!targetStat) {

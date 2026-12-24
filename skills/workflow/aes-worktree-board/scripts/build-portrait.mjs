@@ -9,7 +9,7 @@
 // 栈也不同。shadow root 让 mock 的 CSS 逐字保留（只把 :root 改成 :host）而不污染桌面层，
 // 也不产生重复 id —— 桌面全屏星图因此完全不被改动（强约束：desktop 不得降级）。
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -142,7 +142,9 @@ export function writePortraitBlock({ mockPath = DEFAULT_MOCK_PATH, boardPath = B
   return { changed, mockSha: sha256OfText(mockPath), bytes: shaped.length };
 }
 
-if (resolve(process.argv[1] || '') === resolve(fileURLToPath(import.meta.url))) {
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
   const result = writePortraitBlock();
   console.log(JSON.stringify({ ok: true, ...result }));
 }

@@ -9,7 +9,10 @@ import {
   resolveLocationReaders,
   userHome,
 } from "../../../scripts/agent-registry.mjs";
-import { discoverAvailableRepoSkills, toResolvedRepoSkill } from "../../../scripts/skill-routing.mjs";
+import { discoverAvailableRepoSkills, effectiveRepoRoot, toResolvedRepoSkill } from "../../../scripts/skill-routing.mjs";
+import { describeReaders, detachFanoutLinks, findSharedReaders, withSharedEntry } from "../../../scripts/skill-install-batch.mjs";
+import { inspectManagedLink } from "../../../scripts/skill-install-mode.mjs";
+import { fileId, samePhysicalPath, slotId } from "../../../scripts/skill-paths.mjs";
 import { resolveRegisteredExternalSkill } from "../../../scripts/skill-external-sources.mjs";
 import {
   RECEIPT_FILE,
@@ -51,6 +54,48 @@ function changedFiles(st) {
   return [...files.values()];
 }
 
+/** How a listed row names one entry: its state and the physical slot it was read from. */
+export const copySlotPreview = (targetRoot, name, preview, slot = slotId(join(targetRoot, name))) => `${preview}|${slot}`;
+
+/** What the user confirms for a copy: its own state and physical slot, and for a shared copy also every host that reads it through a link. */
+function copyPreview(targetRoot, st, readers = undefined) {
+  const own = [copySlotPreview(targetRoot, st.name, st.preview)];
+  if (samePhysicalPath(targetRoot, resolveLocationPath("shared")))
+    own.push(...describeReaders(readers ?? findSharedReaders({ name: st.name })));
+  return own.join("|");
+}
+
+/** A managed link in the shape of a copy row. A healthy one is always in step with its target, so it has no drift to resolve. */
+function linkedCopyRow(entry, link, { source, targetRoot, readers }) {
+  const receipt = link.canonicalReceipt;
+  const installedSource = receipt?.source ?? source?.source ?? null;
+  return {
+    name: entry.name,
+    state: link.state,
+    linkTarget: link.target,
+    retired: false,
+    isLocalAdopted: false,
+    isExternalManaged: Boolean(installedSource?.startsWith("external:")),
+    hasActiveSource: link.healthy,
+    installedSource,
+    installedArtifact: receipt?.hashes.artifact ?? null,
+    renamedTo: null,
+    isOwn: Boolean(installedSource) && !/^(external:|parking-agents:(skills\/third-party|tier1)\/)/.test(installedSource),
+    preservedUserFiles: [],
+    sourceDir: link.resolvedTarget ?? undefined,
+    installDir: join(targetRoot, entry.name),
+    preview: copySlotPreview(targetRoot, entry.name, `${link.state}/${link.linkTarget}`),
+    allowedActions: ["uninstall"],
+    readers,
+    versionChanged: false,
+    installedAt: receipt?.installedAt,
+    installedRef: receipt?.sourceRef,
+    reason: link.reason,
+    changes: [],
+    unknown: [],
+  };
+}
+
 export function scanCopies(targetRoot, entries, skills, cache) {
   const byName = new Map(entries.map((e) => [e.name, e]));
   const history = existsSync(join(targetRoot, STATE_DIR, "log.jsonl"));
@@ -58,6 +103,16 @@ export function scanCopies(targetRoot, entries, skills, cache) {
   const readers = resolveLocationReaders(normalizeLocationKey(targetRoot)).map((r) => r.agentName);
   const home = userHome();
   const sources = new Map(skills.map((s) => [s.name, toResolvedRepoSkill(s)]));
+  const sharedPath = resolveLocationPath("shared");
+  for (const e of entries) {
+    if (!e.linkTarget) continue;
+    const link = inspectManagedLink({ targetRoot, name: e.name, repoRoot: effectiveRepoRoot(), sharedPath });
+    if (!link?.owned) continue;
+    e.linkState = link.state;
+    if (link.healthy) e.status = "managed";
+    copies.push(linkedCopyRow(e, link, { source: sources.get(e.name), targetRoot, readers }));
+    sources.delete(e.name);
+  }
   for (const e of entries) {
     if (
       !sources.has(e.name) &&
@@ -79,7 +134,8 @@ export function scanCopies(targetRoot, entries, skills, cache) {
     const st = inspect(targetRoot, name, skill, cache);
     if (st.kind === "absent" && !st.previousInstall) continue;
     if (entry && st.kind === "managed") entry.status = "managed";
-    const { state, sourceDir, installDir, preview, allowedActions, receipt, publication, versionChanged, retired } = st;
+    const preview = copyPreview(targetRoot, st);
+    const { state, sourceDir, installDir, allowedActions, receipt, publication, versionChanged, retired } = st;
     const retRec = retired && receipt?.source ? retiredRecord(receipt.source, name) : null;
     const isLocalAdopted = Boolean(
       receipt?.source?.startsWith("local:") && receipt?.sourceRef === "adopted",
@@ -150,8 +206,12 @@ function current(
     throw conflict("来源或目录未登记");
   }
   const skill = repo ? toResolvedRepoSkill(repo) : extSkill;
+  // Taken before the preview check, so writes can require the directory and readers that were confirmed.
+  const targetId = fileId(targetRoot);
+  const readers = samePhysicalPath(targetRoot, resolveLocationPath("shared")) ? findSharedReaders({ name }) : null;
+  const slot = targetId ? slotId(join(targetRoot, name), targetId) : null;
   const st = inspect(targetRoot, name, skill);
-  if (!preview || st.preview !== preview) throw conflict("预览已变化，请刷新后重试");
+  if (!preview || copyPreview(targetRoot, st, readers ?? undefined) !== preview) throw conflict("预览已变化，请刷新后重试");
   const isExternalCopy = Boolean(st.externalManaged || st.receipt?.source?.startsWith("external:"));
   if (
     !repo &&
@@ -161,7 +221,7 @@ function current(
   ) {
     throw conflict("来源或目录未登记");
   }
-  return { location, targetRoot, skill, st, isExternalCopy };
+  return { location, targetRoot, skill, st, isExternalCopy, slot, readers };
 }
 
 export function readCopyDiff(input) {
@@ -196,7 +256,7 @@ export function readCopyDiff(input) {
 export function applyCopyAction(input) {
   const action = input.action;
   const allowStandalone = action === "uninstall" || action === "archive";
-  const { location, targetRoot, skill, st, isExternalCopy } = current(input, {
+  const { location, targetRoot, skill, st, isExternalCopy, slot, readers: confirmedReaders } = current(input, {
     allowRetired: allowStandalone,
     allowLocalAdopted: allowStandalone,
     allowExternalManaged: true,
@@ -207,7 +267,16 @@ export function applyCopyAction(input) {
     if ((!st.retired && !st.localAdopted && !isExternalCopy) || !st.allowedActions.includes("uninstall")) {
       throw conflict("当前状态不允许此操作");
     }
-    const result = uninstallSkill({ targetRoot, skill, name: st.name, expectedPreview: st.preview });
+    const uninstall = () => {
+      if (confirmedReaders) {
+        // The preview was checked before the lock, so check again before any host changes.
+        if (inspect(targetRoot, st.name, skill).preview !== st.preview) throw conflict("预览已变化，请刷新后重试");
+        const { blocked } = detachFanoutLinks({ name: st.name, expected: new Set(confirmedReaders.links.map((l) => l.slot)) });
+        if (blocked) throw conflict(blocked);
+      }
+      return uninstallSkill({ targetRoot, skill, name: st.name, expectedPreview: st.preview, expectedSlot: slot });
+    };
+    const result = confirmedReaders ? withSharedEntry({ name: st.name }, uninstall) : uninstall();
     if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
     const kindTag = isExternalCopy ? "外部源" : st.localAdopted ? "本地接管" : "已退役";
     const historyEntry = appendHistoryEntry({
@@ -226,6 +295,11 @@ export function applyCopyAction(input) {
       input.confirm !== st.name
     ) {
       throw conflict("当前状态不允许此操作");
+    }
+    // The archive keeps local edits, which the linked hosts read too; copying them around would fork the edits.
+    const linked = confirmedReaders ? [...confirmedReaders.links, ...confirmedReaders.unreachable] : [];
+    if (linked.length) {
+      throw conflict(`${linked.map((l) => l.display).join("、")} 仍联接此共享副本，请先移除这些联接`);
     }
     let desiredDest = null;
     try {
@@ -270,7 +344,7 @@ export function applyCopyAction(input) {
   ) {
     throw conflict("当前状态不允许此操作");
   }
-  const result = installSkill({ targetRoot, skill, mode, force, expectedPreview: st.preview });
+  const result = installSkill({ targetRoot, skill, mode, force, expectedPreview: st.preview, expectedSlot: slot });
   if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
 
   let userBackup = result.backup ?? null;

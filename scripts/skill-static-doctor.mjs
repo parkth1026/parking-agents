@@ -12,7 +12,10 @@
 
 import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
+import { resolveLocationPath, userHome } from "./agent-registry.mjs";
 import { readReceipt } from "./skill-install-copy.mjs";
+import { inspectManagedLink } from "./skill-install-mode.mjs";
+import { repoRoot } from "./skill-links.mjs";
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 
@@ -379,7 +382,7 @@ function scanExecutablesInSkill(files) {
   return executables;
 }
 
-function scanTargetCollisions({ candidateName, targets, sourceId, platform }) {
+function scanTargetCollisions({ candidateName, targets, sourceId, platform, home }) {
   const collisions = [];
   const foldedCand = foldName(candidateName, platform);
   const expectedSource = `external:${sourceId}/${candidateName}`;
@@ -415,6 +418,8 @@ function scanTargetCollisions({ candidateName, targets, sourceId, platform }) {
     if (receipt && receipt.source === expectedSource && matchedName === candidateName) {
       continue;
     }
+    const link = inspectManagedLink({ targetRoot: loc.path, name: matchedName, repoRoot, sharedPath: resolveLocationPath("shared", home) });
+    if (link?.canonicalSource === expectedSource && matchedName === candidateName) continue;
 
     const existingSource = receipt
       ? receipt.source
@@ -445,6 +450,7 @@ export function inspectExternalCandidates({
   targets = [],
   sourceId = "external",
   platform = process.platform,
+  home = userHome(),
 } = {}) {
   const builtInFolded = new Map();
   for (const name of builtInNames) {
@@ -488,6 +494,7 @@ export function inspectExternalCandidates({
         targets,
         sourceId,
         platform,
+        home,
       }),
     );
 

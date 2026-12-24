@@ -6,12 +6,14 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENTS, SKILL_LOCATIONS } from "../../../scripts/agent-registry.mjs";
+import { LINK_UNSUPPORTED_SKILLS } from "../../../scripts/skill-install-mode.mjs";
 import { loadCatalog } from "../../../scripts/skill-routing.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -139,6 +141,8 @@ try {
   child.stdin.write("\r");
   await waitFor(/目标 Agent/, 15000, "agents multiselect");
   child.stdin.write("\r"); // accept default detected targets
+  await waitFor(/安装模式/, 15000, "install mode select");
+  child.stdin.write("\r"); // accept default: link
   await waitFor(/写入计划/, 15000, "write plan after multiselect");
   await waitFor(/确认执行/, 15000, "confirm prompt");
   child.stdin.write("\r"); // confirm install
@@ -165,7 +169,11 @@ try {
     for (const name of expected) {
       const dir = join(target, name);
       if (!existsSync(join(dir, "SKILL.md"))) throw new Error(`installed skill missing SKILL.md: ${dir}`);
-      if (!existsSync(join(dir, ".skill-receipt.json"))) throw new Error(`installed skill missing receipt: ${dir}`);
+      if (LINK_UNSUPPORTED_SKILLS.has(name)) {
+        if (!existsSync(join(dir, ".skill-receipt.json"))) throw new Error(`link-unsupported skill must install as managed copy: ${dir}`);
+      } else if (!realpathSync(dir).startsWith(realpathSync(join(root, "skills")))) {
+        throw new Error(`default mode must link to the repository: ${dir}`);
+      }
     }
   }
   proof.observations.outro = cleanAnsi(out).trim().split(/\r?\n/).at(-1);

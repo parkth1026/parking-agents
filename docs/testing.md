@@ -24,6 +24,7 @@ npm test
 |---|---|
 | `test-skill-discovery.mjs` | `skills/` 树能被发现：递归到 `SKILL.md` 为止、category=第一段（matt-skills 子组归为 matt-skills）、frontmatter 可解析且 `name` 与目录名一致、套装排除的分类真实存在、`agents/openai.yaml` 命名正确、`.agents/skills/` 孵化位保持扁平、仓库根 `AGENTS.md` 存在（session-start 注入源） |
 | `test-install-skills.mjs` | junction 的全量语义（create/keep/repoint/convert）、三档套装排除、套装外清除、`--only` / `--skills` 绕过排除、跨分类同名 clash、卸载全清、`resolveTargetKeys` 目标解析矩阵（缺省/both/all/显式，含 workbuddy / gemini 检测）、dry-run 不落盘创建目标目录、宿主自管文件（`_bm_*.json`、`.trash`）不报不碰；同一段还调用 evals 入口夹具 |
+| `test-install-modes.mjs` | `link` 与 `copy` 两种安装模式：纯函数规划、联接归属判定、重复安装零写入、模式切换、本地改动与外来条目保护、卸载共享副本后不留断链、预览失效返回 409、第 1 层来源回退、技能脚本经联接启动。全部使用临时仓库 |
 | `test-run-evals.mjs` | evals 按名字在 `.agents/skills/` 与整个 `skills/` 树解析技能、`--list` 仅列记录。可选记录不影响自测。缺自测或执行失败返回非零，晋级另行核验任务结果 |
 | `test-no-tool-names.mjs` | **铁律一**：技能正文只写动作，不写任何 harness 的工具名 |
 

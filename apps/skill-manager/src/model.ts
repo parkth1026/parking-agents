@@ -152,15 +152,19 @@ export type BadgeTone = "ok" | "warn" | "rec" | "info" | "bad" | "muted" | "dash
 export const copyLabels: Record<string, string> = {
   "both-changed": "两边都有改动", "local-changed": "本地有改动", "source-mismatch": "来源不符",
   unavailable: "无法核对", "install-missing": "安装目录缺失", "source-changed": "仓库有变化",
-  "receipt-pending": "回执待更新", "version-changed": "版本记录变化", retired: "已退役", foreign: "未接管", synced: "已同步",
+  "receipt-pending": "回执待更新", "version-changed": "版本记录变化", retired: "已退役", "broken-managed-link": "受管断链", foreign: "未接管", synced: "已同步",
+  "linked-repo": "直链仓库", "linked-canonical": "联接共享副本",
 };
+
+/** In step with its source; anything else needs attention. */
+export const isHealthyCopy = (state: string) => state === "synced" || state === "linked-repo" || state === "linked-canonical";
 
 export function getSkillIssueTag(
   status: SkillComputedStatus | undefined,
   compact = false,
 ): [string, BadgeTone] | null {
   if (!status) return null;
-  const drift = Object.keys(copyLabels).find(k => k !== "synced" && status.copies.some(c => c.state === k));
+  const drift = Object.keys(copyLabels).find(k => !isHealthyCopy(k) && status.copies.some(c => c.state === k));
   if (drift && drift !== "foreign") return [copyLabels[drift] ?? drift, drift === "source-changed" ? "info" : "warn"];
   if (status.broken) return ["坏链接", "warn"];
   if (status.conflict) return [compact ? "冲突" : "同名冲突", "bad"];
@@ -403,8 +407,8 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
 
       const isDupOfShared = Boolean(privHostNames && isValidSkill && sharedValidNames.has(entry.name));
       if (isDupOfShared) {
-        const sharedCopy = sharedLoc?.copies.find((c) => c.name === entry.name && c.state === "synced");
-        const ownCopy = loc.copies.find((c) => c.name === entry.name && c.state === "synced");
+        const sharedCopy = sharedLoc?.copies.find((c) => c.name === entry.name && isHealthyCopy(c.state));
+        const ownCopy = loc.copies.find((c) => c.name === entry.name && isHealthyCopy(c.state));
         const canSafeRemoveDup = Boolean(
           sharedCopy &&
             ownCopy &&
@@ -548,7 +552,7 @@ export function computeWorkspaceModel(snapshot: Snapshot, selectedAgentIds: stri
       broken,
       conflict,
       dup,
-      issue: broken || conflict || dup || cleanCopies.some((c) => c.state !== "synced"),
+      issue: broken || conflict || dup || cleanCopies.some((c) => !isHealthyCopy(c.state)),
       orphan: !skillByName.has(name),
       elsewhere,
       extraForeign,

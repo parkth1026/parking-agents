@@ -1,16 +1,19 @@
 import {
   STATE_DIR,
   adoptSkill,
+  forgetLink,
   inspect,
   inspectForeign,
+  installLink,
   installSkill,
   planInstall,
   readReceipt,
+  removeLink,
   resolveSkillDir,
   restoreBackupSkill,
   uninstallSkill,
 } from "../../../scripts/skill-install-copy.mjs";
-import { scanCopies } from "./copy-ops.mjs";
+import { copySlotPreview, scanCopies } from "./copy-ops.mjs";
 import {
   appendHistoryEntry,
   atomicReplaceFile,
@@ -33,13 +36,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import {
-  SETS,
-  installSkills,
-  repoRoot,
-  repoSources,
-  uninstallSkills,
-} from "../../../scripts/skill-links.mjs";
+import { SETS, discoverRepoSkills, repoRoot, repoSources } from "../../../scripts/skill-links.mjs";
+import { detachFanoutLinks, installBatch, uninstallBatch, verifier, withSharedEntry } from "../../../scripts/skill-install-batch.mjs";
+import { inspectManagedLink, slotReceipt } from "../../../scripts/skill-install-mode.mjs";
+import { fileId, normalizePathForCompare, resolveStoredLinkTarget, slotId } from "../../../scripts/skill-paths.mjs";
 import {
   AGENTS,
   SHARED_PROMPT_AGENTS,
@@ -74,10 +74,10 @@ import {
   discoverAvailableRepoSkills,
   effectiveRepoRoot,
   executeRoutedSkillPlan,
+  filterSkillsBySet,
   isHostMetadata,
   isValidSkillEntryName,
   loadCatalog,
-  normalizePathForCompare,
   resolveSingleSkillIconFile,
   toResolvedRepoSkill,
 } from "../../../scripts/skill-routing.mjs";
@@ -315,20 +315,6 @@ function locationById(id) {
   return loc;
 }
 
-function captureLogs(fn) {
-  const lines = [];
-  const push = (...args) => lines.push(args.join(" "));
-  const prev = { log: console.log, warn: console.warn, error: console.error };
-  console.log = push;
-  console.warn = push;
-  console.error = push;
-  try {
-    return { result: fn(), lines };
-  } finally {
-    Object.assign(console, prev);
-  }
-}
-
 export function planAgentSkills(payload = {}) {
   const { _restoreCopies: _omit, ...plan } = executeRoutedSkillPlan({
     ...payload,
@@ -356,6 +342,8 @@ export function applyAgentSkills(payload = {}) {
   let historyEntry = null;
   if (result.verb === "uninstall") {
     const removedCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
+    const materializedCount = result.targets.reduce((acc, t) => acc + (t.materialized?.length ?? 0), 0);
+    const skippedCount = result.targets.reduce((acc, t) => acc + (t.skipped?.length ?? 0), 0);
     const restorableCount = Array.isArray(_restoreCopies) ? _restoreCopies.length : 0;
     const retiredRemoved = Math.max(0, removedCount - restorableCount);
     const retiredNote =
@@ -364,9 +352,14 @@ export function applyAgentSkills(payload = {}) {
           ? `（可恢复 ${restorableCount} 个现役副本；另 ${retiredRemoved} 个已退役副本仓库无源不可恢复）`
           : `（已退役副本仓库无源，不可从历史一键重装）`
         : "";
+    const materializedNote = materializedCount > 0 ? `，另将 ${materializedCount} 处关联宿主转为独立安装` : "";
+    const summary =
+      removedCount === 0 && materializedCount === 0
+        ? `卸载 ${result.skills.length} 个技能 · 未移除任何项（${skippedCount} 项跳过或受保护）`
+        : `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 项受管安装${materializedNote}${retiredNote}`;
     historyEntry = appendHistoryEntry({
       verb: "uninstall",
-      summary: `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 个本仓副本${retiredNote}`,
+      summary,
       restorable: restorableCount > 0,
       restorePayload:
         restorableCount > 0
@@ -379,7 +372,7 @@ export function applyAgentSkills(payload = {}) {
     const sweptCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
     const label = result.verb === "sync-set" ? `按 ${result.set} 档整档同步` : `安装 ${result.skills.length} 个技能`;
     const extras = [
-      `+${createdCount} 副本`,
+      `${result.installMode === "link" ? "直链" : "副本 + 联接"} +${createdCount} 项`,
       ...(sweptCount ? [`清理套档外 ${sweptCount} 项`] : []),
       ...(skippedCount ? [`${skippedCount} 项受保护`] : []),
       ...(badTargets.length ? [`${badTargets.length} 位置失败`] : []),
@@ -415,10 +408,20 @@ export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {})
 
   const repo = discoverAvailableRepoSkills({ home, onlyNames: [skillName] }).find(s => s.name === skillName);
   const cache = new Map();
-  if (repo) {
-    const skill = toResolvedRepoSkill(repo);
-    const st = inspect(loc.path, skillName, skill, cache);
-    if (st.state !== "synced" || st.preview !== preview || inspect(shared, skillName, skill, cache).state !== "synced") {
+  const skill = repo ? toResolvedRepoSkill(repo) : null;
+  const managedLink = (targetRoot) => {
+    const link = inspectManagedLink({ targetRoot, name: skillName, repoRoot: effectiveRepoRoot(), sharedPath: shared });
+    return link?.healthy ? link : null;
+  };
+  const ownLink = managedLink(loc.path);
+  // The listed preview of a copy row also names the physical slot it was read from.
+  const slot = slotId(join(loc.path, skillName), fileId(loc.path));
+  const isListed = (own) => copySlotPreview(loc.path, skillName, own, slot) === preview;
+  if (repo || ownLink) {
+    const own = ownLink ? { state: "synced", preview: `${ownLink.state}/${ownLink.linkTarget}` } : inspect(loc.path, skillName, skill, cache);
+    // A fan-out link is only healthy while the shared entity is ours, so it vouches for the shared side.
+    const sharedReady = ownLink?.viaShared || managedLink(shared) || inspect(shared, skillName, skill, cache).state === "synced";
+    if (own.state !== "synced" || !isListed(own.preview) || !sharedReady) {
       throw httpError(409, "预览已变化或两处副本未同步", "conflict");
     }
     const result = applyAgentSkills({
@@ -456,22 +459,23 @@ export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {})
     : null;
   let matchedSkill = extSkill;
   let stOwn = inspect(loc.path, skillName, matchedSkill, cache);
-  if (matchedSkill && stOwn.preview !== preview) {
+  if (matchedSkill && !isListed(stOwn.preview)) {
     const stNull = inspect(loc.path, skillName, null, cache);
-    if (stNull.preview === preview) {
+    if (isListed(stNull.preview)) {
       matchedSkill = null;
       stOwn = stNull;
     }
   }
   const stShared = inspect(shared, skillName, matchedSkill, cache);
-  if (stOwn.state !== "synced" || stOwn.preview !== preview || stShared.state !== "synced") {
+  if (stOwn.state !== "synced" || !isListed(stOwn.preview) || stShared.state !== "synced") {
     throw httpError(409, "预览已变化或两处副本未同步", "conflict");
   }
   const un = uninstallSkill({
     targetRoot: loc.path,
     skill: matchedSkill,
     name: skillName,
-    expectedPreview: preview,
+    expectedPreview: stOwn.preview,
+    expectedSlot: slot,
   });
   if (un.action !== "uninstalled") {
     throw httpError(409, un.reasons?.join(", ") || "副本受保护", "conflict");
@@ -485,13 +489,26 @@ export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {})
   return { ok: true, kind, locationId, skillName, historyEntry };
 }
 
+const inspectLinkAt = (loc, name) =>
+  inspectManagedLink({ targetRoot: loc.path, name, repoRoot: effectiveRepoRoot(), sharedPath: resolveLocationPath("shared", userHome()) });
+
+/** Links this installer owns are uninstalled, not adopted: adopting one would fork a repo skill into a `local:` copy. */
+function describeForeign(loc, name) {
+  const info = inspectForeign(loc.path, name);
+  const link = inspectLinkAt(loc, name);
+  if (!link?.owned) return info;
+  return link.healthy
+    ? { ...info, kind: "managed", adoptable: false, reasons: ["already managed by this installer"] }
+    : { ...info, adoptable: false };
+}
+
 export function inspectForeignEntry({ locationId, name } = {}) {
   if (!locationId || typeof locationId !== "string") {
     throw httpError(400, "缺少目录标识 locationId", "bad_request");
   }
   validateSkillEntryName(name);
   const loc = resolveLocationInfo(locationById(locationId), userHome());
-  const info = inspectForeign(loc.path, name);
+  const info = describeForeign(loc, name);
   return {
     locationId: loc.id,
     locationDisplay: loc.display,
@@ -508,6 +525,9 @@ export function adoptForeignEntry({ locationId, name, preview } = {}) {
     throw httpError(400, "缺少预览摘要 preview，请先检查外来条目", "bad_request");
   }
   const loc = resolveLocationInfo(locationById(locationId), userHome());
+  if (inspectLinkAt(loc, name)?.healthy || slotReceipt(loc.path, name)) {
+    throw httpError(409, "该条目已是受管联接，无需接管", "conflict");
+  }
   const res = adoptSkill({
     targetRoot: loc.path,
     name,
@@ -547,7 +567,7 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
     throw httpError(400, "缺少预览摘要 preview，请先检查外来条目", "bad_request");
   }
   const loc = resolveLocationInfo(locationById(locationId), userHome());
-  const info = inspectForeign(loc.path, name);
+  const info = describeForeign(loc, name);
   if (info.preview !== preview.trim()) {
     throw httpError(409, "预览已变化，请刷新后重试", "conflict");
   }
@@ -602,6 +622,44 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
   };
 }
 
+function restoreLink({ targetRoot, item, parentId }) {
+  const path = join(targetRoot, item.skillName);
+  const sharedPath = resolveLocationPath("shared");
+  const destination = resolveStoredLinkTarget(path, item.linkTarget);
+  const canonicalRoot = item.linkState === "linked-canonical" ? sharedPath : null;
+  mkdirSync(targetRoot, { recursive: true });
+  const slot = slotId(path, parentId ?? fileId(targetRoot));
+  const row = installLink({
+    targetRoot,
+    name: item.skillName,
+    destination,
+    current: { kind: "absent" },
+    canonicalRoot,
+    root: effectiveRepoRoot(),
+    expectedSlot: slot,
+  });
+  if (row.action !== "linked") {
+    throw httpError(409, row.reasons.join(", ") || "安装位置已被占用", "restore_conflict");
+  }
+  const link = inspectManagedLink({
+    targetRoot,
+    name: item.skillName,
+    repoRoot: effectiveRepoRoot(),
+    sharedPath,
+  });
+  if (!link?.healthy) {
+    const undone = removeLink({
+      targetRoot,
+      name: item.skillName,
+      link: link?.linkTarget ?? destination,
+      verify: () => slotId(path) === slot,
+    });
+    if (canonicalRoot && undone.action === "removed") forgetLink({ canonicalRoot, linkPath: path });
+    throw httpError(409, "联接目标已失效，未恢复联接", "restore_conflict");
+  }
+  return slot;
+}
+
 export function restoreHistoryEntry({ historyId } = {}) {
   if (!historyId || typeof historyId !== "string") {
     throw httpError(400, "缺少 historyId", "bad_request");
@@ -628,26 +686,57 @@ export function restoreHistoryEntry({ historyId } = {}) {
       const src = repo.find(s => s.name === item.skillName);
       if (!src || targetRoot !== item.locationPath || src.dir !== item.targetDir)
         throw httpError(409, "安装位置或来源已变化", "restore_conflict");
+      const parentId = fileId(targetRoot);
+      if (item.linkTarget) {
+        if (lstatExists(join(targetRoot, item.skillName))) throw httpError(409, "安装位置已被占用", "restore_conflict");
+        return { targetRoot, item, parentId };
+      }
       const skill = src.tier === 1
         ? toResolvedRepoSkill(src)
         : resolveSkillDir(src.dir, { name: src.name, includeUntracked: item.included, excludeUntracked: item.excluded });
       const plan = planInstall({ targetRoot, skill, cache });
       if (plan.action !== "install" || plan.artifact !== item.artifact)
         throw httpError(409, "来源已变化或安装位置已被占用", "restore_conflict");
-      return { targetRoot, skill, expectedPreview: plan.preview };
+      return {
+        targetRoot, skill, parentId, expectedPreview: plan.preview,
+        expectedSlot: parentId ? slotId(join(targetRoot, skill.name), parentId) : null,
+      };
     });
     const done = [];
     try {
-      for (const job of jobs) {
-        const result = installSkill(job);
-        if (result.action !== "installed") throw httpError(409, result.reasons.join(", "), "restore_conflict");
-        done.push(job);
+      // Copies first: a fan-out link is only valid once the shared entity is back.
+      for (const job of jobs.sort((a, b) => Number(Boolean(a.item)) - Number(Boolean(b.item)))) {
+        let slot;
+        if (job.item) {
+          slot = restoreLink(job);
+        } else {
+          const result = installSkill(job);
+          if (result.action !== "installed") throw httpError(409, result.reasons.join(", "), "restore_conflict");
+          slot = job.expectedSlot ?? slotId(join(job.targetRoot, job.skill.name));
+        }
+        done.push({ ...job, slot });
       }
     } catch (err) {
-      for (const { targetRoot, skill } of done) uninstallSkill({ targetRoot, skill, name: skill.name });
+      const sharedPath = resolveLocationPath("shared");
+      for (const { targetRoot, skill, item, slot } of done.reverse()) {
+        if (item) {
+          const linkPath = join(targetRoot, item.skillName);
+          const at = { targetRoot, name: item.skillName, repoRoot: effectiveRepoRoot(), sharedPath };
+          const cur = inspectManagedLink(at);
+          const undone = cur && removeLink({
+            targetRoot,
+            name: item.skillName,
+            link: cur.linkTarget,
+            verify: verifier(at, slot),
+          });
+          if (item.linkState === "linked-canonical" && undone?.action === "removed") forgetLink({ canonicalRoot: sharedPath, linkPath });
+        } else {
+          uninstallSkill({ targetRoot, skill, name: skill.name, expectedSlot: slot });
+        }
+      }
       throw err;
     }
-    detail = `已恢复 ${done.length} 个安装副本`;
+    detail = `已恢复 ${done.length} 项受管安装`;
   } else if (payload.type === "restore-backup-dir" || payload.type === "restore-replaced-dir") {
     validateSkillEntryName(payload.skillName);
     const root = resolveLocationPath(locationById(payload.locationId));
@@ -763,7 +852,7 @@ export function restoreHistoryEntry({ historyId } = {}) {
   };
 }
 
-export function installToLocations({ locations, skills = null, set = "default", dryRun = false } = {}) {
+export function installToLocations({ locations, skills = null, set = "default", installMode, dryRun = false } = {}) {
   if (!Array.isArray(locations) || locations.length === 0) throw httpError(400, "locations 不能为空", "bad_request");
   if (skills !== null && (!Array.isArray(skills) || skills.length === 0)) {
     throw httpError(400, "skills 必须是非空数组或省略", "bad_request");
@@ -780,41 +869,54 @@ export function installToLocations({ locations, skills = null, set = "default", 
     }
   }
   if (!(set in SETS)) throw httpError(400, `未知套档: ${set}`, "bad_request");
-  return {
-    results: locations.map((id) => {
-      const loc = locationById(id);
-      const { result, lines } = captureLogs(() =>
-        installSkills({
-          sources: repoSources,
-          target: resolveLocationPath(loc),
-          labelBase: repoRoot,
-          dryRun,
-          skillNames: skills,
-          excludeCategories: skills ? [] : SETS[set],
-        }),
-      );
-      return { location: id, ...result, log: lines };
-    }),
-  };
+  const all = discoverRepoSkills();
+  const rows = installBatch({
+    installMode,
+    targets: batchTargets(locations),
+    all,
+    selected: skills ?? filterSkillsBySet(all, set).map((s) => s.name),
+    verb: skills ? "install" : "sync-set",
+    dryRun,
+  });
+  return { results: rows.map(locationResult) };
 }
+
+const batchTargets = (locations) =>
+  locations.map((id) => {
+    const info = resolveLocationInfo(locationById(id), userHome());
+    return { key: info.normalizedKey, location: id, locationIds: [info.id], path: info.path, display: info.display };
+  });
+
+const locationResult = ({ location, locationIds, ...rows }) => ({ location: location ?? locationIds[0], ...rows });
 
 export function removeFromLocation({ location, names, dryRun = false } = {}) {
   if (!Array.isArray(names) || names.length === 0) throw httpError(400, "names 不能为空", "bad_request");
   const loc = locationById(location);
-  return { location, ...removeSkillEntries({ target: resolveLocationPath(loc), names, dryRun }) };
+  const target = resolveLocationPath(loc);
+  const remove = () => ({ location, ...removeSkillEntries({ target, names, dryRun }) });
+  const links = !loc.shared || dryRun ? [] : names.filter(
+    (name) => isValidSkillEntryName(name) && lstatSync(join(target, name), { throwIfNoEntry: false })?.isSymbolicLink());
+  if (!links.length) return remove();
+  try {
+    // One lock on the shared directory covers converting the linked hosts and removing the entries.
+    return withSharedEntry({ name: links[0] }, () => {
+      for (const name of links) {
+        const { blocked } = detachFanoutLinks({ name });
+        if (blocked) throw httpError(409, blocked, "conflict");
+      }
+      return remove();
+    });
+  } catch (err) {
+    if (/installer (process|lock)|recovery pending/.test(err.message)) throw httpError(409, err.message, "conflict");
+    throw err;
+  }
 }
 
 export function uninstallRepoFromLocations({ locations, dryRun = false } = {}) {
   if (!Array.isArray(locations) || locations.length === 0) throw httpError(400, "locations 不能为空", "bad_request");
-  return {
-    results: locations.map((id) => {
-      const loc = locationById(id);
-      const { result, lines } = captureLogs(() =>
-        uninstallSkills({ sources: repoSources, target: resolveLocationPath(loc), dryRun }),
-      );
-      return { location: id, ...result, log: lines };
-    }),
-  };
+  const all = discoverRepoSkills();
+  const rows = uninstallBatch({ targets: batchTargets(locations), all, selected: all.map((s) => s.name), dryRun });
+  return { results: rows.map(locationResult) };
 }
 
 function promptTarget(agentId, fileId) {
@@ -1366,6 +1468,7 @@ export function applyPresetApi(payload = {}) {
   try {
     res = applyPreset({
       fillMissing: payload?.fillMissing,
+      installMode: payload?.installMode,
       id: payload?.id,
       agents,
       projectDir,
@@ -1463,6 +1566,7 @@ export function importProfileApi(payload = {}) {
       profile: payload.profile,
       agents,
       projectDir,
+      installMode: payload?.installMode,
       dryRun,
       strict,
       expectedPreview: !dryRun ? payload.preview.trim() : null,

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
-import { repoSources, uninstallSkills } from "./skill-links.mjs";
+import { uninstallBatch } from "./skill-install-batch.mjs";
+import { discoverSkills } from "./skill-links.mjs";
+import { effectiveRepoRoot } from "./skill-routing.mjs";
 import {
   SKILL_LOCATIONS,
   displayHomePath,
@@ -83,13 +85,13 @@ function usage() {
 
 不带参数进入交互卸载（真终端为方向键 clack TUI，管道/CI/哑终端自动退回纯文本菜单）；
 带任意参数则纯非交互（无 TTY 安全直接退出，不阻塞）。
-只移除回执有效且未发生本地修改的本仓受管副本，外来技能与含本地改动的目录保持原样。
+只移除回执有效且未发生本地修改的本仓受管副本，以及指向本仓或共享副本的受管联接（只删联接本身）；外来技能与含本地改动的目录保持原样。
 当前机器默认扫描范围：${targetsLabel(defaultTargets)}。
 
   --target agents|claude|workbuddy|gemini|both|all|<宿主目录ID>|<PATH>
                                 卸载目标（both=共享+Claude；all=本机全部已存在的登记目录，共登记 ${LOCATION_COUNT} 个位置；
                                  也可指定 trae / codebuddy / codex 等登记 ID 或自定义目录路径）
-  --dry-run                     只预览将移除的本仓副本，不改动磁盘`);
+  --dry-run                     只预览将移除的本仓副本与联接，不改动磁盘`);
 }
 
 function parseArgs(argv) {
@@ -122,12 +124,16 @@ function parseArgs(argv) {
 
 function runUninstall({ target, dryRun }) {
   const targets = resolveUninstallTargets(target);
-  const cache = new Map();
+  const root = effectiveRepoRoot();
+  const all = discoverSkills(join(root, "skills"));
   let failed = false;
-  for (const t of targets) {
+  for (const t of uninstallBatch({ targets, all, selected: all.map((s) => s.name), dryRun, root })) {
     if (targets.length > 1) console.log(`\n=== ${t.label} (${t.display}) ===`);
-    const result = uninstallSkills({ sources: repoSources, target: t.path, dryRun, cache });
-    if (result.failures.length > 0) failed = true;
+    for (const { name, reason } of t.skipped) console.warn(`跳过 ${name} · ${reason}`);
+    for (const failure of t.failures) console.error(failure);
+    for (const m of t.materialized) console.log(`${m.display}/${m.name} 原联接到此共享副本，${dryRun ? "将" : "已"}转为独立安装`);
+    console.log(dryRun ? "预览" : "执行", "保留", t.kept.length, "移除", t.removed.join(", "));
+    if (t.failures.length > 0) failed = true;
   }
   return failed;
 }
