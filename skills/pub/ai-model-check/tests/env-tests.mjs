@@ -2,17 +2,19 @@
 // ai-model-check / env 回归测试（零外网、零额度）。
 // 惯例：check() 计数器；代理隧道用本机假代理验证；CLI 用 --fixture 黑盒调用，外网请求一律被本地陷阱代理拦下并记录。
 // 断言 ↔ 验收条件（references/design.md）映射：AC-1、AC-8、AC-16 至 AC-24。
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { maskIp, redactText, shortHash } from "../scripts/environment/lib-common.mjs";
+import { maskIp, shortHash } from "../scripts/shared/lib-common.mjs";
+import { parseExecJsonl } from "../scripts/shared/lib-codex-io.mjs";
+import { redactText } from "../scripts/environment/lib-common.mjs";
 import { mergeProxyEnv, noProxyMatch, openTunnel, parseProxyUrl, parseTrace, probeExits, resolveProxy } from "../scripts/environment/lib-net.mjs";
 import { classifyIp, inspectClaude, inspectGoogle, parseScutil, parseWindowsReg, readDns, tzCountry } from "../scripts/environment/lib-local.mjs";
-import { analyzeQuota, assessCodexEvidence, inspectCodex, loadSessions, parseExecJsonl, parseRolloutFile, pickProbeModels, scanLogDatabases } from "../scripts/environment/lib-codex.mjs";
+import { analyzeQuota, assessCodexEvidence, inspectCodex, loadSessions, parseRolloutFile, pickProbeModels, scanLogDatabases } from "../scripts/environment/lib-codex.mjs";
 import { assessVendor, detectExitSplit, historyEntry, levelOf, normalizeReputation } from "../scripts/environment/lib-risk.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -456,6 +458,15 @@ await check("AC-8 redactText 覆盖 JWT / sk / AIza / Bearer / 邮箱 / 公网 I
   const s = redactText(`${fakeJwt("pro")} sk-abcdefghijklmnop1234 AIza${"x".repeat(35)} Bearer abcdefghijklmnopqrstu ${RAW_EMAIL} ${RAW_IP} ${RAW_IP6} http://u:${PROXY_SECRET}@127.0.0.1:7890`);
   return !s.includes("eyJ") && !s.includes("sk-abc") && !s.includes("AIza") && !s.includes(RAW_EMAIL) && !s.includes(RAW_IP) && !s.includes(RAW_IP6) && !s.includes(PROXY_SECRET) && s.includes("127.0.0.1");
 })());
+await check("AC-8 环境体检保留私网地址，公网地址打码", redactText("192.168.1.1 ::1 203.0.113.9") === "192.168.1.1 ::1 203.0.113.*");
+await check("AC-8 会话警告先脱敏再截断：截断点落在令牌中间时不留残片", () => {
+  const file = path.join(TMP, "rollout-truncate.jsonl");
+  const jwt = `eyJ${"a".repeat(40)}.eyJ${"b".repeat(400)}.sig`;
+  const line = { timestamp: at(END), type: "event_msg", payload: { type: "warning", message: `${"x".repeat(200)} flagged for potentially high-risk cyber activity ${jwt}` } };
+  writeFileSync(file, JSON.stringify(line) + "\n");
+  const hit = parseRolloutFile(file).flagHits[0];
+  return hit && !hit.text.includes("eyJ") && !hit.text.includes("bbbbbbbbbb");
+});
 await check("AC-8 maskIp 打码 IPv4 与 IPv6", maskIp(RAW_IP) === "203.0.113.*" && maskIp(RAW_IP6) === "2001:db8:abcd::*");
 
 /* ---------------- 7. CLI 黑盒 ---------------- */
@@ -471,10 +482,10 @@ const trap = net.createServer((c) => {
 });
 const trapPort = await listen(trap);
 
-const CLEAN_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?_proxy|all_proxy|no_proxy|anthropic_|claude_|gemini_|google_|code_assist|ipapi_key|codex_home)/i.test(k)));
-function runCli(args, { env = {}, expect = 0, cwd } = {}) {
+const CLEAN_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?_proxy|all_proxy|no_proxy|anthropic_|claude_|gemini_|google_|code_assist|ipapi_key|codex_home|ai_model_check_state)/i.test(k)));
+function runCli(args, { env = {}, expect = 0, cwd, cli = CLI } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, ["--no-warnings", CLI, ...args], { cwd: cwd ?? TMP, env: { ...CLEAN_ENV, ...env }, encoding: "utf8", timeout: 60000 }, (err, stdout, stderr) => {
+    execFile(process.execPath, ["--disable-warning=ExperimentalWarning", cli, ...args], { cwd: cwd ?? TMP, env: { ...CLEAN_ENV, ...env }, encoding: "utf8", timeout: 60000 }, (err, stdout, stderr) => {
       const code = err ? err.code : 0;
       if (code !== expect) return reject(new Error(`期望退出码 ${expect}，实际 ${code}: ${String(stderr || stdout).slice(0, 300)}`));
       resolve({ code, stdout, stderr });
@@ -629,6 +640,15 @@ await check("AC-20 重复快照去重：同一窗口有两份相同记录时，�
   const w = analyzeQuota(loadSessions(quotaHome), loginHash).windows.find((x) => x.windowResetsAt === new Date(1793000001 * 1000).toISOString());
   return Boolean(w) && w.snapshots === 11 && w.localMtok === 3;
 });
+const snap = (over = {}) => ({ ts: END - DAY, usedPercent: 10, resetsAt: 1796400000, windowMinutes: 10080, planType: "pro", model: "m", localTokens: 1000, cachedTokens: 0, ...over });
+const windowsOf = (...quota) => analyzeQuota([{ accountHash: loginHash, quota }], loginHash).windows;
+// 1796401800 = 整点后半小时：旧实现按整点取整，相差 1 秒的两个快照会被拆成两个窗口。
+await check("AC-20 resets_at 在半点前后抖动 1 秒仍是同一个窗口；相差一周是两个窗口", 1796401800 % 3600 === 1800 && windowsOf(snap({ resetsAt: 1796401799 }), snap({ ts: END, resetsAt: 1796401800 })).length === 1 && windowsOf(snap(), snap({ ts: END, resetsAt: 1796400000 + 7 * 86400 })).length === 2);
+await check("AC-20 只有套餐不同的同刻快照不去重", () => { const [w] = windowsOf(snap(), snap({ planType: "prolite" })); return w.snapshots === 2 && w.crossPlan; });
+await check("AC-20 缺 resets_at、时间无效或超出日期范围的快照被跳过，不归到 0，也不抛错", () => {
+  const w = windowsOf(snap({ resetsAt: undefined }), snap({ resetsAt: null }), snap({ resetsAt: 1e18 }), snap({ ts: null }), snap({ ts: NaN }), snap());
+  return w.length === 1 && w[0].snapshots === 1;
+});
 await check("AC-20 线索附带的误报来源说明不少于 3 条", quotaLogin.caveats.length >= 3);
 
 const quotaOut = path.join(TMP, "out", "quota.json");
@@ -659,6 +679,12 @@ const otherHuman = await runCli([...quotaCommon, "--account", otherHash]);
 await check("AC-21 人类可读输出标出证据不属于当前登录账号", () => otherHuman.stdout.includes(`账号 ${otherHash}（--account 指定，不是当前登录账号）`) && !otherHuman.stdout.includes(`官方证据: FLAG_CONFIRMED  账号 ${loginHash}`));
 await check("AC-21 F12 本机账号数仍按全部账号统计，不随 --account 收窄", factor(quotaRep, "openai", "F12").status === "HIT" && factor(otherRep, "openai", "F12").status === "HIT" && /3 个账号/.test(factor(otherRep, "openai", "F12").detail));
 await check("AC-21 探针模型按所选账号近 14 天的记录挑选", JSON.stringify(pickProbeModels(quotaSessions, otherHash, null)) === '["gpt-6.2-astra"]' && JSON.stringify(pickProbeModels(quotaSessions, loginHash, "cfg-model")) === '["gpt-6.1-sol"]');
+await check("AC-21 探针模型按轮次时间算：长会话里 14 天前的轮次不计；账号未知时只用配置里的模型", () => {
+  const now = Date.now();
+  const old = Array.from({ length: 5 }, () => ({ ts: now - 20 * DAY, model: "old-model" }));
+  const long = [{ accountHash: loginHash, lastTs: now, modelTurns: [...old, { ts: now - DAY, model: "new-model" }] }];
+  return pickProbeModels(long, loginHash, null, now).join() === "new-model" && pickProbeModels([{ ...long[0], accountHash: "unknown" }], "unknown", "cfg-model", now).join() === "cfg-model";
+});
 await check("AC-21 --account 非法值、与非 Codex 厂商或 --probe 同用时早失败", async () => {
   await runCli([...quotaCommon, "--account", "zzz"], { expect: 1 });
   await runCli([...quotaCommon, "--account", otherHash, "--platforms", "claude"], { expect: 1 });
@@ -667,16 +693,65 @@ await check("AC-21 --account 非法值、与非 Codex 厂商或 --probe 同用�
   return /--probe 只能用当前登录账号发请求/.test(r.stderr);
 });
 
+await check("AC-21 --account 指定的账号在本目录没有会话：退出码 1 并提示核对，不给出空结论", async () => {
+  const r = await runCli([...quotaCommon, "--account", "0badc0de"], { expect: 1 });
+  return /没有账号 0badc0de 的会话记录/.test(r.stderr) && /--codex-home/.test(r.stderr);
+});
+await check("AC-19 多余的位置参数：退出码 1，且不发任何网络包（漏写 -- 的 offline）", async () => {
+  const before = trapSeen.length;
+  const r = await runCli(["offline", "--codex-home", cleanHome, "--state-dir", stateDir], { env: { HTTPS_PROXY: `http://127.0.0.1:${trapPort}` }, expect: 1 });
+  return /--offline/.test(r.stderr) && trapSeen.length === before;
+});
+await check("AC-8 --account 选中非登录账号时，警告正文里的原始账号 ID 也被替换", async () => {
+  const warning = { ...flaggedWarning, payload: { type: "warning", message: `Your account was flagged: ${OTHER_ACCOUNT}` } };
+  const home = makeCodexHome("codex-other-id", { sessions: [sessionAt(OTHER_ACCOUNT, END, [warning])] });
+  const out = path.join(TMP, "out", "other-id.json");
+  const r = await runCli(["--home", quotaUserHome, "--codex-home", home, "--state-dir", stateDir, "--offline", "--json", "--out", out, "--account", otherHash]);
+  const hits = JSON.parse(r.stdout).codexEvidence.sessionFlagHits;
+  return hits.length === 1 && hits[0].text.includes("<redacted>") && !r.stdout.includes(OTHER_ACCOUNT) && !readFileSync(out, "utf8").includes(OTHER_ACCOUNT);
+});
+
+// 登录信息与会话都没有账号 ID（例如 API Key 登录）：两个“未知”不能互相归属。
+const anonymous = (lines) => lines.map((l) => (l.type === "session_meta" ? { ...l, payload: { ...l.payload, creator_account_id: undefined } } : l));
+const unknownHome = makeCodexHome("codex-unknown", { sessions: [anonymous(sessionAt(RAW_ACCOUNT, END, [flaggedWarning])), anonymous(loginAnomaly)], logRows: rerouteLogs });
+writeFileSync(path.join(unknownHome, "auth.json"), JSON.stringify({ auth_mode: "apikey" }));
+const unknownRep = JSON.parse((await runCli(["--home", quotaUserHome, "--codex-home", unknownHome, "--state-dir", stateDir, "--offline", "--json", "--out", quotaOut])).stdout);
+await check("AC-17 登录账号与会话账号都未知：不判 FLAG_CONFIRMED，命中只写成无法归属的说明", () => {
+  const e = unknownRep.codexEvidence;
+  return e.accountHash === "unknown" && e.verdict === "NO_EVIDENCE_FOUND_PASSIVE_ONLY" && e.confirmed.length === 0 && e.sessionFlagHits.length === 0 && e.notes.some((n) => /没有账号 ID 的会话里有 1 条/.test(n)) &&
+    (!DatabaseSync || (e.logs.databases[0].attribution === "UNATTRIBUTED_UNKNOWN_ACCOUNT" && e.notes.some((n) => /model\/rerouted/.test(n) && /无法归属/.test(n))));
+});
+await check("AC-20 账号未知时不统计周额度，并说明原因", unknownRep.quota.windows.length === 0 && unknownRep.quota.unexplained.length === 0 && unknownRep.quota.caveats.some((c) => /没有账号 ID/.test(c)));
+await check("AC-21 近期会话都认不出账号时 F12 判 UNKNOWN，不判 CLEAR", factor(unknownRep, "openai", "F12").status === "UNKNOWN");
+
+/** 假 codex：放在 PATH 最前面，读完提示词后按 FAKE_CODEX_STREAM 原样输出，不联网。 */
+function fakeCodexEnv(base, events) {
+  const bin = path.join(TMP, "fake-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "fake-codex.mjs"), 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(process.env.FAKE_CODEX_STREAM));\n');
+  writeFileSync(path.join(bin, "codex.cmd"), `@"${process.execPath}" "%~dp0fake-codex.mjs"\r\n`);
+  writeFileSync(path.join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/fake-codex.mjs"\n`, { mode: 0o755 });
+  const pathKey = Object.keys(base).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  return { ...base, [pathKey]: `${bin}${path.delimiter}${base[pathKey] ?? ""}`, FAKE_CODEX_STREAM: events.map((e) => JSON.stringify(e)).join("\n") };
+}
+
+await check("AC-19 确认额度后的分流探针链路（假 codex，出口用夹具）：--account current 可与 --probe 同用，分流判 FLAG_CONFIRMED", async () => {
+  const events = [{ type: "thread.started", thread_id: "t-fake" }, { type: "item.completed", item: { type: "error", message: "model rerouted: gpt-6.1-sol -> gpt-6.1-terra (highRiskCyberActivity)" } }, { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }];
+  const r = await runCli(["--home", quotaUserHome, "--codex-home", cleanHome, "--state-dir", stateDir, "--fixture", fixturePath, "--account", "current", "--probe", "--models", "gpt-6.1-sol", "--confirm-quota", "--json", "--out", quotaOut], { env: fakeCodexEnv(CLEAN_ENV, events) });
+  const e = JSON.parse(r.stdout).codexEvidence;
+  return e.verdict === "FLAG_CONFIRMED" && e.probe.results.length === 1 && e.probe.results[0].ok && e.probe.results[0].reroutes[0].to === "gpt-6.1-terra";
+});
+
 /* ---------------- 9. 统一路径与结构 ---------------- */
 
 // 把家目录指到临时目录：默认状态目录用例不碰本机真实的 ~/.ai-model-check。
 const fakeHome = path.join(TMP, "fake-home");
 mkdirSync(fakeHome, { recursive: true });
 const homeEnv = { USERPROFILE: fakeHome, HOME: fakeHome };
-const stateLibUrl = pathToFileURL(path.join(ROOT, "scripts", "environment", "lib-common.mjs")).href;
+const stateLibUrl = pathToFileURL(path.join(ROOT, "scripts", "shared", "lib-common.mjs")).href;
 const stateDirOf = (extraEnv) =>
   JSON.parse(
-    execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import { resolveStateDir } from ${JSON.stringify(stateLibUrl)}; console.log(JSON.stringify(resolveStateDir()));`], {
+    execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", `import { resolveStateDir } from ${JSON.stringify(stateLibUrl)}; console.log(JSON.stringify(resolveStateDir()));`], {
       env: { ...CLEAN_ENV, ...homeEnv, ...extraEnv },
       encoding: "utf8",
     })
@@ -698,10 +773,27 @@ const scriptRefs = [...skillMd.matchAll(/(scripts\/[\w/-]+\.mjs)/g)].map((m) => 
 await check("AC-24 SKILL.md 按三模块路由，只引用现存脚本，没有旧技能路径", () =>
   ["scripts/identity/identity-check.mjs", "scripts/environment/env-check.mjs", "scripts/degrade/degrade-check.mjs"].every((s) => scriptRefs.includes(s)) &&
   scriptRefs.every((s) => existsSync(path.join(ROOT, s))) &&
-  !/\.agents\/skills\/|risk-check/.test(skillMd) && !skillMd.includes(STALE_DEGRADE_NAME)
+  !skillMd.includes(".agents/skills/") && ["codex-degrade-check", "ai-env-check", "model-identity-check", "risk-check", STALE_DEGRADE_NAME].every((name) => !skillMd.includes(name))
 );
-const runner = readFileSync(path.join(ROOT, "run-tests.mjs"), "utf8");
-await check("AC-24 run-tests.mjs 聚合三套测试", ["tests/identity-tests.mjs", "tests/degrade-tests.mjs", "tests/env-tests.mjs"].every((f) => runner.includes(f)) && /spawnSync\(process\.execPath, \[file\]/.test(runner));
+// 用三个替身套件验证入口的可观察行为：全部都跑，任何一套失败则退出码 1。
+const runnerDir = path.join(TMP, "runner");
+mkdirSync(path.join(runnerDir, "tests"), { recursive: true });
+cpSync(path.join(ROOT, "run-tests.mjs"), path.join(runnerDir, "run-tests.mjs"));
+const runSuites = (failing) => {
+  for (const suite of ["identity", "degrade", "env"]) writeFileSync(path.join(runnerDir, "tests", `${suite}-tests.mjs`), `console.log("ran-${suite}"); process.exitCode = ${suite === failing ? 1 : 0};`);
+  const r = spawnSync(process.execPath, ["run-tests.mjs"], { cwd: runnerDir, encoding: "utf8" });
+  return { code: r.status, all: ["identity", "degrade", "env"].every((suite) => r.stdout.includes(`ran-${suite}`)) };
+};
+await check("AC-24 run-tests.mjs 跑完三套测试，任何一套失败则退出码 1", () => {
+  const ok = runSuites(null);
+  const bad = runSuites("identity");
+  return ok.code === 0 && ok.all && bad.code === 1 && bad.all;
+});
+
+// 安装目录是链接到源的 junction / symlink 时，入口判断必须认得出自己，不能静默退出 0。
+cpSync(path.join(ROOT, "scripts"), path.join(TMP, "copy", "scripts"), { recursive: true });
+symlinkSync(path.join(TMP, "copy"), path.join(TMP, "linked"), "junction");
+await check("经 junction 调用正常执行", async () => /--offline/.test((await runCli(["--help"], { cli: path.join(TMP, "linked", "scripts", "environment", "env-check.mjs") })).stdout));
 
 /* ---------------- 收尾 ---------------- */
 

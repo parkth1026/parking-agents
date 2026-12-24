@@ -41,7 +41,7 @@ node scripts/skill-install-copy.mjs status --target "$HOME/.agents/skills" --nam
    - 新增或修订宿主路径前，先用 `node scripts/probe-agent-binary.mjs <cmd-or-exe> ".agents/skills" "AGENTS.md"` 对本机实际二进制取证。
 
 3. **`scripts/skill-routing.mjs` + `config/catalog.json`（策展质量门与按宿主路由执行层）**
-   - `config/catalog.json` 定义 4 套核心套装、6 大单技能业务分类与精选推荐清单，解耦只读的 `skills/third-party/` 目录。
+   - `config/catalog.json` 定义 5 套核心套装、6 大单技能业务分类与精选推荐清单，解耦只读的 `skills/third-party/` 目录。
    - `scripts/skill-routing.mjs` 为 CLI（`scripts/install-skills.mjs`）与 GUI 服务端提供同一套三层简介质量门与物理路径归一化去重计划/执行实现。新增正式技能必须运行 `node scripts/register-skill.mjs` 归入 `config/catalog.json`，由 `node scripts/check-skill-registration.mjs` 与 `test:skill-manager` 常驻校验。
 
 4. **`apps/skill-manager/`（独立前端工作台与本地回环服务）**

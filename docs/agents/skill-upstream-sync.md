@@ -33,13 +33,13 @@
 - **向上晋级（独立建仓转第 1 层委托）**：当第 2 层二开需要独立测试套件，或改动超出路径修补与安装名映射边界时，独立建仓维护并发布，从本仓视角转为**第 1 层委托档**（例如 `pstack-orca` 已在 #258 退役仓内副本，并在 #263 登记为 `delegated`）。
 - **向下回归（去补丁转第 1 层拉取）**：当上游吸收了跨宿主路径兼容改动，且该来源不命中副本保留三判据时，迁出 `config/upstream-skills.json` 并删除仓内双份副本，转为**第 1 层拉取档**。
 
-## 14 个上游来源分层裁决表（#264）
+## 15 个上游来源分层裁决表（#264）
 
-当前 `config/upstream-skills.json` 共纳管 14 个来源（`skills/third-party/` 1,052 文件 / 51,657 KiB，`third-party/upstream/` 996 文件 / 24,564 KiB，合计 **76,221 KiB**）。按上述规则逐源核验后：
+当前 `config/upstream-skills.json` 共纳管 15 个来源（实测 `skills/third-party/` 1,059 文件 / 51,979 KiB，`third-party/upstream/` 1,002 文件 / 24,602 KiB，合计 **76,581 KiB**）。按上述规则逐源核验后：
 
-- **保留为第 2 层二开（保留副本）**：**2 个来源**（`mattpocock-skills`、`ui-ux-pro-max-skill`，合计 19,787 KiB）。
-- **裁决为第 1 层拉取（去副本）**：**12 个来源**（合计 **56,434 KiB**，将在 [#265](https://github.com/parkth1026/parking-agents/issues/265) 按每源一提交迁入 `config/tier1-sources.json` 并物理删除仓内副本）。
-- **第 1 层委托（参考基线）**：14 个同步来源均无独立自更新安装器，因此无一归入委托档；已独立成仓的 **`pstack-orca`**（`parkth1026/pstack-orca`，MIT）作为本仓首个第 1 层委托条目登记在 `config/catalog.json` 的 `delegated`。
+- **保留为第 2 层二开（保留副本）**：**3 个来源**（`mattpocock-skills`、`ui-ux-pro-max-skill`、`weknora`）。
+- **裁决为第 1 层拉取（去副本）**：**12 个来源**（将在 [#265](https://github.com/parkth1026/parking-agents/issues/265) 按每源一提交迁入 `config/tier1-sources.json` 并物理删除仓内副本）。
+- **第 1 层委托（参考基线）**：15 个同步来源均无独立自更新安装器，因此无一归入委托档；已独立成仓的 **`pstack-orca`**（`parkth1026/pstack-orca`，MIT）作为本仓首个第 1 层委托条目登记在 `config/catalog.json` 的 `delegated`。
 
 | 来源 ID | 锁定版本（Tag / Commit） | 裁决层级 | 裁决理由（对照三判据与改造规则） | 核验凭据（依赖声明 / 许可证 / 远端存续与仓内体积） |
 |---|---|---|---|---|
@@ -57,6 +57,7 @@
 | `react-doctor` | `v2.4.0` (`695e46eee203`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；Modified MIT；`millionco/react-doctor` 远端可达且 `upToDate: true`；迁出可释放 24 KiB（发布 4 文件 / 快照 3 文件） |
 | `anti-ai-writing-kit-zh` | `2586d33b702a`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中（用户自定义文件 `skill-customized.md` 的保留规则独立声明在 `config/skill-lifecycle.json`，不依赖仓内副本） | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`evelynyaxueke/anti-ai-writing-kit-zh` 远端可达且 `upToDate: true`；迁出可释放 222 KiB（发布 9 文件 / 快照 8 文件） |
 | `ssh-easy-link` | `main@5395517` 快照 (`05e6865df3b8`，无 tag) | **第 1 层：拉取** | 零补丁、零重命名；作者自有独立仓库且无自有技能安装器（非委托档）；`rdm-cli` 仅为可选协同移交（已在 `excluded` 声明 3 处）；按锁 SHA 拉取并赋予 POSIX `0755` 执行位即可去掉仓内 26.51 MiB 预编译二进制 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`parkth1026/ssh-easy-link` 远端可达，锁在快照分支 `skill-release` 的提交（从 `main` 干净检出后用上游自带的 `scripts/run/dist-skill.mjs` 构建，技能与三平台 CLI 同在一个提交里；不打 tag、不发 Release、不动 `main`；`main` 自身的 `dist/` 被 `.gitignore` 排除，只拿 `main` 得不到 CLI；`status` 只认 tag，升级前对比 `main` 头部后重建快照）；迁出可释放 27,171 KiB（发布 7 文件 / `archive: false`） |
+| `weknora` | `v0.9.1` (`71c32af92734`) | **第 2 层：二开（保留副本）** | 命中判据 ①：`weknora-cli` 运行时依赖官方 `weknora-shared` 与 `weknora-rag-search`，通过混编套装 `weknora` 分发，零补丁原样同步 `cli/skills` 与 `LICENSE` | `runtime` 依赖 1 处（`skills/weknora/weknora-cli/SKILL.md`），`test` 含 `verify-skill-installer`；MIT；`Tencent/WeKnora`；共 88 KiB（发布 7 文件 50 KiB / 快照 6 文件 38 KiB） |
 
 > **#265 逐源迁移前置约定**：上表 12 个第 1 层拉取来源在 #264 阶段保持现有锁定文件不动；进入 #265 按每源一提交迁移时，依次将该源锁定规格与逐文件 SHA-256 写入 `config/tier1-sources.json`、同步收敛 `.agents/skills/verify-skill-installer/run-tests.mjs` 的 `thirdPartyChecks`（`shadcn` 额外解耦 `apps/skill-manager/test/api.test.mjs` 与 `scripts/check-third-party-deps.mjs` 的图标测试探针）、删除对应 `skills/third-party/<来源>/` 与 `third-party/upstream/<来源>/` 目录，并执行 `node scripts/check-third-party-deps.mjs --write` 刷新依赖清单。
 

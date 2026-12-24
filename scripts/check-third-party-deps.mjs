@@ -136,6 +136,8 @@ export function buildDeclarations(read) {
     add('runtime', file, matt, skills);
   }
 
+  add('runtime', 'skills/weknora/weknora-cli/SKILL.md', 'weknora', ['weknora-shared', 'weknora-rag-search']);
+
   const catalog = JSON.parse(text(catalogFile));
   const members = [...catalog.suites, ...catalog.categories].flatMap(group => group.skills);
   for (const suite of catalog.suites.filter(s => s.upstream)) {

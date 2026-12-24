@@ -325,6 +325,17 @@
         "Ships prebuilt single-file binaries for Windows x64 (dist/ssh-easy-link.exe), Linux x64 (dist/ssh-easy-link-linux-x64), and macOS arm64 (dist/ssh-easy-link-darwin-arm64); requires system OpenSSH client (and sshd on Windows/Linux accept hosts).",
         "status cannot track this source: it ranks tags, and the lock is a branch commit. Before an update compare main's head with the commit named above (`git ls-remote https://github.com/parkth1026/ssh-easy-link.git refs/heads/main refs/heads/skill-release`)."
       ]
+    },
+    "weknora": {
+      "url": "https://github.com/Tencent/WeKnora.git",
+      "subdir": ".",
+      "paths": ["cli/skills", "LICENSE"],
+      "skillsRoot": "cli/skills",
+      "skillDepth": 1,
+      "include": ["weknora-shared", "weknora-rag-search"],
+      "ref": "71c32af9273482e0dad013d0e3bea2f4d719516c",
+      "archive": "third-party/upstream/weknora",
+      "target": "skills/third-party/weknora"
     }
   }
 }

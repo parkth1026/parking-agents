@@ -19,19 +19,16 @@ import {
   appendJsonl,
   DAY_MS,
   finishReport,
-  loadContext,
-  loadSessions,
   parseArgs,
   quotaGate,
   readJsonl,
   readJsonSafe,
-  registerSecretsFrom,
-  requireInt,
   resolveCodexHome,
   runIfMain,
-  runSingleProbe,
   writeJson,
-} from "./lib-common.mjs";
+} from "../shared/lib-common.mjs";
+import { readCodexAuth, runSingleProbe } from "../shared/lib-codex-io.mjs";
+import { loadContext, loadSessions, requireInt } from "./lib-common.mjs";
 import { judgePaired, median, percentile } from "./lib-stats.mjs";
 import {
   buildHighCeilingStressProbe,
@@ -309,7 +306,7 @@ export async function main(argv = process.argv.slice(2)) {
   for (const k of ["recentDays", "refDays"]) if (opts[k] !== undefined && !(opts[k] > 0)) throw new Error(`--${k === "recentDays" ? "recent-days" : "ref-days"} 必须大于 0`);
   for (const k of ["accMargin", "tokenMargin"]) if (opts[k] !== undefined && !(opts[k] > 0 && opts[k] < 1)) throw new Error("边界参数必须在 (0, 1) 之间");
 
-  const { codexHome, stateDir, auth, account, defaultModel } = loadContext(opts);
+  const { codexHome, stateDir, accountHash, planType, account, defaultModel } = loadContext(opts);
   const model = opts.model || defaultModel;
   const effort = opts.effort || "high";
   const margins = { accMargin: opts.accMargin, tokenMargin: opts.tokenMargin };
@@ -366,7 +363,7 @@ export async function main(argv = process.argv.slice(2)) {
     const calibration = {
       schema: "ai-model-check/calibration@4",
       generatedAt: new Date().toISOString(),
-      accountHash: auth.accountHash,
+      accountHash,
       model,
       highEffort: effort,
       lowEffort: low,
@@ -386,7 +383,7 @@ export async function main(argv = process.argv.slice(2)) {
       ],
       raw: { high1, low: lowR, high2 },
     };
-    writeJson(calibrationFile(stateDir, auth.accountHash, model, effort, low), calibration);
+    writeJson(calibrationFile(stateDir, accountHash, model, effort, low), calibration);
     const L = [
       `== degrade / calibrate  ${model}  ${effort} 对 ${low}  （${probes.length} 题）==`,
       `阳性对照（${low} 当待测侧，${effort} 当参照侧）—— 应该检出:`,
@@ -407,17 +404,17 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   if (cmd === "sentinel") {
-    const cal = loadCalibration(stateDir, auth.accountHash, model, effort);
+    const cal = loadCalibration(stateDir, accountHash, model, effort);
     const gate = formalGate(cal);
     const families = opts.families || (cal?.accuracyDiscriminatingFamilies?.length ? cal.accuracyDiscriminatingFamilies : DEFAULT_FAMILIES);
     const probes = buildProbeSet({ items: opts.items ?? 6, seed: SENTINEL_SEED, families, longContext: opts.longContext });
     if (!quotaGate(opts, { command: "sentinel", model, effort, families, items: probes.map((p) => p.id), requests: probes.length, formal: gate.formal })) return 3;
     const results = [];
     for (const p of probes) results.push(await runItem(p, { ...run, effort }));
-    const logPath = path.join(stateDir, "sentinel", `${auth.accountHash}.jsonl`);
+    const logPath = path.join(stateDir, "sentinel", `${accountHash}.jsonl`);
     const familyKey = families.join(",");
     const prior = readJsonl(logPath).filter((x) => x.model === model && x.effort === effort && (x.families || DEFAULT_FAMILIES).join(",") === familyKey);
-    const record = { runId: new Date().toISOString(), accountHash: auth.accountHash, planType: auth.jwtPlanType, model, effort, families, results };
+    const record = { runId: new Date().toISOString(), accountHash, planType, model, effort, families, results };
     appendJsonl(logPath, record);
     const baseline = prior[0] || null;
     const vsBaseline = baseline ? withGate(judgePaired(pairById(results, baseline.results), margins), gate) : null;
@@ -442,8 +439,8 @@ export async function main(argv = process.argv.slice(2)) {
       throw new Error(`保存的结果是 ${saved.model}/${saved.effort}，与本次 ${model}/${effort} 不一致，不能配对`);
     }
     const bHome = opts.compareHome ? resolveCodexHome(opts.compareHome) : null;
-    if (bHome) registerSecretsFrom(bHome);
-    const gate = formalGate(loadCalibration(stateDir, auth.accountHash, model, effort));
+    if (bHome) readCodexAuth(bHome); // 登记参照账号的凭据，供脱敏使用
+    const gate = formalGate(loadCalibration(stateDir, accountHash, model, effort));
     const requests = probes.length * (bHome ? 2 : 1);
     if (!quotaGate(opts, { command: "compare", model, effort, items: probes.map((p) => p.id), requests, referenceHome: Boolean(bHome), against: opts.against || null, formal: gate.formal })) return 3;
     const A = [];
@@ -456,7 +453,7 @@ export async function main(argv = process.argv.slice(2)) {
         side.out.push(await runItem(probes[i], { ...run, effort, codexHome: side.home }));
       }
     }
-    if (opts.save) writeJson(path.resolve(opts.save), { schema: "ai-model-check/saved-run@4", savedAt: new Date().toISOString(), accountHash: auth.accountHash, model, effort, results: A });
+    if (opts.save) writeJson(path.resolve(opts.save), { schema: "ai-model-check/saved-run@4", savedAt: new Date().toISOString(), accountHash, model, effort, results: A });
     const reference = bHome ? B : saved?.results || null;
     const judged = reference ? withGate(judgePaired(pairById(A, reference), margins), gate) : null;
     const L = [`== degrade / compare  ${model} ${effort}  ${bHome ? "双号交替" : saved ? `对照保存结果 ${saved.savedAt}` : "仅采集"} ==`, gate.why];

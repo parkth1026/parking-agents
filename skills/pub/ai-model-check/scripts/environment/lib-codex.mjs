@@ -9,41 +9,21 @@
  *   E5 本地数据无法解释的周额度上涨（线索，不是证据，不计入证据层判决）
  */
 
-import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from "node:fs";
-import os from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { DAY_MS, killTree, readJsonSafe, redactText, registerSecret, shortHash, urlHost } from "./lib-common.mjs";
+import { DAY_MS, registerSecret, shortHash } from "../shared/lib-common.mjs";
+import {
+  CYBER_PATTERN,
+  FLAG_WARNING_PATTERN,
+  listRolloutFiles,
+  readCodexAuth,
+  readLineBuffers,
+  readLineHead,
+  REROUTE_PATTERN,
+  runSingleProbe,
+} from "../shared/lib-codex-io.mjs";
 import { median } from "../degrade/lib-stats.mjs";
-
-export const REROUTE_PATTERN = /model rerouted:\s*(\S+)\s*->\s*(\S+)\s*\(([^)]*)\)/i;
-export const CYBER_PATTERN = /cyber_policy|CyberPolicy|high-risk cyber|cybersecurity risk|trusted_access_for_cyber|Trusted Access for Cyber/i;
-export const FLAG_WARNING_PATTERN = /account was flagged|multiple flags for possible|request was routed to|re-routed to reduce cyber/i;
-
-export function resolveCodexHome(custom, env = process.env) {
-  if (custom) return path.resolve(custom);
-  if (env.CODEX_HOME) return path.resolve(env.CODEX_HOME);
-  return path.join(os.homedir(), ".codex");
-}
-
-function readAuthFile(codexHome) {
-  const raw = readJsonSafe(path.join(codexHome, "auth.json"));
-  if (!raw) return null;
-  const jwt = raw.tokens?.id_token || raw.tokens?.access_token;
-  let payload = null;
-  if (typeof jwt === "string" && jwt.split(".").length >= 2) {
-    try {
-      payload = JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString("utf8"));
-    } catch {
-      // 格式异常的 JWT 只是拿不到套餐与账号字段
-    }
-  }
-  const oai = payload?.["https://api.openai.com/auth"] || {};
-  for (const v of [raw.OPENAI_API_KEY, raw.tokens?.account_id, raw.tokens?.access_token, raw.tokens?.refresh_token, raw.tokens?.id_token, oai.chatgpt_account_id, oai.chatgpt_user_id, payload?.sub, payload?.email]) {
-    registerSecret(v);
-  }
-  return { raw, oai };
-}
+import { REDACT_OPTS, redactExcerpt, urlHost } from "./lib-common.mjs";
 
 /** 极简 TOML：只取顶层 model / model_provider 与各 provider 的 base_url 主机。 */
 export function inspectConfigToml(codexHome) {
@@ -87,7 +67,8 @@ function readFileSafe(p) {
 /** Codex 本地画像：登录方式、套餐、账号哈希、provider 与自定义地址。 */
 export function inspectCodex(codexHome) {
   const present = existsSync(codexHome);
-  const auth = present ? readAuthFile(codexHome) : null;
+  const auth = present ? readCodexAuth(codexHome) : null;
+  const oai = (auth?.idClaims ?? auth?.accessClaims)?.["https://api.openai.com/auth"] || {};
   const config = present ? inspectConfigToml(codexHome) : null;
   let authMode = "none";
   if (auth) {
@@ -97,13 +78,13 @@ export function inspectCodex(codexHome) {
     else authMode = "unknown";
   }
   if (config?.activeCustomBaseUrl && !/openai\.com|azure\.com/i.test(config.activeCustomBaseUrl)) authMode = "relay";
-  const accountId = auth?.raw.tokens?.account_id || auth?.oai.chatgpt_account_id || "";
+  const accountId = auth?.raw.tokens?.account_id || oai.chatgpt_account_id;
   return {
     present,
     home: codexHome,
     authMode,
-    accountHash: accountId ? shortHash(accountId) : "unknown",
-    planType: auth?.oai.chatgpt_plan_type || null,
+    accountHash: shortHash(accountId),
+    planType: oai.chatgpt_plan_type || null,
     provider: config?.effectiveProvider || null,
     customBaseUrl: config?.activeCustomBaseUrl || null,
     model: config?.model || null,
@@ -112,78 +93,25 @@ export function inspectCodex(codexHome) {
 
 /* ------------------------------ 会话记录 ------------------------------ */
 
-export function listRolloutFiles(codexHome) {
-  const out = [];
-  const walk = (dir) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.name.endsWith(".jsonl")) out.push(full);
-    }
-  };
-  walk(path.join(codexHome, "sessions"));
-  walk(path.join(codexHome, "archived_sessions"));
-  return out;
-}
-
-/** 按块读取、逐行产出 Buffer：会话记录可达数百 MB，整读会撞上 V8 单串上限。 */
-function* readLineBuffers(filePath, chunkSize = 4 << 20) {
-  const fd = openSync(filePath, "r");
-  try {
-    const buf = Buffer.allocUnsafe(chunkSize);
-    let carry = [];
-    let n;
-    while ((n = readSync(fd, buf, 0, chunkSize, null)) > 0) {
-      let start = 0;
-      let idx;
-      while ((idx = buf.indexOf(10, start)) !== -1 && idx < n) {
-        const piece = buf.subarray(start, idx);
-        if (carry.length) {
-          yield Buffer.concat([...carry, piece]);
-          carry = [];
-        } else yield piece;
-        start = idx + 1;
-      }
-      if (start < n) carry.push(Buffer.from(buf.subarray(start, n)));
-    }
-    if (carry.length) yield Buffer.concat(carry);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 const SYSTEM_EVENT_KINDS = new Set(["error", "warning", "stream_error", "model_rerouted", "background_event"]);
-const HEAD_TYPE = /"type":"(\w+)"/;
-const HEAD_PAYLOAD_TYPE = /"payload":\{"type":"(\w+)"/;
-const HEAD_TS = /"timestamp":"([^"]+)"/;
 
-/** 解析单个会话：账号哈希、时间范围、用过的模型、周额度快照、客户端风控警告（系统事件）与疑似（用户粘贴）。 */
+/** 解析单个会话：账号哈希、时间范围、每轮用的模型、周额度快照、客户端风控警告（系统事件）与疑似（用户粘贴）。 */
 export function parseRolloutFile(filePath) {
   let accountHash = "unknown";
   let firstTs = null;
   let lastTs = null;
   let model = null;
-  const models = {};
+  const modelTurns = [];
   const quota = [];
   const flagHits = [];
   const suspectedHits = [];
   try {
     for (const lineBuf of readLineBuffers(filePath)) {
-      if (!lineBuf.length) continue;
-      const head = lineBuf.toString("utf8", 0, Math.min(320, lineBuf.length));
-      const ts = Date.parse(head.match(HEAD_TS)?.[1] || "") || null;
+      const { head, ts, type, payloadType } = readLineHead(lineBuf);
       if (ts) {
         firstTs = firstTs === null ? ts : Math.min(firstTs, ts);
         lastTs = lastTs === null ? ts : Math.max(lastTs, ts);
       }
-      const type = head.match(HEAD_TYPE)?.[1];
-      const payloadType = head.match(HEAD_PAYLOAD_TYPE)?.[1];
       const isSystemEvent = type === "event_msg" && SYSTEM_EVENT_KINDS.has(payloadType);
       const isUserText = type === "response_item" && head.includes('"role":"user"');
       const isTokenCount = type === "event_msg" && payloadType === "token_count";
@@ -200,14 +128,16 @@ export function parseRolloutFile(filePath) {
         continue;
       }
       if (suspicious) {
-        // 先脱敏再截断：截断点落在令牌中间时，残片不再匹配脱敏规则
-        const text = redactText(JSON.stringify(obj.payload)).slice(0, 300);
+        const text = redactExcerpt(JSON.stringify(obj.payload));
         (isSystemEvent ? flagHits : suspectedHits).push({ ts: obj.timestamp || null, kind: isSystemEvent ? payloadType : "user_text", text });
       }
-      if (type === "session_meta" && obj.payload?.creator_account_id) accountHash = shortHash(obj.payload.creator_account_id);
-      else if (type === "turn_context" && obj.payload?.model) {
+      if (type === "session_meta" && obj.payload?.creator_account_id) {
+        // 登录信息只覆盖当前账号；--account 选中别的账号时，它的原始 ID 只在这里出现。
+        registerSecret(obj.payload.creator_account_id);
+        accountHash = shortHash(obj.payload.creator_account_id);
+      } else if (type === "turn_context" && obj.payload?.model) {
         model = obj.payload.model;
-        models[model] = (models[model] || 0) + 1;
+        modelTurns.push({ ts, model });
       } else if (isTokenCount) {
         const snapshot = weeklyQuotaSnapshot(obj.payload, model);
         if (snapshot) quota.push({ ts, ...snapshot });
@@ -217,7 +147,7 @@ export function parseRolloutFile(filePath) {
     // 文件在扫描期间被归档移动或被占用：跳过这一个会话
     return null;
   }
-  return { filePath, accountHash, firstTs, lastTs, models, quota, flagHits, suspectedHits };
+  return { filePath, accountHash, firstTs, lastTs, modelTurns, quota, flagHits, suspectedHits };
 }
 
 /** E5：从 token_count 事件取周额度窗口（window_minutes = 10080）的快照；本机消耗 = 未命中缓存的输入词元 + 输出词元。 */
@@ -244,41 +174,66 @@ export function loadSessions(codexHome) {
 
 /* ------------------------------ 额度线索（E5） ------------------------------ */
 
+const QUOTA_CAVEATS = [
+  "本机消耗只统计这个 CODEX_HOME 的会话：其他设备、云端任务，以及与 ChatGPT 共享的用量，都会表现为“本机未记录”。",
+  "不同模型、推理档位与缓存比例的计费权重不同，未加权的词元只能粗略对照额度。",
+  "跨套餐的窗口不做判断；每个套餐至少要有 3 个可用窗口才建立基线。",
+  "“无法解释的上涨”是线索，不是共享使用的证据；要先排除用户自己的其他用量。",
+];
+const WINDOW_JITTER_SECONDS = 3600;
+/** 能转成日期的毫秒时间戳：缺失、非数字或超出 Date 范围的值都不行。 */
+const isEpochMs = (ms) => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
+
+/** 同一个周窗口的 resets_at 有秒级抖动：按离窗口锚点的距离归并，不按整点取整。窗口与窗口内的快照都按时间排列。 */
+function groupByWindow(events) {
+  const windows = [];
+  for (const e of [...events].sort((a, b) => a.resetsAt - b.resetsAt)) {
+    const current = windows.at(-1);
+    if (current && e.resetsAt - current[0].resetsAt <= WINDOW_JITTER_SECONDS) current.push(e);
+    else windows.push([e]);
+  }
+  for (const w of windows) w.sort((a, b) => a.ts - b.ts);
+  return windows.sort((a, b) => a[0].ts - b[0].ts);
+}
+
 /**
  * E5：按账号、按周额度窗口比较“额度上涨”与“本机记录到的消耗”。
- * - 只用 window_minutes = 10080 的周窗口；同一时间戳的重复快照去重；
+ * - 只用 window_minutes = 10080 的周窗口；同一时间戳的重复快照去重；缺时间或重置时间的快照不用；
  * - 每个套餐单独建基线（至少 3 个单一套餐、本机消耗 >= 2M 词元的窗口）；跨套餐窗口不判断；
  * - 上涨 >= 10 个百分点且超过本机消耗可解释量 3 倍时，记为“无法解释的上涨”。
  * 这是线索，不是归因：不计入证据层判决，也不自动升级为共享风险（F10 只认用户自报）。
  */
 export function analyzeQuota(sessions, accountHash) {
+  if (!accountHash || accountHash === "unknown") {
+    return {
+      windows: [],
+      baselinePercentPerMtokByPlan: {},
+      unexplained: [],
+      planTimeline: [],
+      caveats: [...QUOTA_CAVEATS, "登录信息里没有账号 ID，周额度无法归属到账号，所以没有统计。"],
+    };
+  }
   const seen = new Set();
   const events = sessions
     .filter((s) => s.accountHash === accountHash)
     .flatMap((s) => s.quota)
-    .filter((q) => q.ts && typeof q.usedPercent === "number" && q.windowMinutes === 10080)
+    .filter((q) => isEpochMs(q.ts) && typeof q.resetsAt === "number" && isEpochMs(q.resetsAt * 1000) && Number.isFinite(q.usedPercent) && q.windowMinutes === 10080)
     .sort((a, b) => a.ts - b.ts)
     .filter((q) => {
-      const k = `${q.ts}|${q.usedPercent}|${q.localTokens}`;
+      const k = `${q.ts}|${q.planType ?? ""}|${q.resetsAt}|${q.usedPercent}|${q.localTokens}`;
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
     });
-  const windows = new Map();
-  for (const e of events) {
-    const key = `${Math.round((e.resetsAt || 0) / 3600)}`;
-    if (!windows.has(key)) windows.set(key, []);
-    windows.get(key).push(e);
-  }
   const rows = [];
-  for (const [, evs] of windows) {
+  for (const evs of groupByWindow(events)) {
     const first = evs[0];
     const last = evs[evs.length - 1];
     const plans = [...new Set(evs.map((e) => e.planType).filter(Boolean))];
     const rise = Math.max(0, Math.max(...evs.map((e) => e.usedPercent)) - first.usedPercent);
     const localMtok = evs.slice(1).reduce((s, e) => s + e.localTokens, 0) / 1e6;
     rows.push({
-      windowResetsAt: first.resetsAt ? new Date(first.resetsAt * 1000).toISOString() : null,
+      windowResetsAt: new Date(first.resetsAt * 1000).toISOString(),
       from: new Date(first.ts).toISOString(),
       to: new Date(last.ts).toISOString(),
       planTypes: plans,
@@ -313,12 +268,7 @@ export function analyzeQuota(sessions, accountHash) {
     baselinePercentPerMtokByPlan: baselines,
     unexplained: rows.filter((r) => r.unexplainedRise),
     planTimeline,
-    caveats: [
-      "本机消耗只统计这个 CODEX_HOME 的会话：其他设备、云端任务，以及与 ChatGPT 共享的用量，都会表现为“本机未记录”。",
-      "不同模型、推理档位与缓存比例的计费权重不同，未加权的词元只能粗略对照额度。",
-      "跨套餐的窗口不做判断；每个套餐至少要有 3 个可用窗口才建立基线。",
-      "“无法解释的上涨”是线索，不是共享使用的证据；要先排除用户自己的其他用量。",
-    ],
+    caveats: QUOTA_CAVEATS,
   };
 }
 
@@ -339,7 +289,7 @@ const LOG_SCAN_PARAMS = LOG_EVENTS.flatMap(({ event }) => [`%app-server event: $
 
 /**
  * E1：日志行不带会话编号，用“日志时间窗口内活跃的会话属于哪些账号”来归属：
- * 只有窗口内活跃会话全部属于当前账号时，事件才算当前账号的。
+ * 只有窗口内活跃会话全部属于当前账号时，事件才算当前账号的。账号未知时不归属：两个“未知”不代表同一个账号。
  */
 export async function scanLogDatabases(codexHome, sessions, accountHash) {
   let DatabaseSync;
@@ -368,7 +318,7 @@ export async function scanLogDatabases(codexHome, sessions, accountHash) {
         events: Object.fromEntries(LOG_EVENTS.map(({ event }, i) => [event, r[`e${i}`] ?? 0])),
         policyErrors: r.policy ?? 0,
         capacityErrors: r.capacity ?? 0,
-        attribution: !active.size ? "UNATTRIBUTED_NO_SESSIONS" : active.size === 1 && active.has(accountHash) ? "CURRENT_ACCOUNT" : "UNATTRIBUTED_MIXED_ACCOUNTS",
+        attribution: !active.size ? "UNATTRIBUTED_NO_SESSIONS" : accountHash === "unknown" ? "UNATTRIBUTED_UNKNOWN_ACCOUNT" : active.size === 1 && active.has(accountHash) ? "CURRENT_ACCOUNT" : "UNATTRIBUTED_MIXED_ACCOUNTS",
         activeAccountCount: active.size,
       });
     } catch (err) {
@@ -389,7 +339,10 @@ export function assessCodexEvidence({ logs, sessionHits, suspectedHits, probe })
     if (d.policyErrors > 0) found.push(`${d.policyErrors} 条网络安全策略错误或标记警告`);
     if (found.length) {
       if (d.attribution === "CURRENT_ACCOUNT") confirmed.push(...found.map((f) => `${d.name}: ${f}`));
-      else notes.push(`${d.name}: ${found.join("；")}——目录级事件，日志窗口内有 ${d.activeAccountCount} 个账号活跃，无法归属到当前账号`);
+      else {
+        const why = d.attribution === "UNATTRIBUTED_UNKNOWN_ACCOUNT" ? "登录信息里没有账号 ID" : `日志窗口内有 ${d.activeAccountCount} 个账号活跃`;
+        notes.push(`${d.name}: ${found.join("；")}——目录级事件，${why}，无法归属到当前账号`);
+      }
     }
     if (d.capacityErrors > 0) notes.push(`${d.name}: ${d.capacityErrors} 条容量不足/过载错误（服务端拥堵，不是账号标记）`);
   }
@@ -421,12 +374,13 @@ export function assessCodexEvidence({ logs, sessionHits, suspectedHits, probe })
   };
 }
 
-/** 近 14 天所选账号最常用的模型（探针默认对象）。 */
+/** 近 14 天所选账号最常用的模型（探针默认对象）。按轮次的时间算，不按会话：长会话里的旧轮次不计。 */
 export function pickProbeModels(sessions, accountHash, fallback, now = Date.now()) {
+  if (!accountHash || accountHash === "unknown") return fallback ? [fallback] : [];
   const counts = {};
   for (const s of sessions) {
-    if (s.accountHash !== accountHash || !s.lastTs || s.lastTs < now - 14 * DAY_MS) continue;
-    for (const [m, n] of Object.entries(s.models)) counts[m] = (counts[m] || 0) + n;
+    if (s.accountHash !== accountHash) continue;
+    for (const t of s.modelTurns) if (t.ts >= now - 14 * DAY_MS) counts[t.model] = (counts[t.model] || 0) + 1;
   }
   const list = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([m]) => m).slice(0, 3);
   if (!list.length && fallback) list.push(fallback);
@@ -435,103 +389,15 @@ export function pickProbeModels(sessions, accountHash, fallback, now = Date.now(
 
 /* ------------------------------ 探针 ------------------------------ */
 
-function invokeCodex({ args, promptText, cwd, codexHome, timeoutMs }) {
-  return new Promise((resolve) => {
-    const started = Date.now();
-    const env = { ...process.env, CODEX_HOME: codexHome };
-    const child =
-      process.platform === "win32"
-        ? spawn("cmd.exe", ["/d", "/s", "/c", "codex", ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
-        : spawn("codex", args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let settled = false;
-    let hardStop = null;
-    const done = (code, errText) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(hardStop);
-      resolve({ code, timedOut, elapsedMs: Date.now() - started, stdout, stderr: errText ?? stderr });
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child);
-      // 杀进程树失败时孙进程仍握着管道，close 不会来；到点强制收尾
-      hardStop = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
-        done(-1);
-      }, 5000);
-    }, timeoutMs);
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (c) => (stdout += c));
-    child.stderr.on("data", (c) => (stderr += c));
-    child.stdin.on("error", () => {});
-    child.stdin.end(promptText, "utf8");
-    child.on("error", (err) => done(-1, err.message));
-    child.on("close", (code) => done(code));
-  });
-}
-
-/** 解析 `codex exec --json`：分流在这里表现为 item.completed / error，文本 "model rerouted: a -> b (reason)"。 */
-export function parseExecJsonl(stdout) {
-  const r = { threadId: null, usage: null, lastAgentText: "", errors: [], reroutes: [], cyberSignals: [] };
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    let ev;
-    try {
-      ev = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (ev.type === "thread.started") r.threadId = ev.thread_id || r.threadId;
-    else if (ev.type === "turn.completed") r.usage = ev.usage || r.usage;
-    else if (ev.type === "turn.failed") r.errors.push(ev.error?.message || "turn.failed");
-    else if (ev.type === "error") r.errors.push(ev.message || "error");
-    else if (ev.type === "item.completed" && ev.item) {
-      const it = ev.item;
-      if (it.type === "agent_message" && typeof it.text === "string") r.lastAgentText = it.text;
-      else if (it.type === "error") {
-        const m = (it.message || "").match(REROUTE_PATTERN);
-        if (m) r.reroutes.push({ from: m[1], to: m[2], reason: m[3] });
-        else r.errors.push(it.message || "");
-      }
-    }
-  }
-  for (const msg of r.errors) if (CYBER_PATTERN.test(msg) || FLAG_WARNING_PATTERN.test(msg)) r.cyberSignals.push(redactText(msg).slice(0, 300));
-  return r;
-}
-
-/** 让探针不受用户本地配置、规则、工具与记忆影响，并固定走官方通道。 */
-export function isolatedExecArgs({ model, workDir }) {
-  const args = ["exec", "--json", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"];
-  for (const f of ["shell_tool", "unified_exec", "apps", "browser_use", "computer_use", "memories"]) args.push("--disable", f);
-  args.push("-c", "model_provider=openai", "-c", "web_search=disabled", "-m", model, "-c", "model_reasoning_effort=low", "-C", workDir, "-");
-  return args;
-}
-
 /** E3：每个模型 1 次极短请求，只看有没有分流与网络安全信号。 */
-export async function runRerouteProbe({ model, codexHome, timeoutMs = 180000 }) {
-  const workDir = mkdtempSync(path.join(os.tmpdir(), "ai-model-check-probe-"));
-  try {
-    const res = await invokeCodex({ args: isolatedExecArgs({ model, workDir }), promptText: "Reply with exactly the word OK and nothing else.", cwd: workDir, codexHome, timeoutMs });
-    const parsed = parseExecJsonl(res.stdout);
-    const rollout = parsed.threadId ? listRolloutFiles(codexHome).find((f) => path.basename(f).includes(parsed.threadId)) : null;
-    if (rollout) {
-      try {
-        unlinkSync(rollout);
-      } catch {
-        // --ephemeral 可能已跳过落盘
-      }
-    }
-    let error = null;
-    if (res.timedOut) error = `超时 ${Math.round(timeoutMs / 1000)}s`;
-    else if (!(res.code === 0 && parsed.usage)) error = redactText(parsed.errors.join("; ") || res.stderr.trim() || `退出码 ${res.code}`).slice(0, 300);
-    return { model, ok: !error, error, elapsedMs: res.elapsedMs, reroutes: parsed.reroutes, cyberSignals: parsed.cyberSignals };
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
+export async function runRerouteProbe({ model, codexHome }) {
+  const r = await runSingleProbe({
+    prompt: "Reply with exactly the word OK and nothing else.",
+    model,
+    effort: "low",
+    codexHome,
+    timeoutMs: 180000,
+    redactOpts: REDACT_OPTS,
+  });
+  return { model, ok: r.ok, error: r.error, elapsedMs: r.elapsedMs, reroutes: r.reroutes, cyberSignals: r.cyberSignals };
 }

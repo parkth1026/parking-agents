@@ -122,9 +122,9 @@ beforeEach(() => {
 });
 
 describe("Slice 1: Named Presets Engine (Built-in + Custom CRUD & Deduplicated Apply — AC-1)", () => {
-  test("AC-1a: lists curated built-in presets with verified repo skills while preserving catalog 4 suites & 6 categories", () => {
+  test("AC-1a: lists curated built-in presets with verified repo skills while preserving catalog 5 suites & 6 categories", () => {
     const catalogRaw = JSON.parse(readFileSync(join(repoRoot, "config", "catalog.json"), "utf8"));
-    assert.equal(catalogRaw.suites.length, 4, "suites count must remain 4");
+    assert.equal(catalogRaw.suites.length, 5, "suites count must remain 5");
     assert.equal(catalogRaw.categories.length, 6, "categories count must remain 6");
 
     const repoSkillNames = new Set(discoverRepoSkills().map((s) => s.name));

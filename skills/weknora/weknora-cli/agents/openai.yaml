@@ -1,0 +1,7 @@
+interface:
+  display_name: "weknora-cli"
+  short_description: "WeKnora Wiki、治理、原始 API 与跨领域编排"
+  default_prompt: "使用 $weknora-cli 操作 WeKnora Wiki、执行治理动作或调用原始 API。"
+
+policy:
+  allow_implicit_invocation: true

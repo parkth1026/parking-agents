@@ -109,6 +109,7 @@ try {
     ["react-doctor", ["react-doctor", "react-doctor"]],
     ["anti-ai-writing-kit-zh", ["anti-ai-writing-kit-zh", "anti-ai-writing-kit-zh"]],
     ["ssh-easy-link", ["ssh-easy-link", "ssh-easy-link"]],
+    ["weknora-shared", ["weknora", "weknora-shared"]],
   ];
   for (const [installName, segments] of thirdPartyChecks) {
     const dir = join(target, installName);

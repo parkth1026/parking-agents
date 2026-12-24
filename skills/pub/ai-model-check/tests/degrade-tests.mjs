@@ -3,12 +3,14 @@
 // 惯例：check() 计数器 + execFileSync 黑盒调用脚本；会话夹具在临时目录现场生成。
 // 断言 ↔ 验收条件（references/design.md）映射：AC-1、AC-8、AC-11 至 AC-15、AC-23、AC-24。
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { maskIp, parseExecJsonl, parseRolloutFile, redactText } from "../scripts/degrade/lib-common.mjs";
+import { parseRolloutFile } from "../scripts/degrade/lib-common.mjs";
+import { parseExecJsonl, readLineBuffers } from "../scripts/shared/lib-codex-io.mjs";
+import { maskIp, redactText } from "../scripts/shared/lib-common.mjs";
 import { judgePaired, mcnemarExact, newcombePairedDiff, pairedLogRatioCI, tQuantile, wilsonInterval } from "../scripts/degrade/lib-stats.mjs";
 import {
   buildCanonicalCandyProbe,
@@ -129,12 +131,12 @@ const flaggedHome = makeHome("flagged", {
 });
 const cleanHome = makeHome("clean", { sessions: [] });
 
-/** 跑 CLI。cwd 与 env 可以改：默认路径用例要把工作目录和家目录都指到临时目录，不碰本机真实的 ~/.ai-model-check。 */
+/** 跑 CLI。给了 env 就整体替换环境，调用方删掉的变量不会被补回来。cwd 与 env 可以改：默认路径用例要把工作目录和家目录都指到临时目录，不碰本机真实的 ~/.ai-model-check。 */
 function runNode(script, args, home, expectStatus = 0, { cwd, env } = {}) {
   try {
-    const out = execFileSync(process.execPath, ["--no-warnings", script, ...args], {
+    const out = execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning", script, ...args], {
       cwd,
-      env: { ...process.env, ...env, CODEX_HOME: home, IPAPI_KEY: "" },
+      env: { ...(env ?? process.env), CODEX_HOME: home, IPAPI_KEY: "" },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -211,14 +213,7 @@ check("AC-8 脱敏：IPv4/IPv6/邮箱/令牌被打码，版本号、时间戳、
 
 check("AC-8 maskIp 本身打码（不依赖最终脱敏兜底）：IPv4 留前 3 段，压缩写法 IPv6 先展开", maskIp("203.0.113.57") === "203.0.113.*" && maskIp("2001:db8::1") === "2001:db8:0::*" && maskIp("2001:db8:85a3:0:0:8a2e:370:7334") === "2001:db8:85a3::*");
 
-check("AC-8 会话警告先脱敏再截断：截断点落在令牌中间时不留残片", (() => {
-  const file = path.join(TMP, "rollout-truncate.jsonl");
-  const jwt = `eyJ${"a".repeat(40)}.eyJ${"b".repeat(400)}.sig`;
-  const line = { timestamp: at(END), type: "event_msg", payload: { type: "warning", message: `${"x".repeat(200)} flagged for potentially high-risk cyber activity ${jwt}` } };
-  writeFileSync(file, JSON.stringify(line) + "\n");
-  const hit = parseRolloutFile(file).flagHits[0];
-  return hit && !hit.text.includes("eyJ") && !hit.text.includes("bbbbbbbbbb");
-})());
+check("AC-8 URL 凭据被替换，回环地址也打码（degrade 不需要看代理指向）", redactText(`proxy ${["http://bob", "pwsecret123@localhost:7890"].join(":")} via 127.0.0.1`) === "proxy http://<cred>@localhost:7890 via 127.0.0.*");
 
 check("AC-12 会话解析跨读块边界：超过 4MB 的单行之后的事件仍被解析", (() => {
   const file = path.join(TMP, "rollout-bigline.jsonl");
@@ -226,8 +221,15 @@ check("AC-12 会话解析跨读块边界：超过 4MB 的单行之后的事件�
   const big = { timestamp: at(END - DAY + 1000), type: "response_item", payload: { type: "function_call_output", output: "z".repeat(5 << 20) } };
   writeFileSync(file, [lines[0], lines[1], big, lines[2], lines[3]].map((l) => JSON.stringify(l)).join("\n") + "\n");
   const r = parseRolloutFile(file);
-  return r.steps.length === 2 && r.steps[1].reasoningTokens === 700 && r.quota.length === 2;
+  return r.steps.length === 2 && r.steps[1].reasoningTokens === 700;
 })());
+check("降智解析结果只含本模块用到的字段，不带额度快照与风控命中", ["quota", "flagHits", "suspectedHits"].every((k) => !(k in parseRolloutFile(path.join(flaggedHome, "sessions", "2026", "12", "01", "rollout-fixture-000.jsonl")))));
+check("逐行读取：先取完全部行再使用，内容不被后续读块覆盖", () => {
+  const file = path.join(TMP, "lines.txt");
+  const expected = Array.from({ length: 50 }, (_, i) => `line-${i}-${"x".repeat(i)}`);
+  writeFileSync(file, expected.join("\n"));
+  return [...readLineBuffers(file, 64)].map(String).join("\n") === expected.join("\n");
+});
 
 /* ---------------- 4. history 与默认路径 ---------------- */
 
@@ -277,6 +279,27 @@ writeFileSync(path.join(stateC, "calibration", `${acct}-gpt-6.1-sol-high-vs-medi
 check("AC-14 取最新的匹配标定；准确率尺子合格才给正式判决", formalGate(loadCalibration(stateC, acct, "gpt-6.1-sol", "high")).formal === true);
 const gated = runNode(DEGRADE, ["sentinel", "--state-dir", path.join(TMP, "state-none"), "--items", "2"], cleanHome, 3);
 check("AC-14 sentinel 计划中标明本次是否为正式判决", gated.out.includes('"formal": false'));
+
+/** 假 codex：放在 PATH 最前面，读完提示词后按 FAKE_CODEX_STREAM 原样输出，不联网。 */
+function fakeCodexEnv(base, events) {
+  const bin = path.join(TMP, "fake-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "fake-codex.mjs"), 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(process.env.FAKE_CODEX_STREAM));\n');
+  writeFileSync(path.join(bin, "codex.cmd"), `@"${process.execPath}" "%~dp0fake-codex.mjs"\r\n`);
+  writeFileSync(path.join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/fake-codex.mjs"\n`, { mode: 0o755 });
+  const pathKey = Object.keys(base).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  return { ...base, [pathKey]: `${bin}${path.delimiter}${base[pathKey] ?? ""}`, FAKE_CODEX_STREAM: events.map((e) => JSON.stringify(e)).join("\n") };
+}
+const turn = (text, extra = []) => [{ type: "thread.started", thread_id: "t-fake" }, ...extra, { type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5, reasoning_output_tokens: 42 } }];
+const liveSentinel = (name, events) =>
+  JSON.parse(runNode(DEGRADE, ["sentinel", "--items", "1", "--confirm-quota", "--json", "--out", path.join(TMP, `${name}.json`), "--state-dir", path.join(TMP, `state-${name}`)], cleanHome, 0, { cwd: TMP, env: fakeCodexEnv(process.env, events) }).out).record.results[0];
+check("AC-15 确认额度后的探针链路（假 codex）：读出答案与推理词元", () => { const r = liveSentinel("live-ok", turn('{"answer": 7}')); return r.ok && r.answer === 7 && r.reasoningTokens === 42 && r.invalidReason === null; });
+check("AC-15 调用了工具的样本判无效（假 codex）", () => { const r = liveSentinel("live-tool", turn('{"answer": 7}', [{ type: "item.completed", item: { type: "command_execution" } }])); return r.toolCalls === 1 && r.correct === null && /工具/.test(r.invalidReason); });
+
+// 安装目录是链接到源的 junction / symlink 时，入口判断必须认得出自己，不能静默退出 0。
+cpSync(path.join(ROOT, "scripts"), path.join(TMP, "copy", "scripts"), { recursive: true });
+symlinkSync(path.join(TMP, "copy"), path.join(TMP, "linked"), "junction");
+check("经 junction 调用正常执行", () => JSON.parse(runNode(path.join(TMP, "linked", "scripts", "degrade", "degrade-check.mjs"), ["history", "--json", "--out", path.join(TMP, "linked.json"), "--state-dir", stateA], flaggedHome).out).groups.length === hist.groups.length);
 
 rmSync(TMP, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

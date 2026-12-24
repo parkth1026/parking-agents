@@ -9,20 +9,11 @@
 
 import path from "node:path";
 import { readFileSync } from "node:fs";
-import {
-  appendJsonl,
-  DAY_MS,
-  finishReport,
-  maskIp,
-  parseArgs,
-  quotaGate,
-  readJsonl,
-  resolveStateDir,
-  runIfMain,
-} from "./lib-common.mjs";
+import { DAY_MS, maskIp, parseArgs, readJsonl, resolveCodexHome, resolveStateDir, runIfMain } from "../shared/lib-common.mjs";
+import { appendJsonl, finishReport, quotaGate } from "./lib-common.mjs";
 import { httpsGet, lookupFakeIp, probeExits, readProxyEnv, resolveProxy } from "./lib-net.mjs";
 import { inspectBinaries, inspectClaude, inspectGoogle, readDns, readLocale, readSystemProxy } from "./lib-local.mjs";
-import { analyzeQuota, assessCodexEvidence, inspectCodex, loadSessions, pickProbeModels, resolveCodexHome, runRerouteProbe, scanLogDatabases } from "./lib-codex.mjs";
+import { analyzeQuota, assessCodexEvidence, inspectCodex, loadSessions, pickProbeModels, runRerouteProbe, scanLogDatabases } from "./lib-codex.mjs";
 import { assessVendor, detectExitSplit, historyEntry, normalizeReputation, VENDORS } from "./lib-risk.mjs";
 
 const SPEC = {
@@ -59,7 +50,7 @@ claude.ai、api.anthropic.com 请求 /cdn-cgi/trace（Cloudflare 回显真实出
   --billing-country XX      订阅账单国家（ISO 两位代码，用户自报）
   --codex-home <dir>        目标 CODEX_HOME（默认 $CODEX_HOME 或 ~/.codex）
   --account <hash|current>  Codex 官方证据与 E5 额度线索归属的账号（8 位哈希，可取自身份核对 list 的账号标签）；
-                            默认当前登录账号。--probe 只能用登录账号发请求，不能与它同时使用
+                            默认当前登录账号。--probe 只能用登录账号发请求，不能与 <hash> 同时使用（可与 current 同用）
   --home <dir>              读取 Claude / Google 配置用的用户目录（默认本机用户目录）
   --state-dir <dir>         出口历史目录（默认 ~/.ai-model-check，环境变量 AI_MODEL_CHECK_STATE）
   --out <file>              报告 JSON 路径（默认 artifacts/ai-model-check/<时间>/env.json）
@@ -100,6 +91,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     console.log(HELP);
     return 0;
   }
+  if (opts._.length) throw new Error(`不接受位置参数：${opts._.join(" ")}。选项要带 --，例如 --offline；用 --help 看全部选项`);
   const vendors = opts.platforms?.length ? [...new Set(vendorList(opts.platforms, "--platforms"))] : Object.keys(VENDORS);
   const pooled = !opts.pooled ? null : opts.pooled.length === 1 && opts.pooled[0] === "none" ? new Set() : new Set(vendorList(opts.pooled, "--pooled"));
   if (opts.billingCountry && !/^[A-Za-z]{2}$/.test(opts.billingCountry)) throw new Error("--billing-country 需要 ISO 两位国家代码");
@@ -121,6 +113,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const sessions = vendors.includes("openai") ? loadSessions(codexHome) : [];
   // Codex 官方证据与 E5 额度线索归属的账号：默认当前登录账号，--account 可换成会话记录里的别的账号。
   const accountHash = !opts.account || opts.account === "current" ? codex.accountHash : opts.account;
+  const accountSource = accountHash === codex.accountHash ? "login" : "flag";
+  // 账号 ID 未知时没有“自己的会话”：两个“未知”不代表同一个账号。
+  const mine = accountHash === "unknown" ? [] : sessions.filter((s) => s.accountHash === accountHash);
+  if (accountSource === "flag" && !mine.length) {
+    throw new Error(`这个 codexHome 里没有账号 ${accountHash} 的会话记录。核对 --codex-home，或用身份核对的 list 查看账号标签`);
+  }
 
   // 2. 额度门：放在任何联网动作之前
   let probeModels = null;
@@ -165,7 +163,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let codexAccounts30d = null;
   let quota = null;
   if (vendors.includes("openai") && codex.present) {
-    const mine = sessions.filter((s) => s.accountHash === accountHash);
     let probe = { ran: false };
     if (probeModels) {
       const results = [];
@@ -176,16 +173,21 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     quota = analyzeQuota(sessions, accountHash);
     codexEvidence = {
       accountHash,
-      accountSource: accountHash === codex.accountHash ? "login" : "flag",
+      accountSource,
       ...assessCodexEvidence({ logs, sessionHits: mine.flatMap((s) => s.flagHits), suspectedHits: mine.flatMap((s) => s.suspectedHits), probe }),
       probe,
       sessionFlagHits: mine.flatMap((s) => s.flagHits).slice(0, 20),
       logs,
     };
+    const orphanHits = sessions.filter((s) => s.accountHash === "unknown").reduce((n, s) => n + s.flagHits.length + s.suspectedHits.length, 0);
+    if (orphanHits) codexEvidence.notes.push(`没有账号 ID 的会话里有 ${orphanHits} 条提到风控的记录，无法归属到任何账号，不作为证据`);
     // E5 只是线索：只写进 notes，不进 confirmed，不改判决。
     if (quota.unexplained.length) codexEvidence.notes.push(`E5 线索：${quota.unexplained.length} 个周额度窗口的上涨无法用本机记录解释（不是证据，见 caveats）`);
     const since = Date.now() - 30 * DAY_MS;
-    codexAccounts30d = sessions.length ? new Set(sessions.filter((s) => s.accountHash !== "unknown" && s.lastTs >= since).map((s) => s.accountHash)).size : null;
+    const recent = sessions.filter((s) => s.lastTs >= since);
+    const known = new Set(recent.map((s) => s.accountHash).filter((h) => h !== "unknown"));
+    // 近期会话全都认不出账号时，数量是未知，不是 0。
+    codexAccounts30d = !sessions.length || (recent.length && !known.size) ? null : known.size;
   }
 
   // 6. 出口历史

@@ -8,7 +8,8 @@ import dns from "node:dns";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readJsonSafe, registerSecret, shortHash, urlHost } from "./lib-common.mjs";
+import { readJsonSafe, registerSecret, shortHash } from "../shared/lib-common.mjs";
+import { urlHost } from "./lib-common.mjs";
 
 /* ------------------------------ 系统代理 ------------------------------ */
 

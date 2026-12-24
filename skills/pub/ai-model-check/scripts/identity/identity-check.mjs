@@ -15,11 +15,22 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, release, tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  readJsonSafe,
+  redactExcerpt,
+  registerSecret,
+  resolveCodexHome,
+  runIfMain,
+  safeLog,
+  safeStringify,
+  shortHash,
+  writeJson,
+} from "../shared/lib-common.mjs";
+import { readCodexAuth } from "../shared/lib-codex-io.mjs";
 
 const DEFAULT_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
 const DEFAULT_LMFPD_VERSION = "latest";
@@ -68,26 +79,6 @@ list
 
 export class UsageError extends Error {}
 
-/* ---------------- 脱敏 ---------------- */
-
-const secrets = new Set();
-
-export function registerSecret(value) {
-  if (typeof value === "string" && value.length >= 6) secrets.add(value);
-}
-
-export function redactText(value) {
-  let text = typeof value === "string" ? value : String(value ?? "");
-  for (const secret of secrets) if (text.includes(secret)) text = text.split(secret).join("<redacted>");
-  return text
-    .replace(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "<redacted>")
-    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<redacted>");
-}
-
-const redactDeep = (value) => JSON.parse(redactText(JSON.stringify(value)));
-const safeStringify = (value, space = 2) => redactText(JSON.stringify(value, null, space));
-const shortHash = (value) => createHash("sha256").update(String(value)).digest("hex").slice(0, 8);
-
 /* ---------------- 参数 ---------------- */
 
 export function parseArgs(argv) {
@@ -131,21 +122,6 @@ export function parseSteps(raw, adapter) {
 
 /* ---------------- Codex 账号目录 ---------------- */
 
-export const resolveCodexHome = (custom) => custom || process.env.CODEX_HOME || path.join(homedir(), ".codex");
-
-export function readJsonSafe(file) {
-  if (!existsSync(file)) return null;
-  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
-}
-
-function decodeJwtPayload(token) {
-  try {
-    const parts = String(token).split(".");
-    if (parts.length !== 3) return null;
-    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-  } catch { return null; }
-}
-
 function inspectConfigToml(home) {
   const file = path.join(home, "config.toml");
   const out = {};
@@ -158,15 +134,12 @@ function inspectConfigToml(home) {
 }
 
 export function loadCodexAccount(home) {
-  const auth = readJsonSafe(path.join(home, "auth.json"));
-  if (!auth?.tokens) throw new UsageError(`目录里没有可读的 auth.json：${home}`);
-  const tokens = auth.tokens;
-  const claims = decodeJwtPayload(tokens.access_token) || {};
+  const auth = readCodexAuth(home);
+  if (!auth?.raw.tokens) throw new UsageError(`目录里没有可读的 auth.json：${home}`);
+  const tokens = auth.raw.tokens;
+  const claims = auth.accessClaims || {};
   const authClaims = claims["https://api.openai.com/auth"] || {};
-  const idClaims = decodeJwtPayload(tokens.id_token) || {};
   const accountId = tokens.account_id || authClaims.chatgpt_account_id || "";
-  for (const value of [tokens.access_token, tokens.refresh_token, tokens.id_token, accountId, idClaims.email, claims.email, auth.OPENAI_API_KEY]) registerSecret(value);
-  for (const org of authClaims.organizations || []) registerSecret(org?.id);
 
   const cache = readJsonSafe(path.join(home, "models_cache.json"));
   const catalog = (cache?.models || [])
@@ -181,7 +154,7 @@ export function loadCodexAccount(home) {
   return {
     home,
     label: accountId ? shortHash(accountId) : shortHash(home),
-    authMode: auth.auth_mode ?? null,
+    authMode: auth.raw.auth_mode ?? null,
     planType: authClaims.chatgpt_plan_type ?? null,
     tokenExpiry: claims.exp ? new Date(claims.exp * 1000).toISOString() : null,
     tokenExpired: claims.exp ? claims.exp * 1000 < Date.now() : null,
@@ -224,12 +197,12 @@ function cmdList(opts) {
   }));
   if (opts.json) { console.log(safeStringify({ adapter: "codex", accounts: rows })); return 0; }
   for (const row of rows) {
-    console.log(`账号 ${row.account}  plan=${row.plan ?? "?"}  token=${row.tokenExpired ? "已过期" : (row.tokenExpiry ?? "未知")}  默认模型=${row.defaultModel ?? "?"}`);
-    console.log(`  目录 ${row.home}`);
-    console.log(`  模型 ${row.models.join(", ") || "(目录里没有 models_cache.json)"}`);
+    safeLog(`账号 ${row.account}  plan=${row.plan ?? "?"}  token=${row.tokenExpired ? "已过期" : (row.tokenExpiry ?? "未知")}  默认模型=${row.defaultModel ?? "?"}`);
+    safeLog(`  目录 ${row.home}`);
+    safeLog(`  模型 ${row.models.join(", ") || "(目录里没有 models_cache.json)"}`);
   }
-  if (!rows.length) console.log("没有发现任何 Codex 账号目录。");
-  console.log("账号标签是 account_id 的 8 位哈希，只用于区分账号。");
+  if (!rows.length) safeLog("没有发现任何 Codex 账号目录。");
+  safeLog("账号标签是 account_id 的 8 位哈希，只用于区分账号。");
   return 0;
 }
 
@@ -287,8 +260,8 @@ export function parseResponse(raw) {
       out.status = json.status ?? null;
       applyUsage(json.usage || {});
       applyOutput(json.output);
-      if (!out.error && out.model === null) out.error = { message: raw.slice(0, 200) };
-    } catch { out.error = { message: raw.slice(0, 200) }; }
+      if (!out.error && out.model === null) out.error = { message: redactExcerpt(raw, 200) };
+    } catch { out.error = { message: redactExcerpt(raw, 200) }; }
     return out;
   }
   for (const line of raw.split(/\r?\n/)) {
@@ -300,7 +273,7 @@ export function parseResponse(raw) {
     const type = event.type || "?";
     if (!out.events.includes(type)) out.events.push(type);
     if (event.safety_buffering !== undefined) out.safetyBuffering = event.safety_buffering;
-    if (type === "error") { out.error = event.error || { message: data.slice(0, 200) }; continue; }
+    if (type === "error") { out.error = event.error || { message: redactExcerpt(data, 200) }; continue; }
     const response = event.response;
     if (!response) continue;
     if (response.model) out.model = response.model;
@@ -442,15 +415,16 @@ async function runFingerprint({ adapter, model, effort, samples, rounds, outDir,
     const outputFile = path.join(outDir, `lmfpd-${model}-round${index}.json`);
     const { args, env } = fingerprintArgs({ adapter, model, effort, samples, outputFile });
     const res = runLmfpd(args, { npx, version, env, timeoutMs: ROUND_TIMEOUT_MS });
+    const raw = readJsonSafe(outputFile);
+    if (raw) writeJson(outputFile, raw); // 中间文件由 lmfpd 写出，错误字段可能回显密钥：原地换成脱敏版
     let summary;
     try { summary = readLmfpdReport(JSON.parse(res.stdout)); } catch { summary = null; }
     if (!summary) {
-      roundSummaries.push({ round: index, error: `lmfpd 退出码 ${res.status}：${(res.stderr || res.stdout || "").slice(0, 300)}` });
+      roundSummaries.push({ round: index, error: `lmfpd 退出码 ${res.status}：${redactExcerpt(res.stderr || res.stdout || "")}` });
       continue;
     }
-    const outputs = readJsonSafe(outputFile)?.outputs || [];
     summary.round = index;
-    summary.perSample = outputs.map((output) => (output?.text ? scoreSingle({ npx, version, output }) : null));
+    summary.perSample = (raw?.outputs || []).map((output) => (output?.text ? scoreSingle({ npx, version, output }) : null));
     roundSummaries.push(summary);
   }
   const perSample = roundSummaries.flatMap((r) => r.perSample || []);
@@ -475,8 +449,8 @@ function confidenceTier(minProbability) {
 }
 
 /**
- * 身份判决只看指纹。有效样本的第一名必须全体一致；判定“被替换”还要求至少一整轮（≥3 个有效样本）
- * 的校准概率 ≥ 0.99。能力差分只用来给 MATCH 挑矛盾，开销差分只作旁证。
+ * 身份判决只看指纹。判定“被替换”要求全部有效样本指向同一个别的谱系的模型，且至少一整轮（≥3 个有效样本）
+ * 的校准概率 ≥ 0.99，即各整轮的最高值。置信等级另按各整轮的最低值分。能力差分只用来给 MATCH 挑矛盾，开销差分只作旁证。
  */
 export function judgeIdentity({ requested, fingerprint, capability, cost, unavailable = false }) {
   const reasons = [];
@@ -494,6 +468,7 @@ export function judgeIdentity({ requested, fingerprint, capability, cost, unavai
   const crossSamples = valid.filter((m) => lineage(m) !== lineage(requested)).length;
   const full = (fingerprint?.rounds || []).filter((r) => !r.error && r.usedOutputs >= SUBSTITUTED_MIN_SAMPLES && r.probability !== null);
   const minProbability = full.length ? Math.min(...full.map((r) => r.probability)) : null;
+  const maxProbability = full.length ? Math.max(...full.map((r) => r.probability)) : null;
   const roundPredictions = full.map((r) => r.prediction);
   let identity = "INCONCLUSIVE";
   let servedBy = null;
@@ -508,7 +483,7 @@ export function judgeIdentity({ requested, fingerprint, capability, cost, unavai
     // 全部有效样本都指向别的谱系
     if (distinct.length === 1) {
       servedBy = distinct[0];
-      if (full.length && minProbability >= SUBSTITUTED_MIN_PROBABILITY) { identity = "SUBSTITUTED"; reasons.push(`${valid.length} 个有效样本的第一名都是 ${servedBy}，整轮校准概率最低 ${minProbability.toFixed(5)}`); }
+      if (full.length && maxProbability >= SUBSTITUTED_MIN_PROBABILITY) { identity = "SUBSTITUTED"; reasons.push(`${valid.length} 个有效样本的第一名都是 ${servedBy}，整轮校准概率最高 ${maxProbability.toFixed(5)}、最低 ${minProbability.toFixed(5)}`); }
       else if (valid.length >= 2) { suspicion = "SUBSTITUTED_SUSPECTED"; reasons.push(`${valid.length} 个有效样本都指向 ${servedBy}，但证据不够正式判定；加 --rounds 复测`); }
       else reasons.push(`唯一的有效样本指向 ${servedBy}，单个样本不能下结论；加 --rounds 复测`);
     } else { servedBy = roundPredictions[0] ?? null; reasons.push(`有效样本指向多个别的模型：${distinct.join(", ")}；加 --rounds 复测`); }
@@ -559,7 +534,9 @@ export function resolveTarget(opts) {
     if (!APIS.includes(opts.api)) throw new UsageError(`--api 只接受：${APIS.join(", ")}`);
     if (!opts.model) throw new UsageError("api 适配器需要 --model <slug>");
     const keyEnv = opts["api-key-env"] || "API_KEY";
-    return { kind: "api", api: opts.api, baseUrl: opts["base-url"], keyEnv, apiKey: process.env[keyEnv] || "", models: [opts.model], label: `${opts.api} ${safeHost(opts["base-url"])}` };
+    const apiKey = process.env[keyEnv] || "";
+    registerSecret(apiKey);
+    return { kind: "api", api: opts.api, baseUrl: opts["base-url"], keyEnv, apiKey, models: [opts.model], label: `${opts.api} ${safeHost(opts["base-url"])}` };
   }
   const account = loadCodexAccount(resolveCodexHome(opts["codex-home"]));
   const requested = opts.model || account.defaultModel;
@@ -612,7 +589,7 @@ async function measureModel({ target, control, model, steps, rounds, samples, ef
     if (declared !== false) {
       for (const [id, probe] of Object.entries(CAPABILITY_PROBES)) {
         const response = await codexRequest({ account: target.account, endpoint: target.endpoint, body: buildBody(model, effort, withAudio(probe)) });
-        probes.push({ id, httpStatus: response.httpStatus, elapsedMs: response.elapsedMs, echoedModel: response.model, text: response.text.slice(0, 200), error: response.error ? { code: response.error.code ?? null, message: response.error.message } : null, verdict: classifyCapability(response, declared) });
+        probes.push({ id, httpStatus: response.httpStatus, elapsedMs: response.elapsedMs, echoedModel: response.model, text: redactExcerpt(response.text, 200), error: response.error ? { code: response.error.code ?? null, message: response.error.message } : null, verdict: classifyCapability(response, declared) });
       }
     }
     const verdicts = probes.map((p) => p.verdict);
@@ -630,7 +607,7 @@ async function measureModel({ target, control, model, steps, rounds, samples, ef
         let response;
         try { response = await codexRequest({ account, endpoint: target.endpoint, body: buildBody(model, costEffort, userText(probe.prompt)) }); }
         catch (error) { response = { httpStatus: 0, elapsedMs: null, reasoningTokens: null, error: { message: String(error.message) } }; }
-        probes.push({ id: probe.id, httpStatus: response.httpStatus, elapsedMs: response.elapsedMs, reasoningTokens: response.reasoningTokens, text: (response.text || "").slice(0, 80), error: response.error ? { code: response.error.code ?? null, message: response.error.message } : null });
+        probes.push({ id: probe.id, httpStatus: response.httpStatus, elapsedMs: response.elapsedMs, reasoningTokens: response.reasoningTokens, text: redactExcerpt(response.text, 80), error: response.error ? { code: response.error.code ?? null, message: response.error.message } : null });
       }
       return probes;
     };
@@ -679,7 +656,8 @@ async function cmdPlanRun(cmd, opts) {
   const version = opts["lmfpd-version"] || DEFAULT_LMFPD_VERSION;
   const plan = buildPlan({ target, control, steps, rounds, samples, effort, costEffort, version });
   if (cmd === "plan" || !opts["confirm-quota"]) {
-    console.log(opts.json ? safeStringify({ mode: "plan", plan }) : renderPlan(plan));
+    if (opts.json) console.log(safeStringify({ mode: "plan", plan }));
+    else safeLog(renderPlan(plan));
     if (cmd === "run") console.error("\n未加 --confirm-quota：只打印计划，没有发出任何请求。");
     return cmd === "run" ? 3 : 0;
   }
@@ -692,9 +670,10 @@ async function cmdPlanRun(cmd, opts) {
   mkdirSync(workDir, { recursive: true });
   const results = [];
   for (const model of target.models) results.push(await measureModel({ target, control, model, steps, rounds, samples, effort, costEffort, outDir: workDir, npx: opts.npx, version }));
-  const report = redactDeep({ schema: "ai-model-check/identity@1", generatedAt: new Date().toISOString(), plan, results });
-  writeFileSync(outFile, safeStringify(report));
-  console.log(opts.json ? safeStringify(report) : `${renderReport(report)}\n\n报告已写入 ${outFile}（中间文件在 ${workDir}）`);
+  const report = { schema: "ai-model-check/identity@1", generatedAt: new Date().toISOString(), plan, results };
+  writeJson(outFile, report);
+  if (opts.json) console.log(safeStringify(report));
+  else safeLog(`${renderReport(report)}\n\n报告已写入 ${outFile}（中间文件在 ${workDir}）`);
   return 0;
 }
 
@@ -707,13 +686,4 @@ async function main(argv) {
   throw new UsageError(`未知子命令：${cmd}`);
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
-const ownPath = fileURLToPath(import.meta.url);
-const samePath = invokedPath && (process.platform === "win32" ? invokedPath.toLowerCase() === ownPath.toLowerCase() : invokedPath === ownPath);
-if (samePath) {
-  // 用 exitCode 而不是 process.exit()：Windows 上带着未关闭的网络句柄强退会触发 libuv 断言崩溃。
-  main(process.argv.slice(2)).then(
-    (code) => { process.exitCode = code; },
-    (error) => { console.error(redactText(`${error.constructor.name}: ${error.message}`)); process.exitCode = 1; },
-  );
-}
+runIfMain(import.meta.url, () => main(process.argv.slice(2)));

@@ -202,9 +202,10 @@ marketplace 安装，或 `/plugins install` 加 GitHub URL。工具映射由 `.k
 | in-progress | 5 | 开发中技能 | ✗ |
 | life | 1 | 生活类（shopping-deep-research） | ✓ |
 | product | 5 | 产品与商业评审、调研 | ✓ |
-| third-party | 46 | 上游同步产物，保持上游目录结构：mattpocock-skills 27、ui-ux-pro-max-skill 7，以及 nuwa-skill、diagram-design、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor、anti-ai-writing-kit-zh、ssh-easy-link 各 1（共 14 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
+| third-party | 48 | 上游同步产物，保持上游目录结构：mattpocock-skills 27、ui-ux-pro-max-skill 7、weknora 2，以及 nuwa-skill、diagram-design、guizang-ppt-skill、playwright-cli、shadcn、modern-web-guidance、humanizer-zh、gh、drawio-mcp、react-doctor、anti-ai-writing-kit-zh、ssh-easy-link 各 1（共 15 个来源，版本见各自 `UPSTREAM.md`，流程见 [同步说明](docs/agents/skill-upstream-sync.md)） | ✓ |
 | pub | 21 | 自有对外发布技能 | ✓ |
 | ue | 7 | Unreal Engine 与 Jenkins 相关 | ✓ |
+| weknora | 1 | WeKnora Wiki、治理、原始 API 与跨领域编排入口（联动官方 `weknora-shared` 与 `weknora-rag-search`） | ✓ |
 | workflow | 15 | aes-* 访谈/工作流家族与通用流程 | ✓ |
 
 **仅用户可调用** = frontmatter 标 `disable-model-invocation: true`，只能由人显式调用；其余模型按 `description` 自行匹配触发。

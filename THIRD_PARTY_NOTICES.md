@@ -35,3 +35,4 @@ Each synchronized upstream skill directory under `skills/third-party/<source>/` 
 | `anti-ai-writing-kit-zh` | `https://github.com/evelynyaxueke/anti-ai-writing-kit-zh` | MIT | Included |
 | `ssh-easy-link` | `https://github.com/parkth1026/ssh-easy-link` | MIT | Included |
 | `guizang-ppt-skill` | `https://github.com/op7418/guizang-ppt-skill` | AGPL-3.0 | **Excluded** (`config/public-release.json`) |
+| `weknora` | `https://github.com/Tencent/WeKnora` | MIT | Included |

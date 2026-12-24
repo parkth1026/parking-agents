@@ -20,8 +20,9 @@
 - **一个技能、三个模块**（2026-12-24 合并）：三个模块各保留独立脚本与 schema，可以单跑，互不替代。每个模块的盲区在 `SKILL.md` 指向兄弟模块：环境体检看不到静默替换，交给身份核对；身份核对看不出同一个模型变笨，交给降智检测；降智检测分不清换模与同模型降级，先用身份核对排除换模。
 - **只保留一个环境扫描器**：原降智检测技能的“模块一”与原环境体检技能重复覆盖 Codex 证据与风险因子。合并后环境扫描只由 env 模块负责，原模块一的独立扫描脚本不迁移；它独有的 E5 周额度线索并入 env。
 - **E5 只作线索**：用量随模型、任务变化，ChatGPT 与 Codex 的用量也可能共享；只靠本地记录到的、未加权的词元，无法重建计费。E5 只报告“本地数据无法解释的周额度上涨”，按套餐分别建基线，跨套餐的窗口不判断；只写进 `codexEvidence.notes`，不进证据层判决，也不自动升级为共享风险（F10 只认用户自报）。
-- **`--account` 与 `--probe` 互斥**：探针经 `--codex-home` 的登录态发请求，结果只能归属登录账号。指定别的账号时探针结论会被错挂到那个账号上，所以两者同时出现时直接报错；要探针别的账号，把 `--codex-home` 指向它。
-- **两份公共层并存**：degrade 与 env 各有一份 `lib-common.mjs`，脱敏规则不同。env 保留回环与私网地址，便于判断代理是否指向本机；degrade 一律打码。两份都已被回归测试锁定，强行统一会改变已验收的输出，所以保持分立。中位数由 env 跨目录引用 degrade 的 `lib-stats.mjs`，保证只有一处定义。
+- **`--account <哈希>` 与 `--probe` 互斥**：探针经 `--codex-home` 的登录态发请求，结果只能归属登录账号。指定别的账号时探针结论会被错挂到那个账号上，所以两者同时出现时直接报错；要探针别的账号，把 `--codex-home` 指向它。`--account current` 选的就是登录账号，明确允许与 `--probe` 同用。
+- **一份共享层，三个独立 CLI**：脱敏、参数解析、落盘、额度门与 CLI 入口只在 `scripts/shared/lib-common.mjs` 定义，Codex 登录信息、会话读取与 `codex exec` 只在 `scripts/shared/lib-codex-io.mjs` 定义。原先三份脱敏规则各有缺口，修一处漏两处。唯一的差异是开关 `preserveLocal`：env 保留回环与私网地址，便于判断代理是否指向本机；identity 与 degrade 一律打码。identity 的参数解析保留自己的一份，因为它的语法不同（支持 `--key=value`、只收正整数、目录列表不按逗号拆）。中位数由 env 引用 degrade 的 `lib-stats.mjs`。
+- **在用户的工作目录运行**：默认报告路径相对当前工作目录。在已安装的技能目录里运行会留下新文件，安装器会把它当成本地改动而跳过更新与卸载。
 - **统一路径与 schema**：报告写 `artifacts/ai-model-check/<时间>/`，状态写 `~/.ai-model-check`（环境变量 `AI_MODEL_CHECK_STATE`），schema 一律 `ai-model-check/<模块>@N`。合并前的状态目录不再读写：已标定过的账号把 `~/.codex-degrade-check` 整个目录改名为 `~/.ai-model-check`，标定与哨兵基线保留；出口历史从 `~/.ai-env-check/exit-history.jsonl` 拷到新目录即可。
 
 **identity**
@@ -35,7 +36,7 @@
 **env**
 
 - **直接问各家自己的域名**：Node 22.21 之前内置 https 不读代理变量，只问 ipinfo.io 又会被分流规则骗过。改为零依赖代理传输层（HTTP CONNECT / SOCKS5 / SOCKS5h）加各家 `/cdn-cgi/trace`。这是第一方请求、零额度，所以默认开启；第三方信誉查询仍需 `--ip`。
-- **同一因子按厂商 × 登录方式定权重**：机房 IP 对 Claude 订阅是 HIGH，对 Codex 订阅 / Antigravity 是 MEDIUM，对 API Key 只是 LOW；中转模式下网络因子不适用。依据见 `env/evidence.md`。
+- **同一因子按厂商 × 登录方式定权重**：机房 IP 对 Claude 订阅是 HIGH，对 Codex 订阅 / Antigravity 是 MEDIUM，对 API Key 只是 LOW；中转模式下网络因子不适用。依据见 `environment/evidence.md`。
 - **证据与风险分层**：只有 Codex 有能归属到所选账号的官方事件（日志按活跃会话归属，用户粘贴文本只记疑似）。Claude 与 Google 明说“本机无官方事件可读”，不编造证据。关注级别是启发式的，不是概率，也不是降智证据。
 - **Google 地区只做推断**：Google 不走 Cloudflare；只有和 Cloudflare 目标同路由、且各家出口网段一致时才借用其视角，并标注“推断”。实机发现：终端没设代理时，chatgpt.com 和 claude.ai 仍从两个不同网段出去（网关按域名分流），所以“同路由”不等于“同出口”，必须再比网段。
 - **纯命令行，不接无头浏览器**：无头浏览器的配置和用户日常浏览器不同，测出来不代表真实情况；改为报告内人工核对指引。
@@ -63,11 +64,11 @@
 | AC-1 | 共同 | 手动专用双开关齐全：`SKILL.md` `disable-model-invocation: true` 且 `agents/openai.yaml` `allow_implicit_invocation: false` | script |
 | AC-2 | identity | `list` / `plan` 零请求；`run` 未确认额度时退出码 3 且零请求；非法参数早失败 | script |
 | AC-3 | identity | 指纹报告解析正确：判定、校准概率、有效样本数、无效原因 | script |
-| AC-4 | identity | 身份判决规则与疑似/置信：后端以 `model_not_found` 拒绝时判 `MODEL_UNAVAILABLE`；整轮都是请求的模型判 `MATCH`；全部样本指向同一别的谱系且整轮 ≥ 0.99 判 `SUBSTITUTED`；样本不足、分裂、同系列判 `INCONCLUSIVE`；疑似标记只在证据不够或样本分裂时出现且不改判决；置信分级 high / moderate / low / none | script |
+| AC-4 | identity | 身份判决规则与疑似/置信：后端以 `model_not_found` 拒绝时判 `MODEL_UNAVAILABLE`；整轮都是请求的模型判 `MATCH`；全部样本指向同一别的谱系且至少一整轮 ≥ 0.99 判 `SUBSTITUTED`；样本不足、分裂、同系列判 `INCONCLUSIVE`；疑似标记只在证据不够或样本分裂时出现且不改判决；置信分级 high / moderate / low / none | script |
 | AC-5 | identity | 能力差分分类：`audio_too_short` 与正常完成为 `PRESENT`，“not supported”为 `MISSING`，`model_not_found` 为 `MODEL_UNAVAILABLE`，请求体错误为 `REQUEST_INVALID`，401 为 `AUTH_FAILED`；目录不声明音频时 `NOT_APPLICABLE` 且不发请求 | script |
 | AC-6 | identity | `MATCH` 且 `MISSING` 且目录声明支持时记冲突；目录未声明时不记 | script |
 | AC-7 | identity | 开销差分口径：只在有对照时给比值与判决，比值落在 `[0.75, 1/0.75]` 内记相近，缺失词元不按 0 计 | script |
-| AC-8 | 共同 | 所有模块报告 / 终端 / 状态文件统一脱敏，不含令牌、邮箱、原始账号 ID、完整出口 IP；账号只显示 8 位哈希，出口历史只存地区与前缀哈希 | script |
+| AC-8 | 共同 | 所有模块报告 / 终端 / 状态文件统一脱敏，不含令牌、API 密钥、URL 凭据、邮箱、原始账号 ID、完整出口 IP；先脱敏再截断；账号只显示 8 位哈希，出口历史只存地区与前缀哈希 | script |
 | AC-9 | identity | codex 指纹经 `--codex-cli-path` 传原生 codex.exe 路径，且每样本另做一次离线打分 | script |
 | AC-10 | identity | api 适配器只做指纹，密钥只经环境变量，不进命令行参数 | script |
 | AC-11 | degrade | 降智统计判决正确：t 分位数精确；Newcombe 方法 10 含 φ 修正；准确率是能力判决的唯一依据；推理词元作为机制线索，缺失时不按 0 计算；小样本判 `INCONCLUSIVE` | script |
@@ -76,14 +77,14 @@
 | AC-14 | degrade | sentinel / compare 只有在匹配（账号、模型、档位）且准确率尺子合格的标定存在时才给正式判决，否则只输出带 `EXPLORATORY_` 前缀的探索数据 | script |
 | AC-15 | degrade | 现场命令（calibrate / sentinel / compare）未确认额度时只打印计划并以退出码 3 结束；非法参数早失败 | script |
 | AC-16 | env | 代理变量解析（HTTPS_PROXY → ALL_PROXY → HTTP_PROXY、小写优先、NO_PROXY）、HTTP CONNECT 与 SOCKS5/5h 隧道、DNS / 系统代理 / 时区读取、三家本地配置识别登录方式 | script |
-| AC-17 | env | Codex 官方证据按账号归属，多账号时不归给所选账号；助手正文与用户粘贴文本不算证据；探针输出能识别分流；结论总是附带盲区 | script |
+| AC-17 | env | Codex 官方证据按账号归属，多账号时不归给所选账号；登录账号或会话账号未知时不归属任何账号，也不判 `FLAG_CONFIRMED`；助手正文与用户粘贴文本不算证据；探针输出能识别分流；结论总是附带盲区 | script |
 | AC-18 | env | 风险权重按厂商 × 登录方式区分；不支持地区与自报共享池判 HIGH；中转模式网络因子不适用；没有证据的项判 UNKNOWN，关注级别最多 `LOW_WITH_GAPS` | script |
-| AC-19 | env | 除 `--ip` 外不向第三方发包；`--probe` 未确认额度时只打印计划并以退出码 3 结束，且发生在任何联网之前；`--offline` 不联网；非法参数早失败 | script |
-| AC-20 | env | E5 周额度窗口线索：只取 10080 分钟窗口，重复快照去重，按账号与套餐建基线（至少 3 个窗口），跨套餐不判断，附 caveats，不自动升级共享风险 | script |
-| AC-21 | env | `--account` 支持指定账号哈希：证据与 E5 按它归属，本机账号数（F12）仍按全部账号统计；`--pooled` / `--billing-country` 只认用户自报 | script |
+| AC-19 | env | 除 `--ip` 外不向第三方发包；`--probe` 未确认额度时只打印计划并以退出码 3 结束，且发生在任何联网之前；`--offline` 不联网；非法参数与多余的位置参数早失败 | script |
+| AC-20 | env | E5 周额度窗口线索：只取 10080 分钟窗口，重复快照去重，`resets_at` 的秒级抖动不拆窗口，缺时间的快照跳过，账号未知时不统计，按账号与套餐建基线（至少 3 个窗口），跨套餐不判断，附 caveats，不自动升级共享风险 | script |
+| AC-21 | env | `--account` 支持指定账号哈希：证据与 E5 按它归属，目录里没有该账号的会话时退出码 1；哈希与 `--probe` 互斥，`--account current` 可与 `--probe` 同用；本机账号数（F12）仍按全部账号统计，近期会话都认不出账号时判 UNKNOWN；`--pooled` / `--billing-country` 只认用户自报 | script |
 | AC-22 | env | 关注级别是启发式的，不是概率，不是降智证据；浏览器人工核对与 E4 提示保留 | script |
 | AC-23 | 共同 | 默认路径与 schema 统一：`artifacts/ai-model-check/<stamp>/`、`~/.ai-model-check`（环境变量 `AI_MODEL_CHECK_STATE`）、`ai-model-check/*` | script |
-| AC-24 | 共同 | `SKILL.md` 按三模块路由且只引用现存脚本；`run-tests.mjs` 聚合三套测试 | script |
+| AC-24 | 共同 | `SKILL.md` 按三模块路由且只引用现存脚本；`run-tests.mjs` 聚合三套测试；三个 CLI 经 junction / symlink 调用时正常执行 | script |
 
 ## 迭代记录
 <!-- 行格式: | 日期 | 改了什么一句 | 本轮 vs 上轮 won/lost/tie | 拆分建议结论(如有) |；只追加不回改 -->
@@ -101,3 +102,4 @@
 | 2026-12-22 | [identity] 首轮输出评测（iteration-1，被试 gpt-5.6-luna/high，3 题 × 2 臂）：with 13/17、without 9/17，题二两臂同分无区分度。with 臂失分暴露文档缺口：判决句混入旁证、缺失信号（`NO_CONTROL`）不写、`MODEL_UNAVAILABLE` 处置不具体。SKILL.md 新增「写报告时每个账号固定写这四行」并把 `MODEL_UNAVAILABLE` 处置写成权限/登录/`list`。题目侧修正 3 处断言（最小配置的置信代价与判决规则冲突、「单侧」测的是复述、夹具 note 与 22:14 测量记录矛盾） | iteration-1：with 13/17 / without 9/17 | 未评估；单一技能 |
 | 2026-12-22 | [identity] iteration-2（同题库、改后的 SKILL.md，被试 gpt-5.6-luna/high）：with 94.4%（17/18）/ without 58.7%；vs it1 won 1 / lost 0 / tie 2。题一从 3/5 到满分、题三从 4/6 到 5/6，四行清单让被试把旁证、`NO_CONTROL`、`MODEL_UNAVAILABLE` 处置写对。评分者指出两处断言错误并已修正（题一 delta 断言 AC 编号应为 AC-4；题三「单样本只能 INCONCLUSIVE」与判决规则 6 冲突，改为「拿不到校准概率、SUBSTITUTED 不可能成立」）。题二两轮两臂同分，无区分度，题库待换 | iteration-2：with 17/18 / without 10/18 | 未评估；单一技能 |
 | 2026-12-24 | 合并为 ai-model-check：model-identity-check 改名并吸收 codex-degrade-check 与 ai-env-check，三个模块分目录（identity / degrade / env）；统一报告目录、状态目录与 schema；原模块一的独立风控扫描不迁移，只把 E5 周额度线索并入 env 并新增 `--account`（与 `--probe` 互斥）；验收条件合并为 AC-1 至 AC-24；run-tests 聚合三套测试 | run-tests 203/203（identity 72、degrade 40、env 91；合并前 71 + 61 + 71，degrade 少的是已由 env 覆盖的风控扫描用例）；未跑输出评测；合并后的真实任务验收未做（脚本的判决逻辑未改，只有 env 新增 E5 与 `--account`） | 不拆分：三模块共用手动专用开关、额度门与脱敏口径 |
+| 2026-12-24 | [共同] 修复双路代码评审的问题。脱敏：三份规则合成一份共享层，补上 identity 的 `sk-` / Bearer / IP / URL 凭据、api 密钥登记与 `lmfpd` 回显，补上 degrade 的 URL 凭据与 env 非登录账号的原始 ID。归属：账号未知时不再互相归属，F12 判 UNKNOWN。判决：`SUBSTITUTED` 按至少一整轮 ≥ 0.99 执行，与文档一致。E5：窗口按距离归并，无效快照跳过，去重键含套餐。其他：`--account` 找不到会话与多余位置参数早失败；探针模型按轮次时间挑选；经 junction 调用不再静默退出；命令改为在用户工作目录运行；登记 `model-identity-check` 的改名；`references/env` 改名为 `references/environment`，避开 `.gitignore` 的 `env/` | run-tests 231/231（identity 81、degrade 45、env 105）。实机验收（AC-8、AC-19、AC-23；零额度、只读本机、输出写临时目录）：identity `list --json`、env `--offline`、degrade `history` 退出码均为 0，schema 正确，输出与本机凭据逐一比对 0 命中。`codex exec` 链路只用假 codex 测过。NOT_RUN / 未验证（需用户同意）：identity `run`、env `--ip`、env `--probe`、degrade `calibrate` / `sentinel` / `compare`；env 默认联网模式本轮也未跑。未跑输出评测。历史出处：合并前 codex-degrade-check 的 iteration-1 记录（有技能 100% / 无技能 75%，对应重写前的版本，已作废）在 `3e38fff:.agents/skills/codex-degrade-check/history.json` | 不拆分 |

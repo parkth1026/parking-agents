@@ -90,6 +90,17 @@
         "ui-styling",
         "ui-ux-pro-max"
       ]
+    },
+    {
+      "id": "weknora",
+      "title": "WeKnora CLI",
+      "origin": "Parking 自研 + 官方上游",
+      "blurb": "WeKnora Wiki 与治理入口，联动官方 CLI 基础与检索技能。",
+      "skills": [
+        "weknora-cli",
+        "weknora-shared",
+        "weknora-rag-search"
+      ]
     }
   ],
   "categories": [

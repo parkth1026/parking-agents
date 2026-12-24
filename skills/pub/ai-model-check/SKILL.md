@@ -6,13 +6,15 @@ description: ai-model-check / AI 账号与模型体检（模型身份、降智�
 
 # AI 账号与模型体检
 
-账号“不对劲”是三件不同的事，各交给一个模块。命令都在技能根目录运行。
+账号“不对劲”是三件不同的事，各交给一个模块。
+
+在用户的项目目录（当前工作目录）运行命令，`<技能目录>` 换成本文件所在目录的绝对路径。不要 `cd` 进技能目录：报告按当前工作目录落盘，写进已安装的技能副本会被安装器当成本地改动，之后的更新与卸载会跳过它。
 
 | 要回答的问题 | 模块 | 命令 | 额度 |
 | --- | --- | --- | --- |
-| 请求的模型是否就是实际服务的模型 | 身份核对 | `node scripts/identity/identity-check.mjs` | `list` / `plan` 零额度；`run` 耗额度 |
-| 账号有没有被风控标记？环境风险高不高 | 环境体检 | `node scripts/environment/env-check.mjs` | 默认零额度；`--ip`、`--probe` 需用户同意 |
-| 账号是不是变笨了 | 降智检测 | `node scripts/degrade/degrade-check.mjs` | `history` 零额度；`calibrate`、`sentinel`、`compare` 耗额度 |
+| 请求的模型是否就是实际服务的模型 | 身份核对 | `node <技能目录>/scripts/identity/identity-check.mjs` | `list` / `plan` 零额度；`run` 耗额度 |
+| 账号有没有被风控标记？环境风险高不高 | 环境体检 | `node <技能目录>/scripts/environment/env-check.mjs` | 默认零额度；`--ip`、`--probe` 需用户同意 |
+| 账号是不是变笨了 | 降智检测 | `node <技能目录>/scripts/degrade/degrade-check.mjs` | `history` 零额度；`calibrate`、`sentinel`、`compare` 耗额度 |
 
 用户只说“感觉不对”时，先跑三条零额度命令再决定深入哪一项：身份核对 `list`、环境体检默认模式、降智检测 `history`。
 
@@ -21,7 +23,7 @@ description: ai-model-check / AI 账号与模型体检（模型身份、降智�
 1. **手动专用**。现场命令消耗额度、读取登录凭据，身份核对还会经 npx 下载第三方工具。用户没有点名本技能就不运行。
 2. **先计划后执行**。会发真实请求的命令不带 `--confirm-quota` 时只打印计划，以退出码 3 结束，不发任何请求。把计划交给用户看：目标账号、模型、请求数、副作用。得到同意后再加 `--confirm-quota` 重跑。
 3. **统一脱敏**。终端、报告、状态文件都不打印令牌、邮箱、原始账号 ID、完整出口 IP。账号只显示 8 位哈希标签；出口历史只存地区与网段前缀哈希。向用户转述时照此办理，不补全。
-4. **统一落盘**。报告写到 `artifacts/ai-model-check/<UTC 时间>/`，文件名是 `identity.json`、`env.json` 或降智检测的子命令名。状态写到 `~/.ai-model-check`（环境变量 `AI_MODEL_CHECK_STATE`）。`--out`、`--state-dir` 可以改。
+4. **统一落盘**。报告写到 `<当前工作目录>/artifacts/ai-model-check/<UTC 时间>/`，文件名是 `identity.json`、`env.json` 或降智检测的子命令名。状态写到 `~/.ai-model-check`（环境变量 `AI_MODEL_CHECK_STATE`）。`--out`、`--state-dir` 可以改。
 5. **写明适用范围**。每次报告都写快照时间（UTC）、测的是哪个账号与模型、请求数与副作用。路由按请求决定，结论只代表测过的那个时刻。
 
 ## 模块边界
@@ -42,10 +44,10 @@ description: ai-model-check / AI 账号与模型体检（模型身份、降智�
 
 ```sh
 # 列出本机发现的 Codex 账号目录与各自目录里的模型；账号只显示 8 位哈希标签
-node scripts/identity/identity-check.mjs list
+node <技能目录>/scripts/identity/identity-check.mjs list
 
 # 打印请求计划：目标账号、模型、每一步会发多少请求、外部工具是否就绪
-node scripts/identity/identity-check.mjs plan --codex-home <账号目录> --model <slug|all> [--control-codex-home <对照目录>]
+node <技能目录>/scripts/identity/identity-check.mjs plan --codex-home <账号目录> --model <slug|all> [--control-codex-home <对照目录>]
 ```
 
 `plan` 不发任何请求。先把它交给用户看：指纹每个样本约一千多个输出词元。
@@ -55,7 +57,7 @@ node scripts/identity/identity-check.mjs plan --codex-home <账号目录> --mode
 ### 用户同意后执行
 
 ```sh
-node scripts/identity/identity-check.mjs run <同 plan 的参数> --confirm-quota
+node <技能目录>/scripts/identity/identity-check.mjs run <同 plan 的参数> --confirm-quota
 ```
 
 三个步骤可以这样取舍：
@@ -116,7 +118,7 @@ node scripts/identity/identity-check.mjs run <同 plan 的参数> --confirm-quot
 ### 默认体检（零额度、不经第三方）
 
 ```sh
-node scripts/environment/env-check.mjs
+node <技能目录>/scripts/environment/env-check.mjs
 ```
 
 约 10 秒内完成，做三类事：
@@ -132,7 +134,7 @@ node scripts/environment/env-check.mjs
 - **`--ip`**：把出口 IP 发给 ipinfo.io（设了 `IPAPI_KEY` 时另发 ipapi.is），查机房网段与 IP 信誉。不加时 F2 / F3 判 UNKNOWN，关注级别最多到 `LOW_WITH_GAPS`。
 - **`--probe --confirm-quota`**：Codex 分流探针，每个常用模型发 1 次极短请求（耗极少额度）。不加 `--confirm-quota` 时只打印计划并以退出码 3 结束。
 - **`--pooled none|codex,claude,google`**（哪些账号放进过共享 / 转售池）与 **`--billing-country XX`**（账单国家）：只能由用户自报，不要替用户猜。
-- **`--account <8 位哈希>`**：换成会话记录里的另一个账号来看 Codex 官方证据与 E5 线索。哈希取自身份核对 `list` 的账号标签。它只读本机记录，零额度。探针只能用登录账号发请求，所以它不能和 `--probe` 同时用；要探针别的账号，把 `--codex-home` 指向那个账号的目录。
+- **`--account <8 位哈希>`**：换成会话记录里的另一个账号来看 Codex 官方证据与 E5 线索。哈希取自身份核对 `list` 的账号标签。它只读本机记录，零额度。这个目录里没有该账号的会话时，脚本以退出码 1 结束，先核对 `--codex-home`。探针只能用登录账号发请求，所以哈希不能和 `--probe` 同时用（`--account current` 可以）；要探针别的账号，把 `--codex-home` 指向那个账号的目录。
 
 ### 解读
 
@@ -171,7 +173,7 @@ Claude 与 Google 在本机没有已知的官方风控事件记录可读，只�
 ### 1. 零额度：历史统计（只产出线索）
 
 ```sh
-node scripts/degrade/degrade-check.mjs history
+node <技能目录>/scripts/degrade/degrade-check.mjs history
 ```
 
 按账号 × 模型 × 推理档位，比较近期与参照期的推理词元分布，并列出混杂因素：套餐变化、客户端版本变化、工作内容不同。“近期”以该组最后一条记录为终点；标为陈旧的组，要说明它不代表现在。无论结果如何，都只能报告为“线索”。
@@ -180,17 +182,17 @@ node scripts/degrade/degrade-check.mjs history
 
 ```sh
 # 1) 标定：同号 high 对 low（阳性对照）+ high 对 high（阴性对照），请求数 = 3 × items
-node scripts/degrade/degrade-check.mjs calibrate --model <slug> --items 6
+node <技能目录>/scripts/degrade/degrade-check.mjs calibrate --model <slug> --items 6
 
 # 2a) 哨兵：固定题组，定期跑或怀疑变笨时跑，自动与自己的首次记录同题配对
-node scripts/degrade/degrade-check.mjs sentinel --model <slug>
+node <技能目录>/scripts/degrade/degrade-check.mjs sentinel --model <slug>
 
 # 2b) 双号对照：传入参照账号的 CODEX_HOME，A/B 交替发请求
-node scripts/degrade/degrade-check.mjs compare --model <slug> --compare-home <参照目录>
+node <技能目录>/scripts/degrade/degrade-check.mjs compare --model <slug> --compare-home <参照目录>
 
 # 2c) 跨网络对照：在当前网络保存，切换网络后配对
-node scripts/degrade/degrade-check.mjs compare --model <slug> --save run-a.json
-node scripts/degrade/degrade-check.mjs compare --model <slug> --against run-a.json
+node <技能目录>/scripts/degrade/degrade-check.mjs compare --model <slug> --save run-a.json
+node <技能目录>/scripts/degrade/degrade-check.mjs compare --model <slug> --against run-a.json
 ```
 
 **标定输出两把尺子**：
@@ -234,7 +236,7 @@ node scripts/degrade/degrade-check.mjs compare --model <slug> --against run-a.js
 - `references/identity/method.md`：三路信号、对照与判决规则。需要解释身份判决、阈值，或为新厂商设计探针时读。
 - `references/identity/adapters.md`：各厂商适配器的接法与验证状态。目标不是 Codex 订阅账号时读。
 - `references/identity/evidence.md`：身份核对的来源与实测记录。用户问“凭什么这么判”时读。
-- `references/env/evidence.md`：每个风险因子的依据与来源分级，以及 E5 为什么只是线索。需要解释“为什么这条算风险 / 算证据”时读。
+- `references/environment/evidence.md`：每个风险因子的依据与来源分级，以及 E5 为什么只是线索。需要解释“为什么这条算风险 / 算证据”时读。
 - `references/degrade/method.md`：统计方法。需要解释降智判决、样本量或标定原理时读。
 - `references/degrade/evidence.md`：降智检测引用的依据与来源分级。
 
@@ -243,6 +245,6 @@ node scripts/degrade/degrade-check.mjs compare --model <slug> --against run-a.js
 改动脚本后运行（零网络、零额度）：
 
 ```sh
-node run-tests.mjs              # 三套测试依次跑，任何一套失败则退出码 1
-node tests/identity-tests.mjs   # 也可以只跑一个模块：degrade-tests.mjs、env-tests.mjs
+node <技能目录>/run-tests.mjs              # 三套测试依次跑，任何一套失败则退出码 1
+node <技能目录>/tests/identity-tests.mjs   # 也可以只跑一个模块：degrade-tests.mjs、env-tests.mjs
 ```

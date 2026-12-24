@@ -21,7 +21,12 @@ if (process.env.FAKE_NPX_SIDE === "downgraded" && value("-m") === "gpt-6.3-astra
 // FAKE_NPX_SIDE=restricted 时返回“后端拒绝该模型、没有有效样本”的报告。
 if (process.env.FAKE_NPX_SIDE === "restricted" && value("-m") !== "gpt-6-luna") reportByModel[value("-m")] = "lmfpd-unavailable.json";
 
-if (args.includes("--input")) {
+// FAKE_NPX_SIDE=echo-key 时模拟 lmfpd 失败：stderr 与 --output 文件都回显收到的密钥，stdout 为空。
+if (process.env.FAKE_NPX_SIDE === "echo-key") {
+  fs.writeFileSync(value("--output"), JSON.stringify({ outputs: [], error: `rejected key=${process.env.API_KEY}` }));
+  process.stderr.write(`request failed: key=${process.env.API_KEY}`);
+  process.exitCode = 1;
+} else if (args.includes("--input")) {
   const sample = JSON.parse(fs.readFileSync(value("--input"), "utf8"))[0];
   const hit = JSON.parse(fs.readFileSync(path.join(here, "per-sample-table.json"), "utf8"))[sample.text.slice(0, 16)];
   process.stdout.write(JSON.stringify({ analysis: { prediction: hit?.model ?? "unknown", results: hit ? [{ model: hit.model, score: hit.score }] : [] } }));

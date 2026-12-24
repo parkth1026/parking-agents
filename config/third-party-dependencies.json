@@ -56,6 +56,10 @@
     "ssh-easy-link": {
       "commit": "05e6865df3b8d235475dcf6eda32e391ed776f5b",
       "tag": null
+    },
+    "weknora": {
+      "commit": "71c32af9273482e0dad013d0e3bea2f4d719516c",
+      "tag": "v0.9.1"
     }
   },
   "dependencies": [
@@ -174,6 +178,15 @@
       "source": "mattpocock-skills",
       "skills": [
         "code-review"
+      ]
+    },
+    {
+      "kind": "runtime",
+      "consumer": "skills/weknora/weknora-cli/SKILL.md",
+      "source": "weknora",
+      "skills": [
+        "weknora-shared",
+        "weknora-rag-search"
       ]
     },
     {
@@ -318,6 +331,15 @@
       "source": "ssh-easy-link",
       "skills": [
         "ssh-easy-link"
+      ]
+    },
+    {
+      "kind": "catalog",
+      "consumer": "config/catalog.json",
+      "source": "weknora",
+      "skills": [
+        "weknora-rag-search",
+        "weknora-shared"
       ]
     },
     {
@@ -476,6 +498,17 @@
         "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link.exe",
         "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-linux-x64",
         "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link-darwin-arm64"
+      ]
+    },
+    {
+      "kind": "test",
+      "consumer": ".agents/skills/verify-skill-installer/run-tests.mjs",
+      "source": "weknora",
+      "skills": [
+        "weknora-shared"
+      ],
+      "files": [
+        "skills/third-party/weknora/weknora-shared/SKILL.md"
       ]
     },
     {

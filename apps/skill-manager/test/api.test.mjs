@@ -625,7 +625,7 @@ test("catalog integrity: 正式技能 100% 归入套装或单技能分类、无�
   const catalogPath = join(repoRoot, "config", "catalog.json");
   assert.equal(existsSync(catalogPath), true, "缺少 config/catalog.json");
   const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
-  assert.equal(Array.isArray(catalog.suites) && catalog.suites.length === 4, true, "catalog.json 应定义 4 套核心套装");
+  assert.equal(Array.isArray(catalog.suites) && catalog.suites.length === 5, true, "catalog.json 应定义 5 套核心套装");
   assert.equal(Array.isArray(catalog.categories) && catalog.categories.length === 6, true, "catalog.json 应定义 6 大业务分类");
 
   const allSkills = discoverRepoSkills();
@@ -1150,7 +1150,7 @@ test("Issue #263 AC-4: GET /api/state exposes catalog.delegated pstack-orca with
       const res0 = await rawHttp({ port, path: "/api/state", headers: authHeaders });
       assert.equal(res0.status, 200, res0.body);
       const snap0 = JSON.parse(res0.body);
-      assert.equal(snap0.catalog.suites.length, 4);
+      assert.equal(snap0.catalog.suites.length, 5);
       assert.equal(snap0.catalog.categories.length, 6);
       assert.ok(Array.isArray(snap0.catalog.delegated), "catalog.delegated must be an array");
       const pstack0 = snap0.catalog.delegated.find((d) => d.id === "pstack-orca");
@@ -1314,11 +1314,11 @@ test("Issue #272 Web API: /api/sources preview, add (409 collision block), updat
         assert.equal(addJson.ok, true);
         const sourceId = addJson.source.id;
 
-        // GET /api/state preserves 4 suites & 6 categories and surfaces externalSources
+        // GET /api/state preserves 5 suites & 6 categories and surfaces externalSources
         const stateRes = await rawHttp({ port, path: "/api/state", headers: authHeaders });
         assert.equal(stateRes.status, 200);
         const snap = JSON.parse(stateRes.body);
-        assert.equal(snap.catalog.suites.length, 4);
+        assert.equal(snap.catalog.suites.length, 5);
         assert.equal(snap.catalog.categories.length, 6);
         assert.equal(Array.isArray(snap.externalSources), true);
         assert.equal(snap.externalSources.length, 1);
@@ -1443,11 +1443,11 @@ test("Issue #273 Web API: /api/state presets, /api/presets CRUD+apply, and /api/
         const authHeaders = { host: `127.0.0.1:${port}`, "x-session-token": token };
         const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
 
-        // 1. GET /api/state exposes presets alongside 4 suites & 6 categories
+        // 1. GET /api/state exposes presets alongside 5 suites & 6 categories
         const stateRes = await rawHttp({ port, path: "/api/state", headers: authHeaders });
         assert.equal(stateRes.status, 200);
         const snap = JSON.parse(stateRes.body);
-        assert.equal(snap.catalog.suites.length, 4);
+        assert.equal(snap.catalog.suites.length, 5);
         assert.equal(snap.catalog.categories.length, 6);
         assert.ok(Array.isArray(snap.presets) && snap.presets.length >= 4);
         assert.ok(snap.presets.some((p) => p.id === "friends-starter" && p.builtin === true));

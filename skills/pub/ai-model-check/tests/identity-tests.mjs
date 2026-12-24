@@ -3,7 +3,7 @@
 // 惯例：check() 计数器 + 异步 execFile 黑盒调用脚本；本地 HTTP 替身模拟 Codex 后端；fixtures/identity/ 是实测报告的脱敏副本。
 import { execFile } from "node:child_process";
 import http from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,9 +20,9 @@ import {
   parseArgs,
   parseResponse,
   readLmfpdReport,
-  redactText,
-  registerSecret,
+  resolveTarget,
 } from "../scripts/identity/identity-check.mjs";
+import { redactText, registerSecret } from "../scripts/shared/lib-common.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(ROOT, "scripts", "identity", "identity-check.mjs");
@@ -119,9 +119,9 @@ const DOWN_TOKEN = DOWN_HOME.token;
 // 子进程看不到本机真实账号：家目录、APPDATA、CODEX_HOME 都指到临时目录。
 // 必须异步执行：本地替身服务器跑在本进程事件循环里，同步等待子进程会让子进程的请求无人应答。
 const ISOLATED_ENV = { APPDATA: path.join(TMP, "appdata"), CODEX_HOME: path.join(TMP, "none"), USERPROFILE: TMP, HOME: TMP };
-async function run(args, env = {}) {
+async function run(args, env = {}, cli = CLI) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { cwd: TMP, encoding: "utf8", env: { ...process.env, ...ISOLATED_ENV, ...env }, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [cli, ...args], { cwd: TMP, encoding: "utf8", env: { ...process.env, ...ISOLATED_ENV, ...env }, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
       resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr });
     });
   });
@@ -201,6 +201,11 @@ try {
   const partialFp = { rounds: [{ usedOutputs: 3, probability: 0.986, prediction: "gpt-6.2-sol" }, { usedOutputs: 3, probability: 0.943, prediction: "gpt-6.2-sol" }], validModels: ["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol"] };
   const vp = judgeIdentity({ requested: "gpt-6.2-sol", fingerprint: partialFp });
   check("判决：整轮都是请求的模型、少数样本翻到别的谱系 → MATCH + 疑似部分分流", () => vp.identity === "MATCH" && vp.suspicion === "PARTIAL_SUBSTITUTION_SUSPECTED" && /1\/6/.test(vp.reasons.join()));
+  const lunaRounds = (...probabilities) => ({ rounds: probabilities.map((probability) => ({ usedOutputs: 3, probability, prediction: "gpt-5.6-luna" })), validModels: Array(3 * probabilities.length).fill("gpt-5.6-luna") });
+  const vOne = judgeIdentity({ requested: "gpt-6.3-astra", fingerprint: lunaRounds(0.999, 0.95) });
+  check("AC-4 判决：两轮 0.999 / 0.95 都指向 luna → SUBSTITUTED（至少一整轮 ≥ 0.99），置信按最低值为 moderate", () => vOne.identity === "SUBSTITUTED" && vOne.servedBy === "gpt-5.6-luna" && vOne.confidence === "moderate" && /最高 0\.99900、最低 0\.95000/.test(vOne.reasons.join()));
+  const vNone = judgeIdentity({ requested: "gpt-6.3-astra", fingerprint: lunaRounds(0.98, 0.95) });
+  check("AC-4 判决：两轮都低于 0.99 → INCONCLUSIVE + 疑似被替换", () => vNone.identity === "INCONCLUSIVE" && vNone.suspicion === "SUBSTITUTED_SUSPECTED");
   check("判决：全部样本指向多个别的模型 → INCONCLUSIVE", () => judgeIdentity({ requested: "gpt-6.3-astra", fingerprint: { rounds: [], validModels: ["gpt-5.6-luna", "gpt-6-sol"] } }).identity === "INCONCLUSIVE");
   check("判决：没有指纹步骤 → INCONCLUSIVE", () => judgeIdentity({ requested: "gpt-6.3-astra" }).identity === "INCONCLUSIVE");
   const vu = judgeIdentity({ requested: "gpt-6.3-astra", unavailable: true, fingerprint: fp("lmfpd-healthy-astra.json") });
@@ -215,7 +220,17 @@ try {
 
   check("谱系：去掉版本号后比较", () => lineage("gpt-6.3-astra") === lineage("gpt-6-astra") && lineage("gpt-6.3-astra") !== lineage("gpt-5.6-luna") && lineage("claude-opus-4-6") === lineage("claude-opus-5-2"));
   registerSecret(SECRET_TOKEN); registerSecret(SECRET_EMAIL);
-  check("脱敏：已登记的密钥、邮箱、JWT 都被替换", () => { const out = redactText(`token=${SECRET_TOKEN} mail=${SECRET_EMAIL} jwt=${jwt({ a: 1 })} ip=1.2.3.4`); return !out.includes(SECRET_TOKEN) && !out.includes(SECRET_EMAIL) && !out.includes(".sig") && out.includes("1.2.3.4") && (out.match(/<redacted>/g) || []).length === 3; });
+  check("脱敏：已登记的密钥、邮箱、JWT、公网 IP 都被替换", () => redactText(`token=${SECRET_TOKEN} mail=${SECRET_EMAIL} jwt=${jwt({ a: 1 })} ip=203.0.113.9`) === "token=<redacted> mail=<redacted> jwt=<jwt> ip=203.0.113.*");
+  // 含凭据的样本拼接生成：源码里不出现完整的凭据形状，公开发布的脱敏扫描才不会误报。
+  const urlWithCred = ["http://bob", "pwsecret123@localhost:7890"].join(":");
+  check("AC-8 脱敏：sk-、Bearer、IPv4、回环地址、URL 凭据都被替换；包名加版本号保持原样", () => redactText(`${["sk", "ant", "a".repeat(24)].join("-")} Bearer ${"t".repeat(20)} 203.0.113.9 127.0.0.1 ${urlWithCred} lmfpd@1.2.3`) === "<api-key> Bearer <token> 203.0.113.* 127.0.0.* http://<cred>@localhost:7890 lmfpd@1.2.3");
+  check("AC-8 脱敏：一个凭据是另一个的前缀时不留尾巴", () => { registerSecret("prefix-key"); registerSecret("prefix-key-longer"); return redactText("k=prefix-key-longer") === "k=<redacted>"; });
+  check("AC-8 api 适配器的密钥在解析目标时登记", () => {
+    process.env.MIC_TEST_KEY = "opaque.gateway.key.0001";
+    resolveTarget({ api: "responses", "base-url": "http://127.0.0.1:1/v1", model: "m", "api-key-env": "MIC_TEST_KEY" });
+    delete process.env.MIC_TEST_KEY;
+    return redactText("echo opaque.gateway.key.0001") === "echo <redacted>";
+  });
   check("参数：--key=value、列表、布尔", () => { const o = parseArgs(["--model=gpt-6-sol", "--homes-root", "a", "--homes-root", "b", "--json", "--rounds", "3"]); return o.model === "gpt-6-sol" && o["homes-root"].join() === "a,b" && o.json === true && o.rounds === 3; });
   check("参数：非法值早失败", () => { for (const argv of [["--rounds", "0"], ["--nope", "1"], ["extra"], ["--json=1"]]) { try { parseArgs(argv); return false; } catch (err) { if (!(err instanceof UsageError)) return false; } } return true; });
 
@@ -223,6 +238,17 @@ try {
 
   const list = await runJson(["list", "--homes-root", HOMES, "--json"]);
   check("list：发现两个账号，标签是 8 位哈希，输出不含密钥", () => list.code === 0 && list.json.accounts.length === 2 && list.json.accounts.every((a) => /^[0-9a-f]{8}$/.test(a.account)) && leakFree(list.stdout) && list.json.accounts.every((a) => a.models.includes("gpt-6.1-terra(隐藏)")));
+
+  const mailRoot = path.join(TMP, "dir-person@example.com");
+  makeHome(path.join(mailRoot, "cccc3333"), { accountId: SECRET_ACCOUNT, email: SECRET_EMAIL });
+  const listHuman = await run(["list", "--homes-root", mailRoot]);
+  check("AC-8 list：人类可读输出里的目录同样脱敏", () => listHuman.code === 0 && /cccc3333/.test(listHuman.stdout) && !listHuman.stdout.includes("dir-person") && leakFree(listHuman.stdout));
+
+  // 安装目录是链接到源的 junction / symlink 时，入口判断必须认得出自己，不能静默退出 0。
+  cpSync(path.join(ROOT, "scripts"), path.join(TMP, "copy", "scripts"), { recursive: true });
+  symlinkSync(path.join(TMP, "copy"), path.join(TMP, "linked"), "junction");
+  const linked = await runJson(["list", "--homes-root", HOMES, "--json"], {}, path.join(TMP, "linked", "scripts", "identity", "identity-check.mjs"));
+  check("经 junction 调用正常执行", () => linked.code === 0 && linked.json.accounts.length === 2);
 
   const plan = await runJson(["plan", "--codex-home", HEALTHY, "--model", "gpt-6.3-astra", "--json"]);
   check("plan：零额度，请求数按步骤算出", () => plan.code === 0 && plan.json.mode === "plan" && plan.json.plan.steps.join() === "capability,fingerprint,cost" && plan.json.plan.requests.perModel.fingerprint === 6 && plan.json.plan.requests.capabilityTotal === 2 && plan.json.plan.requests.perModel.cost === 3 && plan.json.plan.requests.perModelMaxFingerprint === 12 && leakFree(plan.stdout));
@@ -266,6 +292,9 @@ try {
   const outFile = path.join(TMP, "out", "report.json");
   const r5 = await run(["run", "--codex-home", HEALTHY, "--model", "gpt-6.3-astra", "--endpoint", ENDPOINT, "--steps", "cost", "--confirm-quota", "--out", outFile]);
   check("人类可读输出 + --out 落盘", () => r5.code === 0 && /判决 INCONCLUSIVE/.test(r5.stdout) && /报告已写入/.test(r5.stdout) && JSON.parse(readFileSync(outFile, "utf8")).schema === "ai-model-check/identity@1" && leakFree(r5.stdout) && leakFree(readFileSync(outFile, "utf8")), () => `${r5.code} ${r5.stderr.slice(0, 300)} ${r5.stdout.slice(0, 300)}`);
+  const mailOut = path.join(TMP, "out-person@example.com", "report.json");
+  const r5c = await run(["run", "--codex-home", HEALTHY, "--model", "gpt-6.3-astra", "--endpoint", ENDPOINT, "--steps", "cost", "--confirm-quota", "--out", mailOut]);
+  check("AC-8 终端里的报告路径与中间目录同样脱敏，文件仍写到原路径", () => r5c.code === 0 && existsSync(mailOut) && /报告已写入/.test(r5c.stdout) && !r5c.stdout.includes("out-person"));
   const r5b = await run(["run", "--codex-home", HEALTHY, "--model", "gpt-6.3-astra", "--endpoint", ENDPOINT, "--steps", "cost", "--confirm-quota"]);
   check("不带 --out 时写到 artifacts/ai-model-check/<时间>/identity.json", () => {
     const dir = path.join(TMP, "artifacts", "ai-model-check");
@@ -307,6 +336,14 @@ try {
   const alog = fakeLog();
   check("api 适配器：只做指纹，判决 MATCH", () => a1.code === 0 && a1.json.plan.steps.join() === "fingerprint" && a1.json.results[0].verdict.identity === "MATCH" && a1.json.plan.lmfpd.transport === "http-api");
   check("api 适配器：密钥只经环境变量，参数里带 base-url 与接口类型", () => alog[0].hasApiKeyEnv === true && !alog.some((l) => JSON.stringify(l.args).includes("sk-test-secret-key-123")) && alog[0].args.includes("-b") && alog[0].args[alog[0].args.indexOf("-b") + 1] === "http://127.0.0.1:1/v1" && alog[0].args[alog[0].args.indexOf("-a") + 1] === "responses" && !alog[0].args.includes("--codex-cli-path") && leakFree(a1.stdout));
+  const echoKey = "opaque.gateway.key.0002";
+  const echoOut = path.join(TMP, "echo", "report.json");
+  const a3 = await run(["run", "--api", "responses", "--base-url", "http://127.0.0.1:1/v1", "--model", "gpt-6.3-astra", "--rounds", "1", "--npx", FAKE_NPX, "--confirm-quota", "--json", "--out", echoOut], { ...fakeEnv, API_KEY: echoKey, FAKE_NPX_SIDE: "echo-key" });
+  check("AC-8 lmfpd 在 stderr 与中间文件里回显密钥：报告、终端、中间文件都不含密钥", () => {
+    const error = JSON.parse(a3.stdout).results[0].fingerprint.rounds[0].error;
+    const work = readFileSync(path.join(TMP, "echo", "report.work", "lmfpd-gpt-6.3-astra-round1.json"), "utf8");
+    return a3.code === 0 && /key=<redacted>/.test(error) && [a3.stdout, a3.stderr, readFileSync(echoOut, "utf8"), work].every((t) => !t.includes(echoKey)) && work.includes("<redacted>");
+  }, () => `${a3.code} ${a3.stderr.slice(0, 300)}`);
   const a2 = await run(["run", "--api", "responses", "--model", "m", "--confirm-quota"]);
   check("api 适配器：缺 --base-url 早失败", () => a2.code === 1 && /--base-url/.test(a2.stderr));
 } finally {

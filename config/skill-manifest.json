@@ -578,7 +578,7 @@
     "references/degrade/evidence.md",
     "references/degrade/method.md",
     "references/design.md",
-    "references/env/evidence.md",
+    "references/environment/evidence.md",
     "references/identity/adapters.md",
     "references/identity/evidence.md",
     "references/identity/method.md",
@@ -594,6 +594,8 @@
     "scripts/environment/lib-net.mjs",
     "scripts/environment/lib-risk.mjs",
     "scripts/identity/identity-check.mjs",
+    "scripts/shared/lib-codex-io.mjs",
+    "scripts/shared/lib-common.mjs",
     "tests/degrade-tests.mjs",
     "tests/env-tests.mjs",
     "tests/identity-tests.mjs"
@@ -1106,6 +1108,13 @@
     "run-tests.mjs",
     "scripts/ue-log-analysis.mjs",
     "scripts/validate-patterns.mjs"
+  ],
+  "skills/weknora/weknora-cli": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "references/design.md",
+    "references/wiki.md",
+    "run-tests.mjs"
   ],
   "skills/workflow/aes-gate": [
     "SKILL.md",

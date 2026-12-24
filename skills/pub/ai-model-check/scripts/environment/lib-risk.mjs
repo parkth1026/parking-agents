@@ -5,7 +5,7 @@
  * 公开资料里 IP 问题的已知后果是拒绝访问或封号，没有一手资料表明 IP 会导致静默降智。
  */
 
-import { DAY_MS, maskIp, ipPrefix, shortHash } from "./lib-common.mjs";
+import { DAY_MS, maskIp, ipPrefix, shortHash } from "../shared/lib-common.mjs";
 import { tzCountry } from "./lib-local.mjs";
 
 export const VENDORS = {
@@ -239,7 +239,7 @@ export function assessVendor(vendor, ctx, now = Date.now()) {
 
   // F12 本机多账号（只有 Codex 会话记录带账号）
   if (vendor === "openai") {
-    if (ctx.codexAccounts30d === null || ctx.codexAccounts30d === undefined) add("F12", "本机账号数量正常", GRADE.COMMUNITY, "UNKNOWN", null, "没有 Codex 会话记录");
+    if (ctx.codexAccounts30d === null || ctx.codexAccounts30d === undefined) add("F12", "本机账号数量正常", GRADE.COMMUNITY, "UNKNOWN", null, "近期没有能识别账号的 Codex 会话记录");
     else add("F12", "本机账号数量正常", GRADE.COMMUNITY, ctx.codexAccounts30d >= 3 ? "HIT" : "CLEAR", "MEDIUM", `近 30 天本机 Codex 出现 ${ctx.codexAccounts30d} 个账号（阈值为启发式）`);
   }
 

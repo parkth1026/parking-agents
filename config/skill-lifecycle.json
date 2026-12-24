@@ -14,6 +14,11 @@
       "source": "parking-agents:skills/third-party/unslop/unslop"
     },
     {
+      "name": "model-identity-check",
+      "source": "parking-agents:skills/pub/model-identity-check",
+      "renamedTo": "ai-model-check"
+    },
+    {
       "name": "tdd",
       "source": "parking-agents:skills/third-party/mattpocock-skills/engineering/tdd",
       "renamedTo": "matt-tdd"

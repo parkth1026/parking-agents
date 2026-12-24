@@ -1,5 +1,6 @@
 {
   "skill": "ai-model-check",
+  "scope": "Carried over from model-identity-check iteration-1 and iteration-2 only; does not cover merged environment/degrade paths.",
   "runs": [
     {
       "date": "2026-12-22T03:46:32+08:00",

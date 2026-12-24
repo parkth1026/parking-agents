@@ -2211,6 +2211,31 @@
         "skills/third-party/ssh-easy-link/ssh-easy-link/dist/ssh-easy-link.exe": "992da3945a62cf9e010532cbd9a672b2edb4140d93ebb6118850cb338bd47880",
         "skills/third-party/ssh-easy-link/ssh-easy-link/docs/real-machine-checklist.md": "5227cd2806a85600249e9558a4e358a4bb2f2f9332aa25f443492d88f22571b9"
       }
+    },
+    "weknora": {
+      "commit": "71c32af9273482e0dad013d0e3bea2f4d719516c",
+      "tag": "v0.9.1",
+      "source": "https://github.com/Tencent/WeKnora.git",
+      "subdir": ".",
+      "materializedLinks": [],
+      "adapterVersion": 5,
+      "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
+      "configHash": "31aee06ab8285fb013cb7b3c74d7a1cbb37a0b90af24ae67d6521a56ab80d2f2",
+      "files": {
+        "skills/third-party/weknora/UPSTREAM.md": "dcfaede88ce8ac9305752849a0323f873e9e3c138719528e26b8eb22c77a8c5f",
+        "skills/third-party/weknora/weknora-rag-search/LICENSE": "5935f49975d7daf97857d7053b6fe45500a3b2ec31cc92a42a89a5fd98a86cea",
+        "skills/third-party/weknora/weknora-rag-search/SKILL.md": "3044f2540f5a4a53bad7ef9bea5aa889843dde64e2f2d0aaab4e02f2abf8df08",
+        "skills/third-party/weknora/weknora-rag-search/references/chat.md": "01cd41398300f12234ea7cddac345116ec2d45c9e070eaf37fb68cd5135ba2ed",
+        "skills/third-party/weknora/weknora-rag-search/references/search-chunks.md": "6fac99d32008b8ef57fd86becd4a2c45841c5b9f99de89aa5722f9c831456d14",
+        "skills/third-party/weknora/weknora-shared/LICENSE": "5935f49975d7daf97857d7053b6fe45500a3b2ec31cc92a42a89a5fd98a86cea",
+        "skills/third-party/weknora/weknora-shared/SKILL.md": "34fe17306005a55011ecec9b9095546f427bf7ba86d25297010e05a11750530a",
+        "third-party/upstream/weknora/LICENSE": "5935f49975d7daf97857d7053b6fe45500a3b2ec31cc92a42a89a5fd98a86cea",
+        "third-party/upstream/weknora/cli/skills/embed.go": "68e21ff891ac5a80a0c3d4d07f28471943d726bad8fa493b8bbe24247c1abe14",
+        "third-party/upstream/weknora/cli/skills/weknora-rag-search/SKILL.md": "3044f2540f5a4a53bad7ef9bea5aa889843dde64e2f2d0aaab4e02f2abf8df08",
+        "third-party/upstream/weknora/cli/skills/weknora-rag-search/references/chat.md": "01cd41398300f12234ea7cddac345116ec2d45c9e070eaf37fb68cd5135ba2ed",
+        "third-party/upstream/weknora/cli/skills/weknora-rag-search/references/search-chunks.md": "6fac99d32008b8ef57fd86becd4a2c45841c5b9f99de89aa5722f9c831456d14",
+        "third-party/upstream/weknora/cli/skills/weknora-shared/SKILL.md": "34fe17306005a55011ecec9b9095546f427bf7ba86d25297010e05a11750530a"
+      }
     }
   }
 }
