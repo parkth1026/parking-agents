@@ -13,7 +13,7 @@
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/revisions/{slug}` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `content_version`、`version`、`limit`（默认 50）、`offset`（默认 0）；含 `/` 的 `slug` 写法同上 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/folders` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `parent_id`、`page_types` |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/index` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `types`、`limit`、`cursor`（偏移量，对选中的分组统一生效） |
-| `GET /api/v1/knowledgebase/{kb_id}/wiki/graph` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `mode`、`center`、`depth`、`limit`、`types` |
+| `GET /api/v1/knowledgebase/{kb_id}/wiki/graph` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `mode`（`overview` 或 `ego`，默认 `overview`，其他值返回 400）、`center`（`mode=ego` 时必填，缺失返回 400）、`depth`（1–3，默认 1）、`limit`（默认 500，上限 2000）、`types`；`depth`、`limit` 超过上限时按上限取值，不是正整数时返回 400（`v0.9.1:internal/handler/wiki_page.go:858-863,889-928`） |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/stats` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数，返回页面统计、孤页与待处理任务/问题计数 |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/search` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | `q`、`limit`（默认 10，上限 50） |
 | `GET /api/v1/knowledgebase/{kb_id}/wiki/lint` | `Viewer` + `KBAccessRead` | `retrieve` 或 `full access` | 无必填参数；大库响应实测约 2.96 MB（2.82 MiB），接近 Node 默认 `maxBuffer`（1 MiB）的 3 倍，不调大会报 `ENOBUFS`；`--format text` 原文与 JSON 信封的字节数略有差异 |
@@ -63,7 +63,7 @@
 ```
 
 - 依据 `v0.9.1:internal/handler/wiki_page.go:1164-1172`，`query` 去除空白后为空、或 `knowledge_base_id` 与 `knowledge_base_ids` 同时为空时服务器返回 400。
-- 依据 `v0.9.1:internal/application/service/wiki_page.go:57,1289-1292`，去重后目标库数量超过 32 个也返回 400；PostgreSQL 后端下查询词为非法正则也会触发 400。
+- 依据 `v0.9.1:internal/application/service/wiki_page.go:57,1289-1292`，去重后目标库数量超过 32 个也返回 400；非法正则的处理见第 5 节。
 - 目标库必须均为已启用的 Wiki 知识库且对当前凭据可见。
 - 服务器一次查询所有目标库，按 `match_rank`、`updated_at` 降序排序，再对总数应用 `limit`（默认 10，上限 50），不是每库各取 `limit` 条。排序没有唯一的末级排序键，两项都相同的结果不保证顺序（`v0.9.1:internal/application/repository/wiki_page.go:1518-1565`）。2026-12-24 实测中，颠倒 `knowledge_base_ids` 顺序时前 10 条顺序相同。
 
@@ -71,7 +71,10 @@
 
 依据 `v0.9.1:internal/application/repository/wiki_page.go:1509-1560`：
 
-- **PostgreSQL**：使用 POSIX 不区分大小写正则操作符 `~*` 匹配 `title`、`slug`、`summary`、`content`。查询词包含正则元字符时按正则解释。
+- **PostgreSQL**：使用 POSIX 不区分大小写正则操作符 `~*` 匹配 `title`、`slug`、`summary`、`content`。查询词包含正则元字符时按正则解释。查询词为非法正则（如 `(`）时，两个搜索接口的返回不同：
+  - `GET /api/v1/knowledgebase/{kb_id}/wiki/search`：返回 HTTP 500，`weknora api` 退出 7（`server.error`）。服务层直接返回数据库错误，处理器把所有搜索错误都写成 500（`v0.9.1:internal/application/service/wiki_page.go:1265-1267`、`v0.9.1:internal/handler/wiki_page.go:1112-1116`）。先检查查询词是否为合法正则；非法时修正查询词，不要原样重试。
+  - `POST /api/v1/wiki-search`：返回 HTTP 400，`weknora api` 退出 5（`input.invalid_argument`）。服务层用 `isInvalidWikiSearchQuery` 识别该错误（`v0.9.1:internal/application/service/wiki_page.go:1337-1343,1370-1377`），处理器 `SearchPagesAcross` 原样传出（`v0.9.1:internal/handler/wiki_page.go:1181-1186`）。
+  - 退出码映射见 `v0.9.1:cli/cmd/api/api.go:384-386`、`v0.9.1:cli/internal/cmdutil/errors.go:367-385`（HTTP 状态到错误码）与 `v0.9.1:cli/internal/cmdutil/exit.go:74-88`（错误码到退出码）。
 - **SQLite / Lite**：使用带显式 `ESCAPE` 的字面 `LIKE` 子串匹配。
 - 两者共享过滤与排序规则：排除 `status = "archived"`，按字段优先级 `title`（4）> `slug`（3）> `summary`（2）> `content`（1）排序，`limit` 默认 10、上限 50。
 

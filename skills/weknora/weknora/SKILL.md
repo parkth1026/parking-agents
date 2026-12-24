@@ -100,7 +100,7 @@ MSYS_NO_PATHCONV=1 weknora api --dry-run -X DELETE /api/v1/knowledgebase/kb-exam
 
 - **403**：权限不足（角色、库归属或 API key 能力不够），不得解释为接口不存在。具体守卫与能力映射见 `references/wiki.md`。
 - **404**：先确认服务器版本、`kb_id` / `slug` 是否存在，以及调用方是否有访问权限（跨库搜索的非受限 API key 路径对无权访问的库会返回 404）。部分 Wiki 路由晚于 `v0.9.1`。`weknora api` 遇到 HTTP 404 时退出 4，并在 `stderr` 输出 `error.type: "resource.not_found"`（不含 `retry_argv`）；`weknora schema api` 仍警告类型化错误覆盖不完整，因此先判断退出码。
-- **400**：确认目标库已启用 Wiki；调用 `wiki-search` 时同时确认 `query` 非空、提供至少一个 `knowledge_base_ids`（或 `knowledge_base_id`）、去重后不超过 32 个知识库，且 PostgreSQL 下查询词为合法正则。
+- **400**：确认目标库已启用 Wiki；调用 `wiki-search` 时同时确认 `query` 非空、提供至少一个 `knowledge_base_ids`（或 `knowledge_base_id`）、去重后不超过 32 个知识库，且 PostgreSQL 下查询词为合法正则。单库 `GET /wiki/search` 遇到非法正则时不返回 400，见 `references/wiki.md` 第 5 节。
 
 ## 版本基线与参考文件
 

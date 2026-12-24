@@ -183,6 +183,19 @@ for (const optRoute of ['GET /api/v1/knowledgebase/{kb_id}/wiki/documents', 'POS
 }
 check('wiki-rbac-and-403', ['Viewer', 'KBAccessRead', 'OwnedWikiKBOrAdmin', 'KBAccessWrite', 'retrieve', 'ingest', 'full access', '403'].every((s) => wikiMd.includes(s)));
 check('wiki-search-contract', wikiMd.includes('knowledge_base_ids') && wikiMd.includes('PostgreSQL') && wikiMd.includes('SQLite'));
+const graphParams = routeCols.get('GET /api/v1/knowledgebase/{}/wiki/graph')?.[4] ?? '';
+check('wiki-graph-modes', graphParams.includes('`overview`') && graphParams.includes('`ego`'), graphParams);
+check('wiki-graph-ego-requires-center', /`center`[^、]*`mode=ego`[^、]*必填/.test(graphParams), graphParams);
+const searchStart = wikiLines.findIndex((l) => l.startsWith('## 5. '));
+const searchEnd = wikiLines.findIndex((l, i) => i > searchStart && l.startsWith('## '));
+const searchBackendLines = searchStart < 0 ? [] : wikiLines.slice(searchStart, searchEnd < 0 ? undefined : searchEnd);
+for (const [label, route, status, exitCode] of [
+  ['get', /`GET [^`]*\/wiki\/search`/, 500, 7],
+  ['post', /`POST [^`]*\/wiki-search`/, 400, 5],
+]) {
+  const line = searchBackendLines.find((l) => route.test(l)) ?? '';
+  check(`wiki-invalid-regex-${label}`, new RegExp(`HTTP ${status}\\b`).test(line) && new RegExp(`退出 ${exitCode}(?!\\d)`).test(line), line || 'missing');
+}
 check('wiki-msys-guard', wikiMd.includes('MSYS_NO_PATHCONV=1'));
 
 // 7. 确认规则与已知错误回归（同时扫描代码块与行内反引号命令）
