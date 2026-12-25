@@ -1,4 +1,11 @@
-import { ApiError, STALE_PREVIEW_NOTICE, isStalePreviewApiError } from "~/api";
+import {
+  ApiError,
+  STALE_PREVIEW_NOTICE,
+  formatInstallerConflictMessage,
+  isDeterministicPreWriteError,
+  isInstallerConflictApiError,
+  isStalePreviewApiError,
+} from "~/api";
 import type { summarizeInstallation } from "~/catalog.mjs";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { copyLabels } from "~/model";
@@ -10,11 +17,17 @@ export function confirmationError(error: unknown) {
     return STALE_PREVIEW_NOTICE;
   }
   const doctor = error instanceof ApiError ? error.doctor : undefined;
+  const baseMessage = isInstallerConflictApiError(error)
+    ? formatInstallerConflictMessage(error)
+    : (error as Error).message;
   const details = [
-    (error as Error).message,
+    baseMessage,
     ...(doctor?.collisions.map(c => `${c.targetDisplay ?? c.target ?? ""} ${c.name} 重名冲突`) ?? []),
     ...(doctor?.skills.filter(s => s.blocked).map(s => `${s.name} ${s.frontmatter.errors.join("、")}`) ?? []),
   ];
+  if (isDeterministicPreWriteError(error)) {
+    return details.join("。");
+  }
   return `无法确认写入结果。请到本机状态核实，再重新预览。\n${details.join("。")}`;
 }
 
@@ -22,8 +35,8 @@ export function InstallationResult({ summary, successTitle }: {
   summary: InstallationSummary;
   successTitle: string;
 }) {
-  const { dryRun, failed, skipped, builtins, presets, status } = summary;
-  const warning = skipped > 0 || builtins.length > 0;
+  const { dryRun, failed, skipped, builtins, presets, status, historyWarning } = summary;
+  const warning = skipped > 0 || builtins.length > 0 || Boolean(historyWarning);
   const titles = {
     failed: dryRun ? "预检失败" : summary.completed || presets.length ? "部分完成，仍有失败项" : "安装失败",
     partial: dryRun ? "部分项目将跳过" : "部分完成",
@@ -59,6 +72,7 @@ export function InstallationResult({ summary, successTitle }: {
         ))}
         {builtins.length > 0 && <p>跳过 {builtins.length} 个未收录的内置技能</p>}
         {builtins.map(item => <p key={item.name}>{item.name} · {item.reason}</p>)}
+        {historyWarning && <p>{historyWarning}</p>}
         {(failed || warning) && <p>请到本机状态核对目录和技能，保留本地文件。</p>}
       </AlertDescription>
     </Alert>

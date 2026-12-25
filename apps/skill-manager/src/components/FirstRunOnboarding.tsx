@@ -11,7 +11,7 @@ import {
   UploadIcon,
   XIcon,
 } from "lucide-react";
-import { api } from "~/api";
+import { api, isDeterministicPreWriteError, isStalePreviewApiError } from "~/api";
 import { summarizeInstallation } from "~/catalog.mjs";
 import { confirmationError, InstallationResult, type InstallationSummary } from "./InstallationResult";
 import { ToneBadge } from "~/components/SkillIcons";
@@ -179,20 +179,36 @@ export function FirstRunOnboarding({
     onStart();
     setInstalling(true);
     setErrorMsg(null);
-    setPresetPreview(null);
-    setProfilePreview(null);
     try {
       const options = { agentIds: selectedAgents, installMode, dryRun: false, preview: preview.preview };
       const response = "preset" in preview
         ? await api.applyPreset({ ...options, id: preview.preset.id, fillMissing: true })
         : await api.importProfile({ ...options, profile: profileText.trim() });
       const result = summarizeInstallation(response);
-      await onRefresh();
+      setPresetPreview(null);
+      setProfilePreview(null);
       if (result.failed) setFailure(result);
       else onCompleted(result);
+      try {
+        await onRefresh();
+      } catch {
+      }
     } catch (err) {
+      if (isStalePreviewApiError(err)) {
+        setPresetPreview(null);
+        setProfilePreview(null);
+        setErrorMsg(confirmationError(err));
+        return;
+      }
       setErrorMsg(confirmationError(err));
-      await onRefresh();
+      if (!isDeterministicPreWriteError(err)) {
+        setPresetPreview(null);
+        setProfilePreview(null);
+        try {
+          await onRefresh();
+        } catch {
+        }
+      }
     } finally {
       setInstalling(false);
     }

@@ -5,7 +5,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -31,8 +31,11 @@ import {
   applyPreset,
   customPresetsPath,
   deleteCustomPreset,
+  findPresetById,
   listPresets,
+  loadCustomPresetsStore,
   saveCustomPreset,
+  saveCustomPresetsBatch,
 } from "../../scripts/skill-presets.mjs";
 import {
   assertSerializedProfilePrivacy,
@@ -1258,6 +1261,117 @@ describe("Slice 2: Cross-Environment skills-profile.json Export/Import, Privacy 
       repoRoot,
     });
     assert.equal(presetDryColdCache.ok, true);
+  });
+
+  test("presets.json serializes concurrent saves under .presets.lock and validates saveCustomPresetsBatch atomically", async () => {
+    const home = join(sandbox, "home-presets-lock");
+    mkdirSync(home, { recursive: true });
+    const modUrl = new URL("../../scripts/skill-presets.mjs", import.meta.url).href;
+    const workerIds = ["conc-a", "conc-b", "conc-c", "conc-d"];
+
+    await Promise.all(
+      workerIds.map(
+        (id) =>
+          new Promise((resolvePromise, rejectPromise) => {
+            const code = `import { saveCustomPreset } from ${JSON.stringify(modUrl)};
+saveCustomPreset({
+  id: ${JSON.stringify(id)},
+  title: ${JSON.stringify("Preset " + id)},
+  skills: ["gh"],
+  home: ${JSON.stringify(home)},
+  repoRoot: ${JSON.stringify(repoRoot)},
+});`;
+            const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+              windowsHide: true,
+              env: { ...process.env, PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home },
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            let stderr = "";
+            child.stderr.on("data", (chunk) => {
+              stderr += chunk.toString("utf8");
+            });
+            child.on("error", rejectPromise);
+            child.on("close", (exitCode) => {
+              if (exitCode !== 0) rejectPromise(new Error(`${id} failed (${exitCode}): ${stderr}`));
+              else resolvePromise();
+            });
+          }),
+      ),
+    );
+
+    const storeAfter = loadCustomPresetsStore({ home });
+    assert.deepEqual(
+      storeAfter.presets.map((p) => p.id).sort(),
+      [...workerIds].sort(),
+      "concurrent saveCustomPreset calls must serialize without losing entries",
+    );
+    assert.equal(
+      existsSync(join(dirname(customPresetsPath(home)), ".presets.lock")),
+      false,
+      ".presets.lock must be cleaned up after release",
+    );
+
+    // Batch save: invalid item #2 must abort atomically without writing item #1
+    assert.throws(
+      () =>
+        saveCustomPresetsBatch(
+          [
+            { id: "batch-good", title: "Good", skills: ["gh"] },
+            { id: "batch-bad", title: "Bad", skills: ["definitely-nonexistent-skill-xyz"] },
+          ],
+          { home, repoRoot },
+        ),
+      (err) => err.status === 400,
+    );
+    assert.equal(
+      loadCustomPresetsStore({ home }).presets.some((p) => p.id === "batch-good"),
+      false,
+      "failed batch must not write partial presets",
+    );
+
+    // Valid batch saves all items in one atomic locked write
+    const batchSaved = saveCustomPresetsBatch(
+      [
+        { id: "batch-one", title: "Batch 1", skills: ["gh"] },
+        { id: "batch-two", title: "Batch 2", skills: ["mindmap"] },
+      ],
+      { home, repoRoot },
+    );
+    assert.equal(batchSaved.length, 2);
+    const finalIds = loadCustomPresetsStore({ home }).presets.map((p) => p.id);
+    assert.ok(finalIds.includes("batch-one") && finalIds.includes("batch-two"));
+  });
+
+  test("findPresetById resolves built-in and custom presets directly without scanning host directories", () => {
+    const home = join(sandbox, "home-find-preset-direct");
+    mkdirSync(home, { recursive: true });
+    saveCustomPreset({
+      id: "direct-custom",
+      title: "Direct Custom",
+      blurb: "fast lookup",
+      skills: ["gh", "mindmap"],
+      installMode: "copy",
+      home,
+      repoRoot,
+    });
+
+    const builtIn = findPresetById("friends-starter", { home, repoRoot });
+    assert.ok(builtIn);
+    assert.equal(builtIn.builtin, true);
+    assert.equal(builtIn.skillCount, builtIn.skills.length);
+
+    const custom = findPresetById("direct-custom", { home, repoRoot });
+    assert.ok(custom);
+    assert.equal(custom.builtin, false);
+    assert.equal(custom.title, "Direct Custom");
+    assert.equal(custom.installMode, "copy");
+    assert.deepEqual(custom.skills, ["gh", "mindmap"]);
+
+    assert.equal(findPresetById("nonexistent-preset-id", { home, repoRoot }), null);
+    assert.equal(findPresetById("", { home, repoRoot }), null);
+
+    const exported = exportProfile({ presetIds: ["direct-custom"], home, repoRoot });
+    assert.deepEqual(exported.profile.builtinSkills, ["gh", "mindmap"]);
   });
 });
 

@@ -75,6 +75,7 @@ export function App() {
   const [onboardingMode, setOnboardingMode] = useState<"auto" | "open" | "closed">("auto");
   const [onboardingEpoch, setOnboardingEpoch] = useState(0);
   const [onboardingDoneNotice, setOnboardingDoneNotice] = useState<InstallationSummary | null>(null);
+  const [globalWarning, setGlobalWarning] = useState<string | null>(null);
 
   const agentsInitRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -113,13 +114,15 @@ export function App() {
 
   const handleFixIssue = useCallback(
     async (issue: DirectoryIssue) => {
-      await api.fixIssue({
+      const res = await api.fixIssue({
         kind: issue.kind,
         preview: issue.preview,
         locationId: issue.locationId,
         skillName: issue.skillName,
       });
+      if (res.historyWarning) setGlobalWarning(res.historyWarning);
       await refresh();
+      return res.historyWarning ?? null;
     },
     [refresh],
   );
@@ -170,6 +173,7 @@ export function App() {
     [activeSuite, snapshot],
   );
 
+  const selectedSkillsList = useMemo(() => [...selectedSkills], [selectedSkills]);
   const hasManagedReceipts = !model?.isFreshInstall;
   const showOnboarding =
     onboardingMode === "open" || (onboardingMode === "auto" && !hasManagedReceipts);
@@ -311,6 +315,22 @@ export function App() {
         </div>
       )}
 
+      {globalWarning && (
+        <div className="max-w-[1160px] mx-auto px-6 pt-4">
+          <Alert variant="warning">
+            <AlertTriangleIcon className="size-4" />
+            <AlertTitle>操作历史记录提示</AlertTitle>
+            <AlertDescription className="flex items-center justify-between gap-2">
+              <span className="min-w-0 break-all">{globalWarning}</span>
+              <Button size="xs" variant="ghost" onClick={() => setGlobalWarning(null)}>
+                <XIcon className="size-3" />
+                关闭
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
+
       {!snapshot || !model ? (
         <div className="canvas flex items-center justify-center py-24 text-sm text-muted-foreground gap-2">
           <Spinner className="size-4" />
@@ -331,7 +351,7 @@ export function App() {
                 selected={selectedSkills}
                 setSelected={setSelectedSkills}
                 onBack={() => setActiveSuite(null)}
-                openSkill={(name) => setDetailSkill(name)}
+                openSkill={setDetailSkill}
                 openPlan={openPlan}
                 overlayOpen={overlayOpen}
               />
@@ -344,7 +364,7 @@ export function App() {
                 setSelected={setSelectedSkills}
                 batchMode={batchMode}
                 setBatchMode={setBatchMode}
-                openSkill={(name) => setDetailSkill(name)}
+                openSkill={setDetailSkill}
                 openSuite={(id, q) => setActiveSuite({ id, query: q })}
                 openPlan={openPlan}
                 openExternalSource={() => setExternalSourceOpen(true)}
@@ -408,6 +428,7 @@ export function App() {
               model={model}
               onFixIssue={handleFixIssue}
               onRefresh={refresh}
+              onGlobalWarning={setGlobalWarning}
             />
           )}
 
@@ -445,6 +466,7 @@ export function App() {
               onOpenPlan={openPlan}
               onFixIssue={handleFixIssue}
               onRefresh={refresh}
+              onGlobalWarning={setGlobalWarning}
             />
           )}
           {externalSourceOpen && (
@@ -457,7 +479,7 @@ export function App() {
           )}
           {profileOpen && (
             <ProfileSheet
-              selectedSkills={[...selectedSkills]}
+              selectedSkills={selectedSkillsList}
               selectedAgents={selectedAgents}
               model={model}
               onClose={() => setProfileOpen(false)}
@@ -468,7 +490,10 @@ export function App() {
             open={savePresetSkills !== null}
             initialSkills={savePresetSkills ?? []}
             onClose={() => setSavePresetSkills(null)}
-            onSaved={refresh}
+            onSaved={async (historyWarning) => {
+              setGlobalWarning(historyWarning ?? null);
+              await refresh();
+            }}
           />
           {activePresetApply && (
             <PresetApplySheet

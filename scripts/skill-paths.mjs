@@ -9,6 +9,22 @@ import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, re
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { stripWinDevicePrefix } from "./agent-registry.mjs";
 
+const MANAGED_SKILL_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/i;
+
+export function isSafeDirEntryName(name) {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    !/[\\/\x00-\x1f\x7f]/.test(name) &&
+    name !== "." &&
+    name !== ".."
+  );
+}
+
+export function isValidManagedSkillName(name) {
+  return typeof name === "string" && MANAGED_SKILL_NAME_RE.test(name) && !name.endsWith(".");
+}
+
 /**
  * 平台感知的路径文本归一化：Windows 与 macOS 折叠大小写，Linux 保留；盘符根保留尾部斜杠（`D:\` -> `d:/`）。
  * 单测可用 `platform` 指定比较语义。
@@ -90,8 +106,14 @@ export function sameEntry(a, b) {
 }
 
 export function isInside(child, root) {
+  const rootId = fileId(root);
+  const rootPhys = rootId ? null : normalizePathForCompare(physicalPath(root));
   for (let path = physicalPath(child); dirname(path) !== path; path = dirname(path)) {
-    if (samePhysicalPath(dirname(path), root)) return true;
+    const parent = dirname(path);
+    const parentId = fileId(parent);
+    if (parentId || rootId ? parentId === rootId : normalizePathForCompare(physicalPath(parent)) === rootPhys) {
+      return true;
+    }
   }
   return false;
 }

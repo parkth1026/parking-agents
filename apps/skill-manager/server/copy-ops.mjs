@@ -5,32 +5,45 @@ import {
   displayHomePath,
   findSkillLocation,
   normalizeLocationKey,
+  resolveAllUniqueLocations,
   resolveLocationPath,
   resolveLocationReaders,
   userHome,
 } from "../../../scripts/agent-registry.mjs";
+import { stalePreviewError } from "../../../scripts/skill-confirmation.mjs";
 import { discoverAvailableRepoSkills, effectiveRepoRoot, toResolvedRepoSkill } from "../../../scripts/skill-routing.mjs";
 import {
   archiveManagedEntry,
   describeReaders,
   findSharedReaders,
-  isRemovalStateConflictError,
   removeManagedEntry,
 } from "../../../scripts/skill-removal.mjs";
 import { inspectManagedLink } from "../../../scripts/skill-install-mode.mjs";
-import { fileId, samePhysicalPath, slotId } from "../../../scripts/skill-paths.mjs";
-import { resolveRegisteredExternalSkill } from "../../../scripts/skill-external-sources.mjs";
+import {
+  fileId,
+  isValidManagedSkillName,
+  normalizePathForCompare,
+  physicalPath,
+  samePhysicalPath,
+  slotId,
+} from "../../../scripts/skill-paths.mjs";
+import {
+  loadExternalSourcesRegistry,
+  materializeRegisteredExternalSkill,
+  resolveRegisteredExternalSkill,
+} from "../../../scripts/skill-external-sources.mjs";
 import {
   RECEIPT_FILE,
   STATE_DIR,
   inspect,
   installSkill,
   readReceipt,
+  recordedLinks,
   relocateBackupDir,
   retiredRecord,
 } from "../../../scripts/skill-install-copy.mjs";
 import { regular } from "../../../scripts/skill-install-publication.mjs";
-import { appendHistoryEntry, backupRoot } from "./history.mjs";
+import { backupRoot, tryAppendHistoryEntry } from "./history.mjs";
 import { timestamp, uniqueBackupPath } from "./skill-ops.mjs";
 
 const conflict = (message) => Object.assign(new Error(message), { status: 409, code: "conflict" });
@@ -62,15 +75,37 @@ function changedFiles(st) {
 export const copySlotPreview = (targetRoot, name, preview, slot = slotId(join(targetRoot, name))) => `${preview}|${slot}`;
 
 /** What the user confirms for a copy: its own state and physical slot, and for a shared copy also every host that reads it through a link. */
-function copyPreview(targetRoot, st, readers = undefined) {
-  const own = [copySlotPreview(targetRoot, st.name, st.preview)];
-  if (samePhysicalPath(targetRoot, resolveLocationPath("shared")))
-    own.push(...describeReaders(readers ?? findSharedReaders({ name: st.name })));
+function copyPreview(
+  targetRoot,
+  st,
+  readers = undefined,
+  { isShared, sharedPath, slot, uniqueLocations, sharedLinkIndex, linkIndexCorrupt } = {},
+) {
+  const own = [copySlotPreview(targetRoot, st.name, st.preview, slot)];
+  const resolvedSharedPath = sharedPath ?? resolveLocationPath("shared");
+  const onShared = isShared ?? samePhysicalPath(targetRoot, resolvedSharedPath);
+  if (onShared) {
+    if (linkIndexCorrupt) {
+      own.push("corrupt_link_index");
+    } else {
+      own.push(
+        ...describeReaders(
+          readers ??
+            findSharedReaders({
+              name: st.name,
+              sharedPath: resolvedSharedPath,
+              locations: uniqueLocations,
+              linkIndex: sharedLinkIndex,
+            }),
+        ),
+      );
+    }
+  }
   return own.join("|");
 }
 
 /** A managed link in the shape of a copy row. A healthy one is always in step with its target, so it has no drift to resolve. */
-function linkedCopyRow(entry, link, { source, targetRoot, readers }) {
+function linkedCopyRow(entry, link, { source, targetRoot, readers, slot }) {
   const receipt = link.canonicalReceipt;
   const installedSource = receipt?.source ?? source?.source ?? null;
   return {
@@ -88,7 +123,7 @@ function linkedCopyRow(entry, link, { source, targetRoot, readers }) {
     preservedUserFiles: [],
     sourceDir: link.resolvedTarget ?? undefined,
     installDir: join(targetRoot, entry.name),
-    preview: copySlotPreview(targetRoot, entry.name, `${link.state}/${link.linkTarget}`),
+    preview: copySlotPreview(targetRoot, entry.name, `${link.state}/${link.linkTarget}`, slot),
     allowedActions: ["uninstall"],
     readers,
     versionChanged: false,
@@ -100,34 +135,93 @@ function linkedCopyRow(entry, link, { source, targetRoot, readers }) {
   };
 }
 
-export function scanCopies(targetRoot, entries, skills, cache) {
+export function indexExternalSourcesByTag(extRegistry) {
+  const map = new Map();
+  for (const record of extRegistry?.sources ?? []) {
+    for (const sk of record.skills ?? []) {
+      if (!sk?.name) continue;
+      const tag = `external:${record.id}/${sk.name}`;
+      if (!map.has(tag)) map.set(tag, { record, sk });
+    }
+  }
+  return map;
+}
+
+export function scanCopies(targetRoot, entries, skills, cache, context = null) {
   const byName = new Map(entries.map((e) => [e.name, e]));
   const history = existsSync(join(targetRoot, STATE_DIR, "log.jsonl"));
   const copies = [];
-  const readers = resolveLocationReaders(normalizeLocationKey(targetRoot)).map((r) => r.agentName);
-  const home = userHome();
+  const home = context?.home ?? userHome();
+  const repoRoot = context?.repoRoot ?? effectiveRepoRoot();
+  const locKey = normalizeLocationKey(targetRoot);
+  const readerRows = context?.readersByKey
+    ? (context.readersByKey.get(locKey) ?? [])
+    : resolveLocationReaders(locKey, home);
+  const readers = readerRows.map((r) => r.agentName);
   const sources = new Map(skills.map((s) => [s.name, toResolvedRepoSkill(s)]));
-  const sharedPath = resolveLocationPath("shared");
+  const sharedPath = context?.sharedPath ?? resolveLocationPath("shared", home);
+  const sharedId = context && "sharedId" in context ? context.sharedId : fileId(sharedPath);
+  const targetId = fileId(targetRoot);
+  const targetSlotParentId = targetId ?? normalizePathForCompare(physicalPath(targetRoot));
+  const isShared = targetId && sharedId ? targetId === sharedId : samePhysicalPath(targetRoot, sharedPath);
+  const uniqueLocations = isShared ? (context?.uniqueLocations ?? resolveAllUniqueLocations(home)) : null;
+
+  let sharedLinkIndex = null;
+  let linkIndexCorrupt = false;
+  if (isShared) {
+    if (context && "sharedLinkIndex" in context) {
+      sharedLinkIndex = context.sharedLinkIndex;
+      linkIndexCorrupt = Boolean(context.linkIndexCorrupt);
+      if (linkIndexCorrupt) context.onLinkIndexCorrupt?.(context.linkIndexError);
+    } else {
+      try {
+        sharedLinkIndex = recordedLinks(sharedPath);
+      } catch (err) {
+        if (err?.code === "corrupt_link_index") {
+          linkIndexCorrupt = true;
+          sharedLinkIndex = [];
+          context?.onLinkIndexCorrupt?.(err.message);
+        } else {
+          throw err;
+        }
+      }
+    }
+  }
+
+  let extBySourceTag = context?.extBySourceTag ?? null;
+  const resolveExternal = (name, sourceTag) => {
+    if (!extBySourceTag) {
+      extBySourceTag = indexExternalSourcesByTag(context?.extRegistry ?? loadExternalSourcesRegistry({ home }));
+    }
+    const hit = extBySourceTag.get(sourceTag);
+    if (!hit || hit.sk.name !== name) return null;
+    try {
+      return materializeRegisteredExternalSkill({ record: hit.record, sk: hit.sk, home, allowFetch: false });
+    } catch {
+      return null;
+    }
+  };
+
   for (const e of entries) {
     if (!e.linkTarget) continue;
-    const link = inspectManagedLink({ targetRoot, name: e.name, repoRoot: effectiveRepoRoot(), sharedPath });
+    const link = inspectManagedLink({ targetRoot, name: e.name, repoRoot, sharedPath });
     if (!link?.owned) continue;
     e.linkState = link.state;
     if (link.healthy) e.status = "managed";
-    copies.push(linkedCopyRow(e, link, { source: sources.get(e.name), targetRoot, readers }));
+    const slot = slotId(join(targetRoot, e.name), targetSlotParentId);
+    copies.push(linkedCopyRow(e, link, { source: sources.get(e.name), targetRoot, readers, slot }));
     sources.delete(e.name);
   }
   for (const e of entries) {
     if (
       !sources.has(e.name) &&
-      /^[a-z0-9][a-z0-9._-]*$/i.test(e.name) &&
-      !e.name.endsWith(".") &&
+      isValidManagedSkillName(e.name) &&
       !e.linkTarget &&
       existsSync(join(e.path, RECEIPT_FILE))
     ) {
       const rec = readReceipt(e.path, targetRoot, e.name);
       const extSkill = rec?.source?.startsWith("external:")
-        ? resolveRegisteredExternalSkill(e.name, rec.source, { home })
+        ? resolveExternal(e.name, rec.source)
         : null;
       sources.set(e.name, extSkill);
     }
@@ -138,7 +232,15 @@ export function scanCopies(targetRoot, entries, skills, cache) {
     const st = inspect(targetRoot, name, skill, cache);
     if (st.kind === "absent" && !st.previousInstall) continue;
     if (entry && st.kind === "managed") entry.status = "managed";
-    const preview = copyPreview(targetRoot, st);
+    const slot = slotId(join(targetRoot, name), targetSlotParentId);
+    const preview = copyPreview(targetRoot, st, undefined, {
+      isShared,
+      sharedPath,
+      slot,
+      uniqueLocations,
+      sharedLinkIndex,
+      linkIndexCorrupt,
+    });
     const { state, sourceDir, installDir, allowedActions, receipt, publication, versionChanged, retired } = st;
     const retRec = retired && receipt?.source ? retiredRecord(receipt.source, name) : null;
     const isLocalAdopted = Boolean(
@@ -213,9 +315,13 @@ function current(
   // Taken before the preview check, so writes can require the directory and readers that were confirmed.
   const targetId = fileId(targetRoot);
   const readers = samePhysicalPath(targetRoot, resolveLocationPath("shared")) ? findSharedReaders({ name }) : null;
-  const slot = targetId ? slotId(join(targetRoot, name), targetId) : null;
+  const slot = existsSync(targetRoot)
+    ? slotId(join(targetRoot, name), targetId ?? normalizePathForCompare(physicalPath(targetRoot)))
+    : null;
   const st = inspect(targetRoot, name, skill);
-  if (!preview || copyPreview(targetRoot, st, readers ?? undefined) !== preview) throw conflict("预览已变化，请刷新后重试");
+  if (!preview || copyPreview(targetRoot, st, readers ?? undefined) !== preview) {
+    throw stalePreviewError("预览已变化，请刷新后重试");
+  }
   const isExternalCopy = Boolean(st.externalManaged || st.receipt?.source?.startsWith("external:"));
   if (
     !repo &&
@@ -271,32 +377,29 @@ export function applyCopyAction(input) {
     if ((!st.retired && !st.localAdopted && !isExternalCopy) || !st.allowedActions.includes("uninstall")) {
       throw conflict("当前状态不允许此操作");
     }
-    let removed;
-    try {
-      removed = removeManagedEntry({
-        targetRoot,
-        name: st.name,
-        skill,
-        root: effectiveRepoRoot(),
-        home: userHome(),
-        expectedSlot: slot,
-        expectedReaders: confirmedReaders ? new Set(confirmedReaders.links.map((l) => l.slot)) : null,
-        checkPreview: ({ kind, status }) => kind === "copy" && status.preview === st.preview,
-      });
-    } catch (err) {
-      if (isRemovalStateConflictError(err)) throw conflict(err.message);
-      throw err;
+    const removed = removeManagedEntry({
+      targetRoot,
+      name: st.name,
+      skill,
+      root: effectiveRepoRoot(),
+      home: userHome(),
+      expectedSlot: slot,
+      expectedReaders: confirmedReaders ? new Set(confirmedReaders.links.map((l) => l.slot)) : null,
+      checkPreview: ({ kind, status }) => kind === "copy" && status.preview === st.preview,
+    });
+    if (removed.outcome === "stale") {
+      throw stalePreviewError(removed.reason || "预览已变化，请刷新后重试");
     }
     if (removed.outcome !== "removed") {
       throw conflict(removed.reason || "预览已变化，请刷新后重试");
     }
     const kindTag = isExternalCopy ? "外部源" : st.localAdopted ? "本地接管" : "已退役";
-    const historyEntry = appendHistoryEntry({
+    const { historyEntry, historyWarning } = tryAppendHistoryEntry({
       verb: "uninstall",
       summary: `卸载${kindTag}技能 ${st.name} · ${locDisplay}`,
       restorable: false,
     });
-    return { ...removed.result, historyEntry };
+    return { ...removed.result, historyEntry, ...(historyWarning ? { historyWarning } : {}) };
   }
 
   if (action === "archive") {
@@ -328,7 +431,7 @@ export function applyCopyAction(input) {
     });
     const copyKindLabel = isExternalCopy ? "外部源副本" : st.localAdopted ? "本地接管副本" : "已退役副本";
     const archiveVerb = isExternalCopy ? "archive-external" : st.localAdopted ? "archive-adopted" : "archive-retired";
-    const historyEntry = appendHistoryEntry({
+    const { historyEntry, historyWarning } = tryAppendHistoryEntry({
       verb: archiveVerb,
       summary: `备份并移除${copyKindLabel} ${st.name} · ${locDisplay}（已备份至 ${displayHomePath(archived.backup)}）`,
       restorable: true,
@@ -341,7 +444,13 @@ export function applyCopyAction(input) {
         backupSnapshot: archived.backupSnapshot,
       },
     });
-    return { name: st.name, action: "archived", backup: archived.backup, historyEntry };
+    return {
+      name: st.name,
+      action: "archived",
+      backup: archived.backup,
+      historyEntry,
+      ...(historyWarning ? { historyWarning } : {}),
+    };
   }
 
   const force = action === "replace";
@@ -354,7 +463,12 @@ export function applyCopyAction(input) {
     throw conflict("当前状态不允许此操作");
   }
   const result = installSkill({ targetRoot, skill, mode, force, expectedPreview: st.preview, expectedSlot: slot });
-  if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
+  if (["blocked", "deferred"].includes(result.action)) {
+    if (result.reasons?.includes("preview changed; inspect again")) {
+      throw stalePreviewError("预览已变化，请刷新后重试");
+    }
+    throw conflict(result.reasons.join(", "));
+  }
 
   let userBackup = result.backup ?? null;
   if (userBackup && existsSync(userBackup)) {
@@ -373,7 +487,7 @@ export function applyCopyAction(input) {
   }
 
   const label = ACTION_LABELS[action] ?? action;
-  const historyEntry = appendHistoryEntry({
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
     verb: force ? "copy-replace" : "copy-sync",
     summary: userBackup
       ? `${label} ${skill.name} · ${locDisplay}（原副本已备份至 ${displayHomePath(userBackup)}）`
@@ -398,5 +512,6 @@ export function applyCopyAction(input) {
     ...result,
     ...(userBackup ? { backup: userBackup } : {}),
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }

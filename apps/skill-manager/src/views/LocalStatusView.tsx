@@ -13,7 +13,12 @@ import {
   Trash2Icon,
   UsersIcon,
 } from "lucide-react";
-import { api } from "~/api";
+import {
+  api,
+  formatInstallerConflictMessage,
+  isInstallerConflictApiError,
+  isStalePreviewApiError,
+} from "~/api";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { ForeignSkillSheet } from "~/components/Overlays";
 import { EvidenceBadge, ToneBadge } from "~/components/SkillIcons";
@@ -181,14 +186,16 @@ function DriftedCopiesTriageCard({
   onActionSuccess,
   onActionError,
   onRefresh,
+  onGlobalWarning,
 }: {
   items: TriageCopyItem[];
   backupBaseDisplay: string;
   keptKeys: Set<string>;
   onToggleKeepLocal: (key: string) => void;
-  onActionSuccess: (title: string, backupPath?: string | null) => void;
+  onActionSuccess: (title: string, backupPath?: string | null, historyRecorded?: boolean) => void;
   onActionError: (msg: string) => void;
   onRefresh: () => Promise<void>;
+  onGlobalWarning?: (msg: string) => void;
 }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [openDiffByKey, setOpenDiffByKey] = useState<
@@ -216,10 +223,18 @@ function DriftedCopiesTriageCard({
         [item.key]: { loading: false, path: filePath, file: diff, error: null },
       }));
     } catch (err) {
+      const message = isStalePreviewApiError(err)
+        ? "预览已过期（磁盘状态已变化），已自动刷新最新状态，请重试查看差异。"
+        : isInstallerConflictApiError(err)
+          ? formatInstallerConflictMessage(err)
+          : (err as Error).message;
       setOpenDiffByKey((prev) => ({
         ...prev,
-        [item.key]: { loading: false, path: filePath, file: null, error: (err as Error).message },
+        [item.key]: { loading: false, path: filePath, file: null, error: message },
       }));
+      if (isStalePreviewApiError(err)) {
+        void onRefresh().catch(() => {});
+      }
     }
   };
 
@@ -257,33 +272,64 @@ function DriftedCopiesTriageCard({
         confirm: needsConfirm ? item.copy.name : undefined,
       });
       setConfirmState(null);
+      const historyRecorded = !res.historyWarning && Boolean(res.historyEntry);
+      const warningSuffix = res.historyWarning ? ` ${res.historyWarning}` : "";
+      let actionTitle: string;
       if (action === "replace") {
-        onActionSuccess(
-          `已自动备份本地修改并将 ${item.locationDisplay}/${item.copy.name} 更新为仓库新版。`,
-          res.backup ?? null,
-        );
+        actionTitle = `已自动备份本地修改并将 ${item.locationDisplay}/${item.copy.name} 更新为仓库新版。${warningSuffix}`;
+        onActionSuccess(actionTitle, res.backup ?? null, historyRecorded);
       } else if (action === "archive") {
         const archiveKindLabel = item.copy.isExternalManaged
           ? "外部源副本"
           : item.copy.isLocalAdopted
             ? "本地接管副本"
             : "退役副本";
-        onActionSuccess(
-          `已安全备份并从 ${item.locationDisplay}/${item.copy.name} 移除${archiveKindLabel}。`,
-          res.backup ?? null,
-        );
+        actionTitle = `已安全备份并从 ${item.locationDisplay}/${item.copy.name} 移除${archiveKindLabel}。${warningSuffix}`;
+        onActionSuccess(actionTitle, res.backup ?? null, historyRecorded);
       } else if (action === "uninstall") {
-        onActionSuccess(`已卸载无改动的退役副本 ${item.locationDisplay}/${item.copy.name}。`);
+        actionTitle = `已卸载无改动的退役副本 ${item.locationDisplay}/${item.copy.name}。${warningSuffix}`;
+        onActionSuccess(actionTitle, null, historyRecorded);
       } else if (action === "refresh") {
-        onActionSuccess(`已刷新 ${item.locationDisplay}/${item.copy.name} 的受管回执（本地文件零改动）。`);
+        actionTitle = `已刷新 ${item.locationDisplay}/${item.copy.name} 的受管回执（本地文件零改动）。${warningSuffix}`;
+        onActionSuccess(actionTitle, null, historyRecorded);
       } else if (action === "update") {
-        onActionSuccess(`已将 ${item.locationDisplay}/${item.copy.name} 更新至仓库最新版本。`);
+        actionTitle = `已将 ${item.locationDisplay}/${item.copy.name} 更新至仓库最新版本。${warningSuffix}`;
+        onActionSuccess(actionTitle, null, historyRecorded);
       } else {
-        onActionSuccess(`已补齐 ${item.locationDisplay}/${item.copy.name} 的缺失文件。`);
+        actionTitle = `已补齐 ${item.locationDisplay}/${item.copy.name} 的缺失文件。${warningSuffix}`;
+        onActionSuccess(actionTitle, null, historyRecorded);
       }
-      await onRefresh();
+      if (res.historyWarning) {
+        const persistentMsg = res.backup
+          ? `${actionTitle} 原副本已备份至 ${res.backup}（未写入操作历史，请妥善保留该备份路径）`
+          : actionTitle;
+        onGlobalWarning?.(persistentMsg);
+      }
+      try {
+        await onRefresh();
+      } catch {
+      }
     } catch (err) {
-      onActionError(`${item.locationDisplay}/${item.copy.name}：${(err as Error).message}`);
+      if (isStalePreviewApiError(err)) {
+        setConfirmState(null);
+        setOpenDiffByKey((prev) => {
+          if (!(item.key in prev)) return prev;
+          const next = { ...prev };
+          delete next[item.key];
+          return next;
+        });
+        onActionError(
+          `${item.locationDisplay}/${item.copy.name}：预览已过期（磁盘状态已变化），已自动刷新最新状态，请核对后重试。`,
+        );
+        try {
+          await onRefresh();
+        } catch {
+        }
+      } else if (isInstallerConflictApiError(err)) {
+        onActionError(`${item.locationDisplay}/${item.copy.name}：${formatInstallerConflictMessage(err)}`);
+      } else {
+        onActionError(`${item.locationDisplay}/${item.copy.name}：${(err as Error).message}`);
+      }
     } finally {
       setBusyKey(null);
     }
@@ -626,7 +672,7 @@ function IssuesOverviewCard({
   model: WorkspaceModel;
   issues: DirectoryIssue[];
   hideWhenEmpty?: boolean;
-  onFixIssue: (issue: DirectoryIssue) => Promise<void>;
+  onFixIssue: (issue: DirectoryIssue) => Promise<string | null>;
   onOpenForeign: (target: ForeignTargetRef) => void;
 }) {
   const [fixingId, setFixingId] = useState<string | null>(null);
@@ -645,18 +691,24 @@ function IssuesOverviewCard({
     setFixNotice(null);
     setRemovingDuplicates(true);
     let doneCount = 0;
+    let lastWarning: string | null = null;
     try {
       for (const iss of dupIssues) {
         setFixingId(iss.id);
         try {
-          await onFixIssue(iss);
+          const warning = await onFixIssue(iss);
+          if (warning) lastWarning = warning;
         } catch (err) {
           setFixError(`已移除 ${doneCount}/${dupCount} 项。在 ${iss.locationDisplay}/${iss.skillName} 停止。${(err as Error).message}`);
           return;
         }
         doneCount++;
       }
-      setFixNotice(`已移除 ${doneCount} 个重复副本。可在「历史」页查看卸载记录。`);
+      setFixNotice(
+        lastWarning
+          ? `已移除 ${doneCount} 个重复副本。${lastWarning}`
+          : `已移除 ${doneCount} 个重复副本。可在「历史」页查看卸载记录。`,
+      );
     } finally {
       setFixingId(null);
       setRemovingDuplicates(false);
@@ -784,8 +836,10 @@ function IssuesOverviewCard({
                             setFixError(null);
                             setFixNotice(null);
                             try {
-                              await onFixIssue(iss);
-                              setFixNotice(`已处理 ${iss.locationDisplay}/${iss.skillName}（${iss.fixLabel}）。`);
+                              const warning = await onFixIssue(iss);
+                              setFixNotice(
+                                `已处理 ${iss.locationDisplay}/${iss.skillName}（${iss.fixLabel}）。${warning ? ` ${warning}` : ""}`,
+                              );
                             } catch (err) {
                               setFixError(`${iss.locationDisplay}/${iss.skillName}：${(err as Error).message}`);
                             } finally {
@@ -1133,6 +1187,7 @@ function LocationsOverviewCard({
   const [confirmClearKey, setConfirmClearKey] = useState<string | null>(null);
   const [dirError, setDirError] = useState<string | null>(null);
   const [dirNotice, setDirNotice] = useState<string | null>(null);
+  const [dirWarning, setDirWarning] = useState<string | null>(null);
   const targetKeySet = useMemo(() => new Set(model.targets.map((t) => t.key)), [model.targets]);
 
   const visibleLocations = useMemo(
@@ -1148,6 +1203,7 @@ function LocationsOverviewCard({
     setBusyKey(locKey);
     setDirError(null);
     setDirNotice(null);
+    setDirWarning(null);
     try {
       const res = await api.applySkills({
         verb: "uninstall",
@@ -1156,9 +1212,26 @@ function LocationsOverviewCard({
         onlyKeys: [locKey],
       });
       setConfirmClearKey(null);
-      setDirNotice(locDisplay + " · 移除 " + (res.targets[0]?.removed.length ?? 0) + " 项。"
-        + res.targets.flatMap(t => t.skipped.map(item => `${item.name} · ${item.reason}`)).join("，"));
-      await onRefresh();
+      setDirWarning(res.historyWarning ?? null);
+      const failedTargets = res.targets.filter((t) => !t.ok || Boolean(t.error));
+      if (failedTargets.length > 0) {
+        setDirError(
+          failedTargets
+            .map((t) => `${t.display}：${t.error || "目录操作失败"}`)
+            .join("；"),
+        );
+      } else {
+        const skippedText = res.targets
+          .flatMap((t) => t.skipped.map((item) => `${item.name} · ${item.reason}`))
+          .join("，");
+        setDirNotice(
+          `${locDisplay} · 移除 ${res.targets[0]?.removed.length ?? 0} 项。${skippedText}`,
+        );
+      }
+      try {
+        await onRefresh();
+      } catch {
+      }
     } catch (err) {
       setDirError((err as Error).message);
     } finally {
@@ -1198,6 +1271,15 @@ function LocationsOverviewCard({
           <Alert variant="success">
             <CheckIcon className="size-4" />
             <AlertTitle>{dirNotice}</AlertTitle>
+          </Alert>
+        </div>
+      )}
+      {dirWarning && (
+        <div className="px-5 pt-3">
+          <Alert variant="warning">
+            <AlertTriangleIcon className="size-4" />
+            <AlertTitle>操作历史记录提示</AlertTitle>
+            <AlertDescription>{dirWarning}</AlertDescription>
           </Alert>
         </div>
       )}
@@ -1413,13 +1495,15 @@ export function LocalStatusView({
   model,
   onFixIssue,
   onRefresh,
+  onGlobalWarning,
 }: {
   snapshot: Snapshot;
   selectedAgents: string[];
   setSelectedAgents: React.Dispatch<React.SetStateAction<string[]>>;
   model: WorkspaceModel;
-  onFixIssue: (issue: DirectoryIssue) => Promise<void>;
+  onFixIssue: (issue: DirectoryIssue) => Promise<string | null>;
   onRefresh: () => Promise<void>;
+  onGlobalWarning?: (msg: string) => void;
 }) {
   const foreignRows = model.foreignEntries;
   const counts = model.triageCounts;
@@ -1434,6 +1518,7 @@ export function LocalStatusView({
   const [triageNotice, setTriageNotice] = useState<{
     title: string;
     backupPath?: string | null;
+    historyRecorded?: boolean;
   } | null>(null);
   const [triageError, setTriageError] = useState<string | null>(null);
   const [selectedForeign, setSelectedForeign] = useState<ForeignTargetRef | null>(null);
@@ -1446,6 +1531,14 @@ export function LocalStatusView({
   const existingLocCount = useMemo(
     () => model.uniqueLocations.filter((l) => l.exists).length,
     [model.uniqueLocations],
+  );
+  const corruptLinkLocations = useMemo(
+    () => model.uniqueLocations.filter((l) => l.linkIndexCorrupt),
+    [model.uniqueLocations],
+  );
+  const hasCorruptLinkIndex = corruptLinkLocations.length > 0;
+  const corruptLinkDetails = corruptLinkLocations.map(
+    (l) => `${l.display}：${l.linkIndexError || "链接索引文件损坏"}`,
   );
 
   const filterPills: { id: TriageFilterId; label: string; count: number }[] = [
@@ -1497,6 +1590,25 @@ export function LocalStatusView({
           </p>
         </div>
       </div>
+
+      {hasCorruptLinkIndex && (
+        <div className="mb-4">
+          <Alert variant="warning">
+            <AlertTriangleIcon className="size-4" />
+            <AlertTitle>检测到共享目录链接索引损坏，已降级保护共享写入</AlertTitle>
+            <AlertDescription className="text-xs break-all">
+              <div>
+                状态扫描仍可读取，但为防止误断其他宿主联接，共享副本的破坏性写入与卸载操作将被拦截，请先核对或修复链接索引文件。
+              </div>
+              {corruptLinkDetails.map((detail) => (
+                <div key={detail} className="font-mono">
+                  {detail}
+                </div>
+              ))}
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-6">
         <Card className="shadow-xs border-[#e2dfd7] py-4 px-5 gap-1.5">
@@ -1590,13 +1702,19 @@ export function LocalStatusView({
 
           {triageNotice && (
             <div className="mb-4">
-              <Alert variant="success">
-                <CheckIcon className="size-4" />
+              <Alert variant={triageNotice.historyRecorded === false ? "warning" : "success"}>
+                {triageNotice.historyRecorded === false ? (
+                  <AlertTriangleIcon className="size-4" />
+                ) : (
+                  <CheckIcon className="size-4" />
+                )}
                 <AlertTitle>{triageNotice.title}</AlertTitle>
                 {triageNotice.backupPath && (
                   <AlertDescription className="text-xs break-all mt-1">
                     原副本备份落点：<code className="path">{triageNotice.backupPath}</code>
-                    （可在「历史」页查看或一键恢复）
+                    {triageNotice.historyRecorded === false
+                      ? "（未写入操作历史，请妥善保留该备份路径）"
+                      : "（可在「历史」页查看或一键恢复）"}
                   </AlertDescription>
                 )}
               </Alert>
@@ -1609,14 +1727,16 @@ export function LocalStatusView({
               backupBaseDisplay={backupBaseDisplay}
               keptKeys={keptKeys}
               onToggleKeepLocal={handleToggleKeepLocal}
-              onActionSuccess={(title, backupPath) => {
+              onActionSuccess={(title, backupPath, historyRecorded) => {
                 setTriageError(null);
-                setTriageNotice({ title, backupPath });
+                setTriageNotice({ title, backupPath, historyRecorded });
               }}
               onActionError={(msg) => {
+                if (msg) setTriageNotice(null);
                 setTriageError(msg || null);
               }}
               onRefresh={onRefresh}
+              onGlobalWarning={onGlobalWarning}
             />
           )}
 

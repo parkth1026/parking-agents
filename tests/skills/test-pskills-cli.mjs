@@ -1346,3 +1346,57 @@ test("invalid --target / scope combinations exit with code 2 consistently across
     assert.equal(body.code, "invalid_arguments");
   }
 });
+
+test("recordCliLocator honors PARKING_AGENTS_REPO_ROOT across doctor, adopt, add, and update", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pskills-locator-env-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const fakeRepo = join(root, "custom-repo");
+  const extSrc = join(root, "ext-loc-src");
+  mkdirSync(join(fakeRepo, "scripts"), { recursive: true });
+  mkdirSync(join(fakeRepo, "config"), { recursive: true });
+  mkdirSync(join(fakeRepo, "skills", "pub", "demo-skill"), { recursive: true });
+  mkdirSync(extSrc, { recursive: true });
+
+  writeFileSync(join(fakeRepo, "scripts", "pskills.mjs"), "// stub locator target\n");
+  writeFileSync(join(fakeRepo, "config", "catalog.json"), "{}");
+  writeFileSync(join(fakeRepo, "skills", "pub", "demo-skill", "SKILL.md"), "---\nname: demo-skill\ndescription: demo\n---\n");
+  writeFileSync(join(extSrc, "SKILL.md"), "---\nname: loc-ext-skill\ndescription: external skill\n---\n");
+
+  const env = makeIsolatedEnv(home, { PARKING_AGENTS_REPO_ROOT: fakeRepo });
+  const locatorPath = join(home, ".parking-agents", "cli-locator.json");
+  const assertLocatorMatchesFakeRepo = (label) => {
+    assert.equal(existsSync(locatorPath), true, `${label} must write cli-locator.json`);
+    const doc = JSON.parse(readFileSync(locatorPath, "utf8"));
+    assert.equal(doc.repoRoot, fakeRepo, `${label} must record PARKING_AGENTS_REPO_ROOT`);
+    assert.equal(doc.cliPath, join(fakeRepo, "scripts", "pskills.mjs"));
+  };
+
+  // 1. doctor (clean home -> exits 0 and writes locator)
+  const docRes = runPskills(["doctor", "--json"], { env });
+  assert.equal(docRes.status, 0, docRes.stdout + docRes.stderr);
+  assertLocatorMatchesFakeRepo("doctor");
+  rmSync(locatorPath, { force: true });
+
+  // 2. adopt
+  mkdirSync(join(home, ".agents", "skills", "adopt-me"), { recursive: true });
+  writeFileSync(join(home, ".agents", "skills", "adopt-me", "SKILL.md"), "---\nname: adopt-me\ndescription: adoptable\n---\n");
+  const adoptRes = runPskills(["adopt", "--skills", "adopt-me", "--target", "shared", "--json"], { env });
+  assert.equal(adoptRes.status, 0, adoptRes.stdout + adoptRes.stderr);
+  assertLocatorMatchesFakeRepo("adopt");
+  rmSync(locatorPath, { force: true });
+
+  // 3. add
+  const addPrev = runPskills(["add", extSrc, "--agents", "codex", "--dry-run", "--json"], { env });
+  assert.equal(addPrev.status, 0, addPrev.stdout + addPrev.stderr);
+  const addPreview = JSON.parse(addPrev.stdout).preview;
+  const addRes = runPskills(["add", extSrc, "--agents", "codex", "--expected-preview", addPreview, "--json"], { env });
+  assert.equal(addRes.status, 0, addRes.stdout + addRes.stderr);
+  assertLocatorMatchesFakeRepo("add");
+  rmSync(locatorPath, { force: true });
+
+  // 4. update
+  const updRes = runPskills(["update", "--json"], { env });
+  assert.equal(updRes.status, 0, updRes.stdout + updRes.stderr);
+  assertLocatorMatchesFakeRepo("update");
+});

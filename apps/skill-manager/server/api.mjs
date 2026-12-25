@@ -8,49 +8,63 @@ import {
   installSkill,
   planInstall,
   readReceipt,
+  recordedLinks,
   removeLink,
   resolveSkillDir,
   restoreBackupSkill,
   uninstallSkill,
 } from "../../../scripts/skill-install-copy.mjs";
-import { copySlotPreview, scanCopies } from "./copy-ops.mjs";
+import { stalePreviewError } from "../../../scripts/skill-confirmation.mjs";
+import { copySlotPreview, indexExternalSourcesByTag, scanCopies } from "./copy-ops.mjs";
 import {
-  appendHistoryEntry,
-  atomicReplaceFile,
   backupRoot,
   loadHistoryRecords,
   publicHistoryView,
-  saveHistoryRecords,
+  tryAppendHistoryEntry,
+  updateHistoryRecords,
 } from "./history.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { SETS, discoverRepoSkills, repoRoot, repoSources } from "../../../scripts/skill-links.mjs";
+import { randomToken, withDirLock, writeFileAtomic } from "../../../scripts/skill-fs-primitives.mjs";
 import { installBatch, uninstallBatch } from "../../../scripts/skill-install-batch.mjs";
 import { removeLocationEntries, verifier } from "../../../scripts/skill-removal.mjs";
 import { inspectManagedLink, slotReceipt } from "../../../scripts/skill-install-mode.mjs";
-import { fileId, normalizePathForCompare, resolveStoredLinkTarget, slotId } from "../../../scripts/skill-paths.mjs";
+import {
+  fileId,
+  isSafeDirEntryName,
+  isValidManagedSkillName,
+  normalizePathForCompare,
+  physicalPath,
+  resolveStoredLinkTarget,
+  slotId,
+} from "../../../scripts/skill-paths.mjs";
 import {
   AGENTS,
   SHARED_PROMPT_AGENTS,
   SKILL_LOCATIONS,
+  buildLocationReadersIndex,
   deriveDefaultAgentIdsFromDetections,
   detectAgent,
   displayHomePath,
   findAgent,
   findPromptAgent,
   findSkillLocation,
+  resolveAllUniqueLocations,
   resolveInstructionPath,
   resolveLocationInfo,
   resolveLocationPath,
@@ -59,6 +73,7 @@ import {
 import {
   addExternalSource,
   listExternalSources,
+  loadExternalSourcesRegistry,
   removeExternalSource,
   resolveRegisteredExternalSkill,
   updateExternalSourcesAsync,
@@ -77,14 +92,11 @@ import {
   executeRoutedSkillPlan,
   filterSkillsBySet,
   isHostMetadata,
-  isValidSkillEntryName,
   loadCatalog,
   resolveSingleSkillIconFile,
   toResolvedRepoSkill,
 } from "../../../scripts/skill-routing.mjs";
 import { movePathSafe, removeSkillEntries, scanSkillDir, timestamp, uniqueBackupPath } from "./skill-ops.mjs";
-
-export { appendHistoryEntry, backupRoot };
 
 const PROMPT_READ_LIMIT = 2 * 1024 * 1024;
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -129,7 +141,7 @@ function inspectFileStat(path, home = userHome()) {
   try {
     const lst = lstatSync(path);
     meta.isLink = lst.isSymbolicLink();
-    st = statSync(path);
+    st = meta.isLink ? statSync(path) : lst;
   } catch (err) {
     if (err.code !== "ENOENT") meta.error = err.message;
     else if (meta.isLink) meta.error = "链接目标不存在";
@@ -182,12 +194,52 @@ export function buildSnapshot() {
 
   const cache = new Map();
   const scanByKey = new Map();
+  const sharedPath = resolveLocationPath("shared", home);
+  const sharedId = fileId(sharedPath);
+  const uniqueLocations = resolveAllUniqueLocations(home);
+  const readersByKey = buildLocationReadersIndex(home);
+  const extRegistry = loadExternalSourcesRegistry({ home });
+  const extBySourceTag = indexExternalSourcesByTag(extRegistry);
+  let sharedLinkIndex = [];
+  let sharedLinkIndexCorrupt = false;
+  let sharedLinkIndexError = null;
+  if (existsSync(sharedPath)) {
+    try {
+      sharedLinkIndex = recordedLinks(sharedPath);
+    } catch (err) {
+      if (err?.code === "corrupt_link_index") {
+        sharedLinkIndexCorrupt = true;
+        sharedLinkIndexError = err.message;
+      } else {
+        throw err;
+      }
+    }
+  }
+  const activeRepoRoot = effectiveRepoRoot();
   const locations = SKILL_LOCATIONS.map((loc) => {
     const info = resolveLocationInfo(loc, home);
     let scan = scanByKey.get(info.normalizedKey);
     if (!scan) {
       scan = scanSkillDir(info.path, { sources: repoSources, metaCache });
-      scan.copies = scan.exists ? scanCopies(info.path, scan.entries, skills, cache) : [];
+      scan.copies = scan.exists
+        ? scanCopies(info.path, scan.entries, skills, cache, {
+            home,
+            repoRoot: activeRepoRoot,
+            sharedPath,
+            sharedId,
+            uniqueLocations,
+            readersByKey,
+            extRegistry,
+            extBySourceTag,
+            sharedLinkIndex,
+            linkIndexCorrupt: sharedLinkIndexCorrupt,
+            linkIndexError: sharedLinkIndexError,
+            onLinkIndexCorrupt: (errMsg) => {
+              scan.linkIndexCorrupt = true;
+              scan.linkIndexError = errMsg;
+            },
+          })
+        : [];
       scanByKey.set(info.normalizedKey, scan);
     }
     return {
@@ -348,61 +400,77 @@ export function applyAgentSkills(payload = {}) {
   const badTargets = result.targets.filter((t) => !t.ok);
 
   let historyEntry = null;
+  let historyWarning = null;
   if (result.verb === "uninstall") {
     const removedCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
     const materializedCount = result.targets.reduce((acc, t) => acc + (t.materialized?.length ?? 0), 0);
     const skippedCount = result.targets.reduce((acc, t) => acc + (t.skipped?.length ?? 0), 0);
     const restorableCount = Array.isArray(_restoreCopies) ? _restoreCopies.length : 0;
-    const retiredRemoved = Math.max(0, removedCount - restorableCount);
-    const retiredNote =
-      retiredRemoved > 0
-        ? restorableCount > 0
-          ? `（可恢复 ${restorableCount} 个现役副本；另 ${retiredRemoved} 个已退役副本仓库无源不可恢复）`
-          : `（已退役副本仓库无源，不可从历史一键重装）`
-        : "";
-    const materializedNote = materializedCount > 0 ? `，另将 ${materializedCount} 处关联宿主转为独立安装` : "";
-    const summary =
-      removedCount === 0 && materializedCount === 0
-        ? `卸载 ${result.skills.length} 个技能 · 未移除任何项（${skippedCount} 项跳过或受保护）`
-        : `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 项受管安装${materializedNote}${retiredNote}`;
-    historyEntry = appendHistoryEntry({
-      verb: "uninstall",
-      summary,
-      restorable: restorableCount > 0,
-      restorePayload:
-        restorableCount > 0
-          ? { type: "uninstall-copies", copies: _restoreCopies }
-          : null,
-    });
+    if (removedCount > 0 || materializedCount > 0) {
+      const retiredRemoved = Math.max(0, removedCount - restorableCount);
+      const retiredNote =
+        retiredRemoved > 0
+          ? restorableCount > 0
+            ? `（可恢复 ${restorableCount} 个现役副本；另 ${retiredRemoved} 个已退役副本仓库无源不可恢复）`
+            : `（已退役副本仓库无源，不可从历史一键重装）`
+          : "";
+      const materializedNote = materializedCount > 0 ? `，另将 ${materializedCount} 处关联宿主转为独立安装` : "";
+      const issueNotes = [
+        ...(skippedCount > 0 ? [`${skippedCount} 项跳过或受保护`] : []),
+        ...(badTargets.length > 0 ? [`${badTargets.length} 位置失败`] : []),
+      ];
+      const issueSuffix = issueNotes.length > 0 ? `（${issueNotes.join("，")}）` : "";
+      const summary = `卸载 ${result.skills.length} 个技能 · 共从 ${okTargets.length} 个位置移除 ${removedCount} 项受管安装${materializedNote}${retiredNote}${issueSuffix}`;
+      ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+        verb: "uninstall",
+        summary,
+        restorable: restorableCount > 0,
+        restorePayload:
+          restorableCount > 0
+            ? { type: "uninstall-copies", copies: _restoreCopies }
+            : null,
+      }));
+    }
   } else {
     const createdCount = result.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
     const skippedCount = result.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
     const sweptCount = result.targets.reduce((acc, t) => acc + t.removed.length, 0);
-    const label = result.verb === "sync-set" ? `按 ${result.set} 档整档同步` : `安装 ${result.skills.length} 个技能`;
-    const extras = [
-      `${result.installMode === "link" ? "直链" : "副本 + 联接"} +${createdCount} 项`,
-      ...(sweptCount ? [`清理套档外 ${sweptCount} 项`] : []),
-      ...(skippedCount ? [`${skippedCount} 项受保护`] : []),
-      ...(badTargets.length ? [`${badTargets.length} 位置失败`] : []),
-    ].join("，");
-    historyEntry = appendHistoryEntry({
-      verb: "install",
-      summary: `${label} → ${okTargets.length} 个位置完成（${extras}）`,
-      restorable: false,
-    });
+    const materializedCount = result.targets.reduce((acc, t) => acc + (t.materialized?.length ?? 0), 0);
+    if (createdCount > 0 || sweptCount > 0 || materializedCount > 0) {
+      const label = result.verb === "sync-set" ? `按 ${result.set} 档整档同步` : `安装 ${result.skills.length} 个技能`;
+      const extras = [
+        `${result.installMode === "link" ? "直链" : "副本 + 联接"} +${createdCount} 项`,
+        ...(sweptCount ? [`清理套档外 ${sweptCount} 项`] : []),
+        ...(materializedCount ? [`转独立安装 ${materializedCount} 处`] : []),
+        ...(skippedCount ? [`${skippedCount} 项受保护`] : []),
+        ...(badTargets.length ? [`${badTargets.length} 位置失败`] : []),
+      ].join("，");
+      const doneWord = badTargets.length > 0 || skippedCount > 0 ? "部分完成" : "完成";
+      ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+        verb: "install",
+        summary: `${label} → ${okTargets.length} 个位置${doneWord}（${extras}）`,
+        restorable: false,
+      }));
+    }
   }
 
-  return { ...result, historyEntry };
+  return { ...result, historyEntry, ...(historyWarning ? { historyWarning } : {}) };
 }
 
-function validateSkillEntryName(skillName) {
-  if (!isValidSkillEntryName(skillName) || isHostMetadata(skillName)) {
+function assertSafeForeignEntryName(entryName) {
+  if (!isSafeDirEntryName(entryName) || isHostMetadata(entryName)) {
+    throw httpError(400, `非法目录条目名称: ${entryName}`, "bad_request");
+  }
+}
+
+function assertManagedSkillName(skillName) {
+  if (!isValidManagedSkillName(skillName) || isHostMetadata(skillName)) {
     throw httpError(400, `非法技能名称: ${skillName}`, "bad_request");
   }
 }
 
 export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {}) {
-  validateSkillEntryName(skillName);
+  assertManagedSkillName(skillName);
   const home = userHome();
   const loc = resolveLocationInfo(locationById(locationId), home);
   const owner = AGENTS.find(a => a.ownLocationId === loc.id);
@@ -439,8 +507,15 @@ export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {})
       onlyKeys: [loc.normalizedKey],
       previews: { [loc.normalizedKey]: { [skillName]: `uninstall/${preview}` } },
     });
-    if (!result.targets[0]?.removed.length) throw httpError(409, "副本受保护", "conflict");
-    return { ok: true, kind, locationId, skillName, historyEntry: result.historyEntry };
+    if (!result.targets[0]?.removed.length) throw httpError(409, "副本受保护", "conflict", { zeroWrite: true });
+    return {
+      ok: true,
+      kind,
+      locationId,
+      skillName,
+      historyEntry: result.historyEntry,
+      ...(result.historyWarning ? { historyWarning: result.historyWarning } : {}),
+    };
   }
 
   // Standalone (`external:*` or `local:adopted`) duplicate removal when both shared & private copies carry identical clean receipts
@@ -489,12 +564,19 @@ export function fixDirectoryIssue({ kind, locationId, skillName, preview } = {})
     throw httpError(409, un.reasons?.join(", ") || "副本受保护", "conflict");
   }
   const kindTag = ownReceipt.source.startsWith("external:") ? "外部源" : "本地接管";
-  const historyEntry = appendHistoryEntry({
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
     verb: "uninstall",
     summary: `移除重复${kindTag}副本 ${skillName} · ${loc.display}（保留共享目录副本）`,
     restorable: false,
   });
-  return { ok: true, kind, locationId, skillName, historyEntry };
+  return {
+    ok: true,
+    kind,
+    locationId,
+    skillName,
+    historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
+  };
 }
 
 const inspectLinkAt = (loc, name) =>
@@ -514,7 +596,7 @@ export function inspectForeignEntry({ locationId, name } = {}) {
   if (!locationId || typeof locationId !== "string") {
     throw httpError(400, "缺少目录标识 locationId", "bad_request");
   }
-  validateSkillEntryName(name);
+  assertSafeForeignEntryName(name);
   const loc = resolveLocationInfo(locationById(locationId), userHome());
   const info = describeForeign(loc, name);
   return {
@@ -528,7 +610,7 @@ export function adoptForeignEntry({ locationId, name, preview } = {}) {
   if (!locationId || typeof locationId !== "string") {
     throw httpError(400, "缺少目录标识 locationId", "bad_request");
   }
-  validateSkillEntryName(name);
+  assertManagedSkillName(name);
   if (!preview || typeof preview !== "string") {
     throw httpError(400, "缺少预览摘要 preview，请先检查外来条目", "bad_request");
   }
@@ -542,6 +624,9 @@ export function adoptForeignEntry({ locationId, name, preview } = {}) {
     expectedPreview: preview,
   });
   if (res.action !== "adopted") {
+    if (res.reasons?.includes("preview changed; inspect again")) {
+      throw stalePreviewError("预览已变化，请刷新后重试");
+    }
     throw httpError(
       409,
       res.reasons?.join("；") || "预览已变化或条目不可接管，请刷新后重试",
@@ -552,7 +637,7 @@ export function adoptForeignEntry({ locationId, name, preview } = {}) {
     res.kind === "foreign-link"
       ? "外部软链已无损解耦为独立副本，外部源目录未改动"
       : "原未纳管目录已备份保全并转为受管副本";
-  const historyEntry = appendHistoryEntry({
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
     verb: "adopt",
     summary: `接管外来技能 ${name} · ${loc.display}（${kindNote}）`,
     restorable: false,
@@ -563,6 +648,7 @@ export function adoptForeignEntry({ locationId, name, preview } = {}) {
     locationDisplay: loc.display,
     ...res,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }
 
@@ -570,19 +656,21 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
   if (!locationId || typeof locationId !== "string") {
     throw httpError(400, "缺少目录标识 locationId", "bad_request");
   }
-  validateSkillEntryName(name);
+  assertSafeForeignEntryName(name);
   const expectedPreview = requirePreview(preview, "缺少预览摘要 preview，请先检查外来条目");
   const loc = resolveLocationInfo(locationById(locationId), userHome());
   const info = describeForeign(loc, name);
   if (info.preview !== expectedPreview) {
-    throw httpError(409, "预览已变化，请刷新后重试", "conflict");
+    throw stalePreviewError("预览已变化，请刷新后重试");
   }
   if (info.kind === "absent") {
     throw httpError(404, `条目不存在: ${name}`, "not_found");
   }
   if (info.kind === "managed") {
-    throw httpError(409, "该条目已是受管副本，请通过受管卸载操作移除", "conflict");
+    throw httpError(409, "该条目已是受管副本，请通过受管卸载操作移除", "conflict", { zeroWrite: true });
   }
+  const locationFileId = fileId(loc.path);
+  const locationPhysicalPath = normalizePathForCompare(physicalPath(loc.path));
   const { removed, failures } = removeSkillEntries({ target: loc.path, names: [name] });
   if (failures.length > 0 || removed.length === 0) {
     throw httpError(409, failures.join("；") || "移除外来条目失败", "conflict");
@@ -595,6 +683,8 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
         kind: "backed-up",
         locationId: loc.id,
         locationPath: loc.path,
+        locationFileId,
+        locationPhysicalPath,
         skillName: name,
         backupPath: item.backup,
       }
@@ -604,6 +694,8 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
           kind: "unlinked",
           locationId: loc.id,
           locationPath: loc.path,
+          locationFileId,
+          locationPhysicalPath,
           skillName: name,
           linkTarget: info.linkTarget,
         }
@@ -611,7 +703,7 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
   const summary = isBackedUp
     ? `安全备份移除外来条目 ${name} · ${loc.display}（已移至 ${displayHomePath(item.backup)}）`
     : `移除外来软链 ${name} · ${loc.display}（仅解除链接，外部源目录未改动）`;
-  const historyEntry = appendHistoryEntry({
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
     verb: "foreign-remove",
     summary,
     restorable: Boolean(restorePayload),
@@ -625,16 +717,68 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
     backup: item.backup ?? null,
     linkTarget: info.linkTarget,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }
 
-function restoreLink({ targetRoot, item, parentId }) {
+const activeRestoreIds = new Set();
+
+function ensureVerifiedRestoreTarget(targetRoot, { existed, parentId, previewPhysicalPath }) {
+  if (existed) {
+    const curId = fileId(targetRoot);
+    if (curId !== parentId || normalizePathForCompare(physicalPath(targetRoot)) !== previewPhysicalPath) {
+      throw httpError(409, "安装目录在恢复前发生变化，已中止恢复", "restore_conflict");
+    }
+    return parentId ?? previewPhysicalPath;
+  }
+  const before = lstatSync(targetRoot, { throwIfNoEntry: false });
+  if (before?.isSymbolicLink() || (before && !before.isDirectory())) {
+    throw httpError(409, "安装目录路径被符号链接或非目录占用，已中止恢复", "restore_conflict");
+  }
+  if (normalizePathForCompare(physicalPath(targetRoot)) !== previewPhysicalPath) {
+    throw httpError(409, "安装目录物理路径已变化，已中止恢复", "restore_conflict");
+  }
+  mkdirSync(targetRoot, { recursive: true });
+  const after = lstatSync(targetRoot, { throwIfNoEntry: false });
+  if (!after || after.isSymbolicLink() || !after.isDirectory()) {
+    throw httpError(409, "安装目录不是真实目录，已中止恢复", "restore_conflict");
+  }
+  if (normalizePathForCompare(physicalPath(targetRoot)) !== previewPhysicalPath) {
+    throw httpError(409, "安装目录物理路径已变化，已中止恢复", "restore_conflict");
+  }
+  return fileId(targetRoot) ?? previewPhysicalPath;
+}
+
+function verifyForeignRestoreRoot(root, payload) {
+  const rootLstat = lstatSync(root, { throwIfNoEntry: false });
+  if (rootLstat?.isSymbolicLink()) {
+    throw httpError(409, "安装目录路径被符号链接占用，已中止恢复", "restore_conflict", { zeroWrite: true });
+  }
+  const expectedPhysicalPath = payload.locationPhysicalPath ?? normalizePathForCompare(resolve(root));
+  if (payload.locationFileId !== undefined && payload.locationFileId !== null) {
+    ensureVerifiedRestoreTarget(root, {
+      existed: true,
+      parentId: payload.locationFileId,
+      previewPhysicalPath: expectedPhysicalPath,
+    });
+  } else if (!rootLstat) {
+    ensureVerifiedRestoreTarget(root, {
+      existed: false,
+      parentId: null,
+      previewPhysicalPath: expectedPhysicalPath,
+    });
+  } else if (!rootLstat.isDirectory() || normalizePathForCompare(physicalPath(root)) !== expectedPhysicalPath) {
+    throw httpError(409, "安装目录在恢复前发生变化，已中止恢复", "restore_conflict", { zeroWrite: true });
+  }
+}
+
+function restoreLink({ targetRoot, item, existed, parentId, previewPhysicalPath }) {
   const path = join(targetRoot, item.skillName);
   const sharedPath = resolveLocationPath("shared");
   const destination = resolveStoredLinkTarget(path, item.linkTarget);
   const canonicalRoot = item.linkState === "linked-canonical" ? sharedPath : null;
-  mkdirSync(targetRoot, { recursive: true });
-  const slot = slotId(path, parentId ?? fileId(targetRoot));
+  const verifiedParentId = ensureVerifiedRestoreTarget(targetRoot, { existed, parentId, previewPhysicalPath });
+  const slot = slotId(path, verifiedParentId);
   const row = installLink({
     targetRoot,
     name: item.skillName,
@@ -654,13 +798,16 @@ function restoreLink({ targetRoot, item, parentId }) {
     sharedPath,
   });
   if (!link?.healthy) {
-    const undone = removeLink({
-      targetRoot,
-      name: item.skillName,
-      link: link?.linkTarget ?? destination,
-      verify: () => slotId(path) === slot,
-    });
-    if (canonicalRoot && undone.action === "removed") forgetLink({ canonicalRoot, linkPath: path });
+    try {
+      const undone = removeLink({
+        targetRoot,
+        name: item.skillName,
+        link: link?.linkTarget ?? destination,
+        verify: () => slotId(path) === slot,
+      });
+      if (canonicalRoot && undone.action === "removed") forgetLink({ canonicalRoot, linkPath: path });
+    } catch {
+    }
     throw httpError(409, "联接目标已失效，未恢复联接", "restore_conflict");
   }
   return slot;
@@ -670,192 +817,258 @@ export function restoreHistoryEntry({ historyId } = {}) {
   if (!historyId || typeof historyId !== "string") {
     throw httpError(400, "缺少 historyId", "bad_request");
   }
-  const records = loadHistoryRecords();
-  const idx = records.findIndex((r) => r.id === historyId);
-  if (idx === -1) {
-    throw httpError(404, `未找到历史记录: ${historyId}`, "not_found");
+  const bRoot = backupRoot();
+  const restoreKey = `${normalizePathForCompare(physicalPath(bRoot))}\0${historyId}`;
+  if (activeRestoreIds.has(restoreKey)) {
+    throw httpError(409, "该历史记录正在恢复中，请勿重复操作", "restore_conflict", { zeroWrite: true });
   }
-  const entry = records[idx];
-  if (!entry.restorable || entry.restored || !entry.restorePayload) {
-    throw httpError(409, "该历史记录不可恢复或已经执行过恢复", "restore_conflict");
-  }
+  const lockDir = join(bRoot, `.restore-${sha256(Buffer.from(historyId)).slice(0, 16)}.lock`);
 
-  const payload = entry.restorePayload;
-  let detail = "";
-
-  if (payload.type === "uninstall-copies") {
-    const wantedNames = [...new Set(payload.copies.map((c) => c.skillName))];
-    const repo = discoverAvailableRepoSkills({ home: userHome(), onlyNames: wantedNames });
-    const cache = new Map();
-    const jobs = payload.copies.map(item => {
-      const targetRoot = resolveLocationPath(locationById(item.locationId));
-      const src = repo.find(s => s.name === item.skillName);
-      if (!src || targetRoot !== item.locationPath || src.dir !== item.targetDir)
-        throw httpError(409, "安装位置或来源已变化", "restore_conflict");
-      const parentId = fileId(targetRoot);
-      if (item.linkTarget) {
-        if (lstatExists(join(targetRoot, item.skillName))) throw httpError(409, "安装位置已被占用", "restore_conflict");
-        return { targetRoot, item, parentId };
-      }
-      const skill = src.tier === 1
-        ? toResolvedRepoSkill(src)
-        : resolveSkillDir(src.dir, { name: src.name, includeUntracked: item.included, excludeUntracked: item.excluded });
-      const plan = planInstall({ targetRoot, skill, cache });
-      if (plan.action !== "install" || plan.artifact !== item.artifact)
-        throw httpError(409, "来源已变化或安装位置已被占用", "restore_conflict");
-      return {
-        targetRoot, skill, parentId, expectedPreview: plan.preview,
-        expectedSlot: parentId ? slotId(join(targetRoot, skill.name), parentId) : null,
-      };
-    });
-    const done = [];
-    try {
-      // Copies first: a fan-out link is only valid once the shared entity is back.
-      for (const job of jobs.sort((a, b) => Number(Boolean(a.item)) - Number(Boolean(b.item)))) {
-        let slot;
-        if (job.item) {
-          slot = restoreLink(job);
-        } else {
-          const result = installSkill(job);
-          if (result.action !== "installed") throw httpError(409, result.reasons.join(", "), "restore_conflict");
-          slot = job.expectedSlot ?? slotId(join(job.targetRoot, job.skill.name));
+  return withDirLock(
+    lockDir,
+    {
+      timeoutMs: 0,
+      code: "restore_conflict",
+      status: 409,
+      busyMessage: "该历史记录正在恢复中，请勿重复操作",
+      invalidMessage: "历史恢复锁路径异常，请检查备份目录",
+    },
+    () => {
+      activeRestoreIds.add(restoreKey);
+      try {
+        const records = loadHistoryRecords(bRoot);
+        const idx = records.findIndex((r) => r.id === historyId);
+        if (idx === -1) {
+          throw httpError(404, `未找到历史记录: ${historyId}`, "not_found");
         }
-        done.push({ ...job, slot });
-      }
-    } catch (err) {
-      const sharedPath = resolveLocationPath("shared");
-      for (const { targetRoot, skill, item, slot } of done.reverse()) {
-        if (item) {
-          const linkPath = join(targetRoot, item.skillName);
-          const at = { targetRoot, name: item.skillName, repoRoot: effectiveRepoRoot(), sharedPath };
-          const cur = inspectManagedLink(at);
-          const undone = cur && removeLink({
-            targetRoot,
-            name: item.skillName,
-            link: cur.linkTarget,
-            verify: verifier(at, slot),
+        const entry = records[idx];
+        if (!entry.restorable || entry.restored || !entry.restorePayload) {
+          throw httpError(409, "该历史记录不可恢复或已经执行过恢复", "restore_conflict", { zeroWrite: true });
+        }
+
+        const payload = entry.restorePayload;
+        let detail = "";
+
+        if (payload.type === "uninstall-copies") {
+          const wantedNames = [...new Set(payload.copies.map((c) => c.skillName))];
+          const repo = discoverAvailableRepoSkills({ home: userHome(), onlyNames: wantedNames });
+          const cache = new Map();
+          const jobs = payload.copies.map(item => {
+            const targetRoot = resolveLocationPath(locationById(item.locationId));
+            const src = repo.find(s => s.name === item.skillName);
+            if (!src || targetRoot !== item.locationPath || src.dir !== item.targetDir)
+              throw httpError(409, "安装位置或来源已变化", "restore_conflict");
+            const existed = existsSync(targetRoot);
+            const parentId = fileId(targetRoot);
+            const previewPhysicalPath = normalizePathForCompare(physicalPath(targetRoot));
+            if (item.linkTarget) {
+              if (lstatExists(join(targetRoot, item.skillName))) throw httpError(409, "安装位置已被占用", "restore_conflict");
+              return { targetRoot, item, existed, parentId, previewPhysicalPath };
+            }
+            const skill = src.tier === 1
+              ? toResolvedRepoSkill(src)
+              : resolveSkillDir(src.dir, { name: src.name, includeUntracked: item.included, excludeUntracked: item.excluded });
+            const plan = planInstall({ targetRoot, skill, cache });
+            if (plan.action !== "install" || plan.artifact !== item.artifact)
+              throw httpError(409, "来源已变化或安装位置已被占用", "restore_conflict");
+            return {
+              targetRoot, skill, existed, parentId, previewPhysicalPath, expectedPreview: plan.preview,
+              expectedSlot: existed ? slotId(join(targetRoot, skill.name), parentId ?? previewPhysicalPath) : null,
+            };
           });
-          if (item.linkState === "linked-canonical" && undone?.action === "removed") forgetLink({ canonicalRoot: sharedPath, linkPath });
+          const done = [];
+          try {
+            // Copies first: a fan-out link is only valid once the shared entity is back.
+            for (const job of jobs.sort((a, b) => Number(Boolean(a.item)) - Number(Boolean(b.item)))) {
+              let slot;
+              if (job.item) {
+                slot = restoreLink(job);
+              } else {
+                const verifiedParentId = ensureVerifiedRestoreTarget(job.targetRoot, job);
+                const expectedSlot = slotId(join(job.targetRoot, job.skill.name), verifiedParentId);
+                const result = installSkill({ ...job, expectedSlot });
+                if (result.action !== "installed") throw httpError(409, result.reasons.join(", "), "restore_conflict");
+                slot = expectedSlot;
+              }
+              done.push({ ...job, slot });
+            }
+          } catch (err) {
+            const sharedPath = resolveLocationPath("shared");
+            for (const { targetRoot, skill, item, slot } of done.reverse()) {
+              try {
+                if (item) {
+                  const linkPath = join(targetRoot, item.skillName);
+                  const at = { targetRoot, name: item.skillName, repoRoot: effectiveRepoRoot(), sharedPath };
+                  const cur = inspectManagedLink(at);
+                  const undone = cur && removeLink({
+                    targetRoot,
+                    name: item.skillName,
+                    link: cur.linkTarget,
+                    verify: verifier(at, slot),
+                  });
+                  if (item.linkState === "linked-canonical" && undone?.action === "removed") forgetLink({ canonicalRoot: sharedPath, linkPath });
+                } else {
+                  uninstallSkill({ targetRoot, skill, name: skill.name, expectedSlot: slot });
+                }
+              } catch {
+              }
+            }
+            throw err;
+          }
+          detail = `已恢复 ${done.length} 项受管安装`;
+        } else if (payload.type === "restore-backup-dir" || payload.type === "restore-replaced-dir") {
+          assertManagedSkillName(payload.skillName);
+          const root = resolveLocationPath(locationById(payload.locationId));
+          if (root !== payload.locationPath) {
+            throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict");
+          }
+          const allowedBases = [
+            { baseRoot: bRoot, parentDir: join(bRoot, "skills", payload.locationId) },
+            { baseRoot: root, parentDir: join(root, STATE_DIR, "backup") },
+          ];
+          const isReplaceRestore = payload.type === "restore-replaced-dir";
+          const repo = isReplaceRestore
+            ? discoverAvailableRepoSkills({ home: userHome(), onlyNames: [payload.skillName] }).find(
+                (s) => s.name === payload.skillName,
+              )
+            : null;
+          const skill = repo
+            ? toResolvedRepoSkill(repo)
+            : isReplaceRestore
+              ? resolveRegisteredExternalSkill(payload.skillName, null, { home: userHome() })
+              : null;
+          const restored = restoreBackupSkill({
+            targetRoot: root,
+            name: payload.skillName,
+            backupSrc: payload.backupPath,
+            allowedBases,
+            expectedBackupSnapshot: payload.backupSnapshot ?? null,
+            allowOverwriteManaged: isReplaceRestore,
+            replacedSnapshot: payload.replacedSnapshot ?? null,
+            replacedArtifact: payload.replacedArtifact ?? null,
+            skill,
+          });
+          if (restored.action === "not-found") {
+            throw httpError(404, restored.reasons[0] || `备份目录已不存在: ${payload.backupPath}`, "not_found");
+          }
+          if (restored.action !== "restored") {
+            throw httpError(
+              409,
+              `${restored.reasons.join("；") || "恢复校验未通过"}（原备份仍保留在 ${payload.backupPath}）`,
+              "restore_conflict",
+            );
+          }
+          detail = isReplaceRestore ? `已从备份恢复替换前的 ${payload.skillName}` : `已恢复 ${payload.skillName}`;
+        } else if (payload.type === "restore-prompt") {
+          if (!existsSync(payload.backupPath)) {
+            throw httpError(404, `指令备份文件已不存在: ${payload.backupPath}`, "not_found");
+          }
+          const current = fileMeta(payload.path);
+          if (current.exists && (!payload.savedSha256 || current.sha256 !== payload.savedSha256)) {
+            throw httpError(
+              409,
+              "指令文件在该次保存后又被修改过，为防覆盖最新内容已中止自动恢复，请对照备份文件手动合并。",
+              "restore_conflict",
+              { zeroWrite: true },
+            );
+          }
+          writeFileAtomic(payload.path, readFileSync(payload.backupPath));
+          detail = `已从备份恢复 ${displayHomePath(payload.path)}`;
+        } else if (payload.type === "restore-foreign-entry") {
+          assertSafeForeignEntryName(payload.skillName);
+          const root = resolveLocationPath(locationById(payload.locationId));
+          if (root !== payload.locationPath) {
+            throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict", { zeroWrite: true });
+          }
+
+          let absBackup = null;
+          if (payload.kind === "backed-up") {
+            if (typeof payload.backupPath !== "string" || !payload.backupPath) {
+              throw httpError(400, "缺少备份路径", "bad_request");
+            }
+            absBackup = resolve(payload.backupPath);
+            const backupContainer = dirname(absBackup);
+            if (
+              resolve(dirname(backupContainer)) !== resolve(dirname(root)) ||
+              !basename(backupContainer).startsWith("skills-backup-") ||
+              lstatSync(backupContainer, { throwIfNoEntry: false })?.isSymbolicLink()
+            ) {
+              throw httpError(409, "备份目录血统校验未通过", "restore_conflict", { zeroWrite: true });
+            }
+            if (!lstatExists(absBackup)) {
+              throw httpError(404, `备份条目已不存在: ${payload.backupPath}`, "not_found");
+            }
+          } else if (payload.kind === "unlinked") {
+            if (typeof payload.linkTarget !== "string" || !payload.linkTarget) {
+              throw httpError(400, "缺少原软链目标路径", "bad_request");
+            }
+          } else {
+            throw httpError(400, `未知外来条目恢复类型: ${String(payload.kind)}`, "bad_request");
+          }
+
+          verifyForeignRestoreRoot(root, payload);
+          const destPath = join(root, payload.skillName);
+          if (lstatExists(destPath)) {
+            throw httpError(409, "原位置已存在同名条目，为防覆盖已中止自动恢复", "restore_conflict", { zeroWrite: true });
+          }
+
+          const pinPath = join(root, `.restore-pin-${randomToken()}.tmp`);
+          const pinFd = openSync(pinPath, "wx");
+          try {
+            verifyForeignRestoreRoot(root, payload);
+            if (lstatExists(destPath)) {
+              throw httpError(409, "原位置已存在同名条目，为防覆盖已中止自动恢复", "restore_conflict", { zeroWrite: true });
+            }
+            if (payload.kind === "backed-up") {
+              movePathSafe(absBackup, destPath, {
+                skipMkdir: true,
+                beforeDeleteSource: () => verifyForeignRestoreRoot(root, payload),
+              });
+              detail = `已从备份恢复外来条目 ${payload.skillName}`;
+            } else {
+              symlinkSync(payload.linkTarget, destPath, process.platform === "win32" ? "junction" : "dir");
+              detail = `已恢复软链 ${payload.skillName}`;
+            }
+          } finally {
+            closeSync(pinFd);
+            try {
+              rmSync(pinPath, { force: true });
+            } catch {
+            }
+          }
         } else {
-          uninstallSkill({ targetRoot, skill, name: skill.name, expectedSlot: slot });
+          throw httpError(400, `未知恢复载荷类型: ${payload.type}`, "bad_request");
         }
-      }
-      throw err;
-    }
-    detail = `已恢复 ${done.length} 项受管安装`;
-  } else if (payload.type === "restore-backup-dir" || payload.type === "restore-replaced-dir") {
-    validateSkillEntryName(payload.skillName);
-    const root = resolveLocationPath(locationById(payload.locationId));
-    if (root !== payload.locationPath) {
-      throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict");
-    }
-    const allowedBases = [
-      { baseRoot: backupRoot(), parentDir: join(backupRoot(), "skills", payload.locationId) },
-      { baseRoot: root, parentDir: join(root, STATE_DIR, "backup") },
-    ];
-    const isReplaceRestore = payload.type === "restore-replaced-dir";
-    const repo = isReplaceRestore
-      ? discoverAvailableRepoSkills({ home: userHome(), onlyNames: [payload.skillName] }).find(
-          (s) => s.name === payload.skillName,
-        )
-      : null;
-    const skill = repo
-      ? toResolvedRepoSkill(repo)
-      : isReplaceRestore
-        ? resolveRegisteredExternalSkill(payload.skillName, null, { home: userHome() })
-        : null;
-    const restored = restoreBackupSkill({
-      targetRoot: root,
-      name: payload.skillName,
-      backupSrc: payload.backupPath,
-      allowedBases,
-      expectedBackupSnapshot: payload.backupSnapshot ?? null,
-      allowOverwriteManaged: isReplaceRestore,
-      replacedSnapshot: payload.replacedSnapshot ?? null,
-      replacedArtifact: payload.replacedArtifact ?? null,
-      skill,
-    });
-    if (restored.action === "not-found") {
-      throw httpError(404, restored.reasons[0] || `备份目录已不存在: ${payload.backupPath}`, "not_found");
-    }
-    if (restored.action !== "restored") {
-      throw httpError(
-        409,
-        `${restored.reasons.join("；") || "恢复校验未通过"}（原备份仍保留在 ${payload.backupPath}）`,
-        "restore_conflict",
-      );
-    }
-    detail = isReplaceRestore ? `已从备份恢复替换前的 ${payload.skillName}` : `已恢复 ${payload.skillName}`;
-  } else if (payload.type === "restore-prompt") {
-    if (!existsSync(payload.backupPath)) {
-      throw httpError(404, `指令备份文件已不存在: ${payload.backupPath}`, "not_found");
-    }
-    const current = fileMeta(payload.path);
-    if (current.exists && (!payload.savedSha256 || current.sha256 !== payload.savedSha256)) {
-      throw httpError(
-        409,
-        "指令文件在该次保存后又被修改过，为防覆盖最新内容已中止自动恢复，请对照备份文件手动合并。",
-        "restore_conflict",
-      );
-    }
-    atomicReplaceFile(payload.path, (tmp) => {
-      copyFileSync(payload.backupPath, tmp);
-    });
-    detail = `已从备份恢复 ${displayHomePath(payload.path)}`;
-  } else if (payload.type === "restore-foreign-entry") {
-    validateSkillEntryName(payload.skillName);
-    const root = resolveLocationPath(locationById(payload.locationId));
-    if (root !== payload.locationPath) {
-      throw httpError(409, "请先核对原安装位置和备份目录", "restore_conflict");
-    }
-    const destPath = join(root, payload.skillName);
-    if (lstatExists(destPath)) {
-      throw httpError(409, "原位置已存在同名条目，为防覆盖已中止自动恢复", "restore_conflict");
-    }
-    if (payload.kind === "backed-up") {
-      if (typeof payload.backupPath !== "string" || !payload.backupPath) {
-        throw httpError(400, "缺少备份路径", "bad_request");
-      }
-      const absBackup = resolve(payload.backupPath);
-      const backupContainer = dirname(absBackup);
-      if (
-        resolve(dirname(backupContainer)) !== resolve(dirname(root)) ||
-        !basename(backupContainer).startsWith("skills-backup-") ||
-        lstatSync(backupContainer, { throwIfNoEntry: false })?.isSymbolicLink()
-      ) {
-        throw httpError(409, "备份目录血统校验未通过", "restore_conflict");
-      }
-      if (!lstatExists(absBackup)) {
-        throw httpError(404, `备份条目已不存在: ${payload.backupPath}`, "not_found");
-      }
-      movePathSafe(absBackup, destPath);
-      detail = `已从备份恢复外来条目 ${payload.skillName}`;
-    } else if (payload.kind === "unlinked") {
-      if (typeof payload.linkTarget !== "string" || !payload.linkTarget) {
-        throw httpError(400, "缺少原软链目标路径", "bad_request");
-      }
-      mkdirSync(root, { recursive: true });
-      symlinkSync(payload.linkTarget, destPath, process.platform === "win32" ? "junction" : "dir");
-      detail = `已恢复软链 ${payload.skillName}`;
-    } else {
-      throw httpError(400, `未知外来条目恢复类型: ${String(payload.kind)}`, "bad_request");
-    }
-  } else {
-    throw httpError(400, `未知恢复载荷类型: ${payload.type}`, "bad_request");
-  }
 
-  records[idx] = {
-    ...entry,
-    restored: true,
-    restoredAt: new Date().toISOString(),
-  };
-  saveHistoryRecords(records);
+        let historyWarning = null;
+        try {
+          const restoredAt = new Date().toISOString();
+          updateHistoryRecords(bRoot, (freshRecords) => {
+            const freshIdx = freshRecords.findIndex((r) => r.id === historyId);
+            if (freshIdx !== -1) {
+              freshRecords[freshIdx] = {
+                ...freshRecords[freshIdx],
+                restored: true,
+                restoredAt,
+              };
+            }
+            return freshRecords;
+          });
+        } catch (err) {
+          historyWarning = `磁盘恢复已完成，但更新历史状态失败：${err?.message || "未知错误"}`;
+        }
 
-  return {
-    ok: true,
-    restoredHistoryId: historyId,
-    detail,
-  };
+        return {
+          ok: true,
+          restoredHistoryId: historyId,
+          detail,
+          ...(historyWarning ? { historyWarning } : {}),
+        };
+      } finally {
+        activeRestoreIds.delete(restoreKey);
+      }
+    },
+  );
 }
 
 export function installToLocations({ locations, skills = null, set = "default", installMode, dryRun = false } = {}) {
@@ -958,7 +1171,7 @@ export function writePrompt({ agentId, fileId, content, baseSha256 = null } = {}
       409,
       "文件在你打开之后被其他程序改过，已拒绝覆盖。请重新加载后再保存。",
       "conflict",
-      { currentSha256: before.sha256 },
+      { currentSha256: before.sha256, zeroWrite: true },
     );
   }
   const writePath = before.exists ? before.realpath : path;
@@ -978,9 +1191,7 @@ export function writePrompt({ agentId, fileId, content, baseSha256 = null } = {}
     outBuf = Buffer.from(content, "utf8");
   }
 
-  atomicReplaceFile(writePath, (tmp) => {
-    writeFileSync(tmp, outBuf);
-  });
+  writeFileAtomic(writePath, outBuf);
 
   const st = statSync(path);
   const outEncoding = detectBufferEncoding(outBuf);
@@ -997,7 +1208,7 @@ export function writePrompt({ agentId, fileId, content, baseSha256 = null } = {}
     encoding: outEncoding,
   };
   const encDesc = `UTF-8 · ${after.encoding.eol} · ${after.encoding.bom ? "含 BOM" : "无 BOM"}`;
-  const historyEntry = appendHistoryEntry({
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
     verb: "prompt-save",
     summary: `${agent.name} · ${after.display}（${backup ? `已备份原文件，原样保留 ${encDesc}` : "新建指令文件"}）`,
     restorable: Boolean(backup),
@@ -1013,7 +1224,7 @@ export function writePrompt({ agentId, fileId, content, baseSha256 = null } = {}
       : null,
   });
 
-  return { ...after, backup, historyEntry };
+  return { ...after, backup, historyEntry, ...(historyWarning ? { historyWarning } : {}) };
 }
 
 function lstatExists(targetPath) {
@@ -1088,7 +1299,7 @@ export function revealInFileManager(payload = {}) {
     }
     const dirPath = resolveLocationPath(loc);
     if (skillName !== undefined && skillName !== null && skillName !== "") {
-      if (!isValidSkillEntryName(skillName)) {
+      if (!isSafeDirEntryName(skillName)) {
         throw httpError(400, `非法技能目录条目名: ${skillName}`, "bad_request");
       }
       const entryPath = join(dirPath, skillName);
@@ -1183,7 +1394,7 @@ function normalizeExternalApiScope(payload = {}) {
     if (!rawList) {
       throw httpError(400, "skills 必须是字符串数组或逗号分隔字符串", "bad_request");
     }
-    for (const name of rawList) validateSkillEntryName(name);
+    for (const name of rawList) assertManagedSkillName(name);
     skills = rawList.length > 0 ? [...new Set(rawList)] : null;
   }
 
@@ -1222,29 +1433,25 @@ export function previewExternalSourceApi(payload = {}) {
     throw httpError(400, "缺少外部技能源地址或路径 source", "bad_request");
   }
   const { agents, skills, projectDir, ref } = normalizeExternalApiScope(payload);
-  try {
-    const res = addExternalSource({
-      source: payload.source.trim(),
-      ref,
-      skills,
-      agents,
-      projectDir,
-      dryRun: true,
-      home: userHome(),
-    });
-    return {
-      ok: Boolean(!res.blocked && res.ok),
-      blocked: Boolean(res.blocked),
-      dryRun: true,
-      preview: res.preview,
-      source: res.source,
-      candidates: res.candidates,
-      doctor: res.doctor,
-      targets: res.targets,
-    };
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const res = addExternalSource({
+    source: payload.source.trim(),
+    ref,
+    skills,
+    agents,
+    projectDir,
+    dryRun: true,
+    home: userHome(),
+  });
+  return {
+    ok: Boolean(!res.blocked && res.ok),
+    blocked: Boolean(res.blocked),
+    dryRun: true,
+    preview: res.preview,
+    source: res.source,
+    candidates: res.candidates,
+    doctor: res.doctor,
+    targets: res.targets,
+  };
 }
 
 export function addExternalSourceApi(payload = {}) {
@@ -1253,21 +1460,16 @@ export function addExternalSourceApi(payload = {}) {
   }
   const expectedPreview = requirePreview(payload.preview, "缺少预览摘要 preview，请先执行体检预览");
   const { agents, skills, projectDir, ref } = normalizeExternalApiScope(payload);
-  let res;
-  try {
-    res = addExternalSource({
-      source: payload.source.trim(),
-      ref,
-      skills,
-      agents,
-      projectDir,
-      dryRun: false,
-      expectedPreview,
-      home: userHome(),
-    });
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const res = addExternalSource({
+    source: payload.source.trim(),
+    ref,
+    skills,
+    agents,
+    projectDir,
+    dryRun: false,
+    expectedPreview,
+    home: userHome(),
+  });
 
   if (res.blocked) {
     throw httpError(
@@ -1277,6 +1479,7 @@ export function addExternalSourceApi(payload = {}) {
       {
         ok: false,
         blocked: true,
+        zeroWrite: true,
         source: res.source,
         candidates: res.candidates,
         doctor: res.doctor,
@@ -1286,15 +1489,29 @@ export function addExternalSourceApi(payload = {}) {
   }
 
   const createdCount = res.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
-  const historyEntry = appendHistoryEntry({
-    verb: "external-add",
-    summary: `接入外部技能源 ${res.source.label}（${res.installedSkills.join(", ")}） → +${createdCount} 副本`,
-    restorable: false,
-  });
+  const failedTargets = res.targets.filter((t) => !t.ok).length;
+  const protectedCount = res.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+  const sourceErrCount = res.targets.reduce((acc, t) => acc + t.skippedSource.length, 0);
+  let historyEntry = null;
+  let historyWarning = null;
+  if (res.ok || createdCount > 0) {
+    const statusParts = [];
+    if (!res.ok) statusParts.push("部分写入/存在冲突");
+    if (protectedCount > 0) statusParts.push(`${protectedCount} 处受保护跳过`);
+    if (sourceErrCount > 0) statusParts.push(`${sourceErrCount} 处来源失败`);
+    if (failedTargets > 0) statusParts.push(`${failedTargets} 个位置失败`);
+    const suffix = statusParts.length > 0 ? `（${statusParts.join("，")}）` : "";
+    ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+      verb: "external-add",
+      summary: `接入外部技能源 ${res.source.label}（${res.installedSkills.join(", ")}） → +${createdCount} 副本${suffix}`,
+      restorable: false,
+    }));
+  }
 
   return {
     ...res,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }
 
@@ -1309,22 +1526,18 @@ export async function updateExternalSourcesApi(payload = {}) {
   const { agents, skills, projectDir } = normalizeExternalApiScope(payload ?? {});
   const dryRun = Boolean(payload?.dryRun);
 
-  let res;
-  try {
-    res = await updateExternalSourcesAsync({
-      expectedPreview: payload.preview,
-      sourceId,
-      skills,
-      agents,
-      projectDir,
-      dryRun,
-      home: userHome(),
-    });
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const res = await updateExternalSourcesAsync({
+    expectedPreview: payload.preview,
+    sourceId,
+    skills,
+    agents,
+    projectDir,
+    dryRun,
+    home: userHome(),
+  });
 
   let historyEntry = null;
+  let historyWarning = null;
   if (!dryRun && res.sources.length > 0) {
     const updatedCount = res.sources.reduce(
       (acc, s) => acc + s.targets.reduce((n, t) => n + t.repaired.length + t.created.length, 0),
@@ -1334,16 +1547,27 @@ export async function updateExternalSourcesApi(payload = {}) {
       (acc, s) => acc + s.targets.reduce((n, t) => n + t.skippedConflict.length, 0),
       0,
     );
-    historyEntry = appendHistoryEntry({
-      verb: "external-update",
-      summary: `检查并更新 ${res.sources.length} 个外部技能源（更新 ${updatedCount} 处${protectedCount ? `，保护跳过 ${protectedCount} 处本地改动` : ""}）`,
-      restorable: false,
-    });
+    const failedCount = res.sources.reduce(
+      (acc, s) => acc + s.targets.filter((t) => !t.ok).length,
+      0,
+    );
+    if (updatedCount > 0) {
+      const notes = [`更新 ${updatedCount} 处`];
+      if (protectedCount > 0) notes.push(`保护跳过 ${protectedCount} 处本地改动`);
+      if (failedCount > 0) notes.push(`${failedCount} 个位置失败`);
+      if (res.registryConflict) notes.push(`登记冲突：${res.registryConflict}`);
+      ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+        verb: "external-update",
+        summary: `检查并更新 ${res.sources.length} 个外部技能源（${notes.join("，")}）`,
+        restorable: false,
+      }));
+    }
   }
 
   return {
     ...res,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }
 
@@ -1362,6 +1586,14 @@ export function removeExternalSourceApi(payload = {}) {
   const uninstall = Boolean(payload.uninstall);
   const expectedPreview = dryRun ? null : requirePreview(payload.preview, "缺少预览摘要 preview，请先预览移除结果");
 
+  const formatPartialRemoveSummary = (label, removedCount, materializedCount, reason) => {
+    const parts = [];
+    if (removedCount > 0) parts.push(`已清理 ${removedCount} 个未修改副本`);
+    if (materializedCount > 0) parts.push(`已转独立安装 ${materializedCount} 处`);
+    parts.push(reason);
+    return `部分清理外部技能源 ${label}（${parts.join("，")}）`;
+  };
+
   let res;
   try {
     res = removeExternalSource({
@@ -1374,22 +1606,59 @@ export function removeExternalSourceApi(payload = {}) {
       home: userHome(),
     });
   } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
+    if (!dryRun && Array.isArray(err?.partialTargets)) {
+      const removedCount = err.partialTargets.reduce((acc, t) => acc + (t.removed?.length ?? 0), 0);
+      const materializedCount = err.partialTargets.reduce((acc, t) => acc + (t.materialized?.length ?? 0), 0);
+      if (removedCount > 0 || materializedCount > 0) {
+        const label = err.removedSource?.label || payload.sourceId.trim();
+        tryAppendHistoryEntry({
+          verb: "external-remove",
+          summary: formatPartialRemoveSummary(
+            label,
+            removedCount,
+            materializedCount,
+            `登记移除失败：${err.code || err.message || "未知错误"}`,
+          ),
+          restorable: false,
+        });
+      }
+    }
+    throw err;
   }
 
   let historyEntry = null;
-  if (!dryRun && res.ok) {
-    const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
-    historyEntry = appendHistoryEntry({
-      verb: "external-remove",
-      summary: `解绑外部技能源 ${res.removedSource.label}${uninstall ? `（同步清理 ${removedCount} 个未修改副本）` : ""}`,
-      restorable: false,
-    });
+  let historyWarning = null;
+  if (!dryRun) {
+    const removedCount = res.targets.reduce((acc, t) => acc + (t.removed?.length ?? 0), 0);
+    const materializedCount = res.targets.reduce((acc, t) => acc + (t.materialized?.length ?? 0), 0);
+    if (res.ok || removedCount > 0 || materializedCount > 0) {
+      let summary;
+      if (res.ok) {
+        const parts = [];
+        if (uninstall) parts.push(`同步清理 ${removedCount} 个未修改副本`);
+        if (materializedCount > 0) parts.push(`转独立安装 ${materializedCount} 处`);
+        const suffix = parts.length > 0 ? `（${parts.join("，")}）` : "";
+        summary = `解绑外部技能源 ${res.removedSource.label}${suffix}`;
+      } else {
+        summary = formatPartialRemoveSummary(
+          res.removedSource.label,
+          removedCount,
+          materializedCount,
+          res.registryConflict || res.error || "登记未移除",
+        );
+      }
+      ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+        verb: "external-remove",
+        summary,
+        restorable: false,
+      }));
+    }
   }
 
   return {
     ...res,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }
 
@@ -1402,51 +1671,45 @@ export function getPresetsApi() {
 
 export function savePresetApi(payload = {}) {
   const home = userHome();
-  try {
-    const preset = saveCustomPreset({
-      id: payload?.id,
-      title: payload?.title,
-      blurb: payload?.blurb ?? "",
-      skills: payload?.skills,
-      home,
-    });
-    const historyEntry = appendHistoryEntry({
-      verb: "preset-save",
-      summary: `保存自定义预设「${preset.title}」(${preset.id}) · 共 ${preset.skillCount} 个技能`,
-      restorable: false,
-    });
-    return {
-      ok: true,
-      preset,
-      presets: listPresets({ home }),
-      historyEntry,
-    };
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const preset = saveCustomPreset({
+    id: payload?.id,
+    title: payload?.title,
+    blurb: payload?.blurb ?? "",
+    skills: payload?.skills,
+    home,
+  });
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
+    verb: "preset-save",
+    summary: `保存自定义预设「${preset.title}」(${preset.id}) · 共 ${preset.skillCount} 个技能`,
+    restorable: false,
+  });
+  return {
+    ok: true,
+    preset,
+    presets: listPresets({ home }),
+    historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
+  };
 }
 
 export function deletePresetApi(payload = {}) {
   const home = userHome();
-  try {
-    const res = deleteCustomPreset({
-      id: payload?.id,
-      home,
-    });
-    const historyEntry = appendHistoryEntry({
-      verb: "preset-delete",
-      summary: `删除自定义预设 ${res.deletedId}`,
-      restorable: false,
-    });
-    return {
-      ok: true,
-      deletedId: res.deletedId,
-      presets: listPresets({ home }),
-      historyEntry,
-    };
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const res = deleteCustomPreset({
+    id: payload?.id,
+    home,
+  });
+  const { historyEntry, historyWarning } = tryAppendHistoryEntry({
+    verb: "preset-delete",
+    summary: `删除自定义预设 ${res.deletedId}`,
+    restorable: false,
+  });
+  return {
+    ok: true,
+    deletedId: res.deletedId,
+    presets: listPresets({ home }),
+    historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
+  };
 }
 
 export function applyPresetApi(payload = {}) {
@@ -1462,37 +1725,45 @@ export function applyPresetApi(payload = {}) {
   const expectedPreview = dryRun ? null : requirePreview(payload?.preview, "缺少预览摘要 preview，请先生成预设安装预览");
   const home = userHome();
 
-  let res;
-  try {
-    res = applyPreset({
-      fillMissing: payload?.fillMissing,
-      installMode: payload?.installMode,
-      id: payload?.id,
-      agents,
-      projectDir,
-      sync,
-      dryRun,
-      expectedPreview,
-      home,
-    });
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const res = applyPreset({
+    fillMissing: payload?.fillMissing,
+    installMode: payload?.installMode,
+    id: payload?.id,
+    agents,
+    projectDir,
+    sync,
+    dryRun,
+    expectedPreview,
+    home,
+  });
 
   let historyEntry = null;
+  let historyWarning = null;
   if (!dryRun) {
     const createdCount = res.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
     const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
-    historyEntry = appendHistoryEntry({
-      verb: "preset-apply",
-      summary: `应用预设「${res.preset.title}」(${res.preset.id}) → +${createdCount} 副本${removedCount ? `，同步移除 ${removedCount} 项` : ""}`,
-      restorable: false,
-    });
+    const materializedCount = res.targets.reduce((acc, t) => acc + (t.materialized?.length ?? 0), 0);
+    const mutatedCount = createdCount + removedCount + materializedCount;
+    if (mutatedCount > 0) {
+      const failedTargets = res.targets.filter((t) => !t.ok).length;
+      const protectedCount = res.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+      const parts = [`+${createdCount} 副本`];
+      if (removedCount > 0) parts.push(`同步移除 ${removedCount} 项`);
+      if (materializedCount > 0) parts.push(`转独立安装 ${materializedCount} 处`);
+      if (protectedCount > 0) parts.push(`${protectedCount} 项受保护跳过`);
+      if (failedTargets > 0) parts.push(`${failedTargets} 个位置失败`);
+      ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+        verb: "preset-apply",
+        summary: `应用预设「${res.preset.title}」(${res.preset.id}) → ${parts.join("，")}`,
+        restorable: false,
+      }));
+    }
   }
 
   return {
     ...res,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }
 
@@ -1521,23 +1792,19 @@ export function exportProfileApi(payload = {}) {
   const includePrivate =
     payload?.includePrivate !== undefined ? Boolean(payload.includePrivate) : false;
 
-  try {
-    const res = exportProfile({
-      skills,
-      presetIds,
-      includeCustomPresets,
-      includePrivate,
-      home,
-    });
-    return {
-      ok: true,
-      profile: res.profile,
-      json: res.json,
-      excludedLocalItems: res.excludedLocalItems,
-    };
-  } catch (err) {
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request");
-  }
+  const res = exportProfile({
+    skills,
+    presetIds,
+    includeCustomPresets,
+    includePrivate,
+    home,
+  });
+  return {
+    ok: true,
+    profile: res.profile,
+    json: res.json,
+    excludedLocalItems: res.excludedLocalItems,
+  };
 }
 
 export function importProfileApi(payload = {}) {
@@ -1556,39 +1823,50 @@ export function importProfileApi(payload = {}) {
   const expectedPreview = dryRun ? null : requirePreview(payload?.preview, "缺少预览摘要 preview，请先执行清单预检预览");
   const home = userHome();
 
-  let res;
-  try {
-    res = importProfile({
-      profile: payload.profile,
-      agents,
-      projectDir,
-      installMode: payload?.installMode,
-      dryRun,
-      strict,
-      expectedPreview,
-      home,
-    });
-  } catch (err) {
-    const extra = {};
-    if (err.ok !== undefined) extra.ok = err.ok;
-    if (err.blocked !== undefined) extra.blocked = err.blocked;
-    if (err.doctor !== undefined) extra.doctor = err.doctor;
-    if (err.targets !== undefined) extra.targets = err.targets;
-    throw httpError(err.status ?? 400, err.message, err.code ?? "bad_request", extra);
-  }
+  const res = importProfile({
+    profile: payload.profile,
+    agents,
+    projectDir,
+    installMode: payload?.installMode,
+    dryRun,
+    strict,
+    expectedPreview,
+    home,
+  });
 
   let historyEntry = null;
-  if (!dryRun && res.ok) {
+  let historyWarning = null;
+  if (!dryRun) {
     const createdCount = res.targets.reduce((acc, t) => acc + t.created.length + t.repaired.length, 0);
-    historyEntry = appendHistoryEntry({
-      verb: "profile-import",
-      summary: `导入配置清单 (${res.format}) · 内置 ${res.builtinSkills.length} 项 + 外部源 ${res.externalSources.length} 个 → +${createdCount} 副本`,
-      restorable: false,
-    });
+    const persistedPresetsCount = res.presetsImported?.length ?? 0;
+    const persistedSourcesCount =
+      res.ok &&
+      (res.externalSources ?? []).length > 0 &&
+      (res.installedSkills ?? []).some((n) =>
+        (res.externalSources ?? []).some((s) => (s.skills ?? []).some((k) => k.name === n)),
+      )
+        ? res.externalSources.length
+        : 0;
+    const anyPersisted = createdCount > 0 || persistedSourcesCount > 0 || persistedPresetsCount > 0;
+    if (anyPersisted) {
+      const failedTargets = res.targets.filter((t) => !t.ok).length;
+      const protectedCount = res.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+      const extraNotes = [];
+      if (persistedPresetsCount > 0) extraNotes.push(`预设 ${persistedPresetsCount} 个`);
+      if (protectedCount > 0) extraNotes.push(`${protectedCount} 项受保护跳过`);
+      if (failedTargets > 0) extraNotes.push(`${failedTargets} 个位置失败`);
+      const suffix = extraNotes.length > 0 ? `（${extraNotes.join("，")}）` : "";
+      ({ historyEntry, historyWarning } = tryAppendHistoryEntry({
+        verb: "profile-import",
+        summary: `导入配置清单 (${res.format}) · 内置 ${res.builtinSkills.length} 项 + 外部源 ${res.externalSources.length} 个 → +${createdCount} 副本${suffix}`,
+        restorable: false,
+      }));
+    }
   }
 
   return {
     ...res,
     historyEntry,
+    ...(historyWarning ? { historyWarning } : {}),
   };
 }

@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { api } from "~/api";
+import {
+  api,
+  formatInstallerConflictMessage,
+  isInstallerConflictApiError,
+  isStalePreviewApiError,
+} from "~/api";
 import { LocalPath } from "~/components/LocalPath";
 import { Button } from "~/components/ui/button";
 import { copyLabels, isHealthyCopy, type SkillComputedStatus } from "~/model";
@@ -45,7 +50,15 @@ function Difference({ file }: { file: FileDiff }) {
   );
 }
 
-export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["copies"]; refresh: () => Promise<void> }) {
+export function CopyDetails({
+  copies,
+  refresh,
+  onGlobalWarning,
+}: {
+  copies: SkillComputedStatus["copies"];
+  refresh: () => Promise<void>;
+  onGlobalWarning?: (msg: string) => void;
+}) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [diff, setDiff] = useState<{ preview: string; file: FileDiff } | null>(null);
@@ -85,10 +98,37 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
           setBusy(true);
           try {
             const res = await api.changeCopy({ ...ref, action, confirm: needsConfirm ? c.name : undefined });
-            setNotice(res.backup ? `原副本保存在 ${res.backup}（可在「历史」页查看或恢复）` : `${actionLabel(action)}完成`);
-            await refresh();
-          } catch (err) { setNotice((err as Error).message); }
-          finally { setBusy(false); }
+            const historyRecorded = !res.historyWarning && Boolean(res.historyEntry);
+            const baseNotice = res.backup
+              ? historyRecorded
+                ? `原副本保存在 ${res.backup}（可在「历史」页查看或恢复）`
+                : `${actionLabel(action)}完成，原副本已备份至 ${res.backup}（未写入操作历史，请妥善保留该备份路径）`
+              : `${actionLabel(action)}完成`;
+            const finalNotice = res.historyWarning ? `${baseNotice}；${res.historyWarning}` : baseNotice;
+            if (res.historyWarning) {
+              onGlobalWarning?.(finalNotice);
+            }
+            setNotice(finalNotice);
+            try {
+              await refresh();
+            } catch {
+            }
+          } catch (err) {
+            if (isStalePreviewApiError(err)) {
+              setDiff(null);
+              setNotice("预览已过期（磁盘状态已变化），已自动刷新最新副本状态，请核对后重试。");
+              try {
+                await refresh();
+              } catch {
+              }
+            } else if (isInstallerConflictApiError(err)) {
+              setNotice(formatInstallerConflictMessage(err));
+            } else {
+              setNotice((err as Error).message);
+            }
+          } finally {
+            setBusy(false);
+          }
         };
         return (
           <div key={c.locationId} className="space-y-2 rounded-xl border border-[#e1ded7] bg-[#faf9f6] p-3 break-all">
@@ -113,7 +153,17 @@ export function CopyDetails({ copies, refresh }: { copies: SkillComputedStatus["
             {c.unknown.map(p => <p key={p}>无法核对 {p}</p>)}
             {c.changes.map(f => (
               <button key={f.path} type="button" className="block underline text-left underline-offset-2"
-                onClick={() => api.diff({ ...ref, path: f.path }).then(file => setDiff({ preview: c.preview, file })).catch(err => setNotice(err.message))}>
+                onClick={() => api.diff({ ...ref, path: f.path }).then(file => setDiff({ preview: c.preview, file })).catch(err => {
+                  if (isStalePreviewApiError(err)) {
+                    setDiff(null);
+                    setNotice("预览已过期（磁盘状态已变化），已自动刷新最新副本状态，请重试查看差异。");
+                    void refresh().catch(() => {});
+                  } else if (isInstallerConflictApiError(err)) {
+                    setNotice(formatInstallerConflictMessage(err));
+                  } else {
+                    setNotice((err as Error).message);
+                  }
+                })}>
                 {f.source && `仓库${changes[f.source]}`} {f.local && `本地${changes[f.local]}`} · {f.path}
               </button>
             ))}

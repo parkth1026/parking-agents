@@ -12,6 +12,10 @@ import {
   externalSourcesRegistryPath,
   loadExternalSourcesRegistry,
   materializeRegisteredExternalSkill,
+  persistLibrarySkillSnapshot,
+  persistLibrarySkillSnapshots,
+  removeExternalSource,
+  resolveLibrarySnapshotDir,
   resolveRegisteredExternalSkill,
   updateExternalSources,
   upsertExternalSourcesRegistry,
@@ -962,8 +966,9 @@ test("removeExternalSource deletes library snapshot under .sources.lock so immed
   const v1 = addExternalSource({ source: srcDir, agents: ["codex"], home });
   assert.equal(v1.ok, true);
   const sourceId = v1.source.id;
-  const libSkillMd = join(externalLibraryRoot(home), sourceId, "lock-order-skill", "SKILL.md");
-  assert.match(readFileSync(libSkillMd, "utf8"), /# v1/);
+  const v1Resolved = resolveRegisteredExternalSkill("lock-order-skill", `external:${sourceId}/lock-order-skill`, { home });
+  assert.ok(v1Resolved);
+  assert.match(readFileSync(join(v1Resolved.dir, "SKILL.md"), "utf8"), /# v1/);
 
   writeFileSync(join(srcDir, "SKILL.md"), "---\nname: lock-order-skill\ndescription: v2\n---\n# v2\n", "utf8");
 
@@ -1014,8 +1019,11 @@ console.log(JSON.stringify(removeExternalSource(${JSON.stringify({
   const regAfter = loadExternalSourcesRegistry({ home });
   const recAfter = regAfter.sources.find((s) => s.id === sourceId);
   assert.ok(recAfter, "v2 same-ID registration added right after .sources.lock release must remain in sources.json");
-  assert.equal(existsSync(libSkillMd), true, "v2 library snapshot must NOT be deleted after .sources.lock release");
-  assert.match(readFileSync(libSkillMd, "utf8"), /# v2/, "v2 library snapshot content must remain intact");
+  const skAfter = recAfter.skills.find((s) => s.name === "lock-order-skill");
+  assert.ok(skAfter?.snapshotId, "v2 registration must carry immutable snapshotId");
+  const v2SnapMd = join(resolveLibrarySnapshotDir(home, sourceId, "lock-order-skill", skAfter.snapshotId), "SKILL.md");
+  assert.equal(existsSync(v2SnapMd), true, "v2 library snapshot must NOT be deleted after .sources.lock release");
+  assert.match(readFileSync(v2SnapMd, "utf8"), /# v2/, "v2 library snapshot content must remain intact");
 });
 
 test("addExternalSource publishes local snapshot and sources.json under one .sources.lock against concurrent removeExternalSource", (t) => {
@@ -1030,8 +1038,9 @@ test("addExternalSource publishes local snapshot and sources.json under one .sou
   const v1 = addExternalSource({ source: srcDir, agents: ["codex"], home });
   assert.equal(v1.ok, true);
   const sourceId = v1.source.id;
-  const libSkillMd = join(externalLibraryRoot(home), sourceId, "reverse-race-skill", "SKILL.md");
-  assert.match(readFileSync(libSkillMd, "utf8"), /# v1/);
+  const v1Resolved = resolveRegisteredExternalSkill("reverse-race-skill", `external:${sourceId}/reverse-race-skill`, { home });
+  assert.ok(v1Resolved);
+  assert.match(readFileSync(join(v1Resolved.dir, "SKILL.md"), "utf8"), /# v1/);
 
   writeFileSync(join(srcDir, "SKILL.md"), "---\nname: reverse-race-skill\ndescription: v2\n---\n# v2\n", "utf8");
 
@@ -1090,10 +1099,631 @@ console.log(JSON.stringify(addExternalSource(${JSON.stringify({
   assert.equal(report.ok, true);
 
   const regAfter = loadExternalSourcesRegistry({ home });
-  const registered = regAfter.sources.some((s) => s.id === sourceId);
-  const snapshot = existsSync(libSkillMd);
+  const recAfter = regAfter.sources.find((s) => s.id === sourceId);
+  const registered = Boolean(recAfter);
+  const v2Resolved = resolveRegisteredExternalSkill("reverse-race-skill", `external:${sourceId}/reverse-race-skill`, { home });
+  const snapshot = Boolean(v2Resolved && existsSync(join(v2Resolved.dir, "SKILL.md")));
   assert.equal(registered, snapshot, "registration and library snapshot must never diverge");
   assert.equal(registered, true, "v2 addExternalSource completing after pre-lock remove must leave source registered");
   assert.equal(snapshot, true, "v2 library snapshot must exist on disk after add completes");
-  assert.match(readFileSync(libSkillMd, "utf8"), /# v2/, "library snapshot must hold v2 content");
+  assert.match(readFileSync(join(v2Resolved.dir, "SKILL.md"), "utf8"), /# v2/, "library snapshot must hold v2 content");
+});
+
+test("persistLibrarySkillSnapshots (MVCC) rolls back uncommitted versions when commitRegistry or batch #2 publish fails without touching v1", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-snap-rollback-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const sourceId = "dir-tx-11111111";
+  const sourceId2 = "dir-tx-22222222";
+
+  const s1v1 = join(sandbox, "s1-v1");
+  const s1v2 = join(sandbox, "s1-v2");
+  const s2v1 = join(sandbox, "s2-v1");
+  mkdirSync(s1v1, { recursive: true });
+  mkdirSync(s1v2, { recursive: true });
+  mkdirSync(s2v1, { recursive: true });
+  writeFileSync(join(s1v1, "SKILL.md"), "---\nname: snap-one\ndescription: v1\n---\n# snap-one v1\n");
+  writeFileSync(join(s1v2, "SKILL.md"), "---\nname: snap-one\ndescription: v2\n---\n# snap-one v2\n");
+  writeFileSync(join(s2v1, "SKILL.md"), "---\nname: snap-two\ndescription: v1\n---\n# snap-two v1\n");
+
+  // Seed snap-one v1 in library + sources.json
+  const seeded = persistLibrarySkillSnapshot(s1v1, { home, sourceId, skillName: "snap-one" });
+  upsertExternalSourcesRegistry(
+    {
+      id: sourceId,
+      kind: "dir",
+      label: "tx-one",
+      input: s1v1,
+      skills: [{ name: "snap-one", subdir: ".", artifact: seeded.artifact, files: seeded.files, snapshotId: seeded.snapshotId }],
+      scope: "global",
+      targets: [],
+    },
+    { home },
+  );
+  const libSourceDir = join(externalLibraryRoot(home), sourceId);
+  const snapshotsDir = join(libSourceDir, ".snapshots");
+  const libOneV1Md = join(seeded.dir, "SKILL.md");
+  assert.match(readFileSync(libOneV1Md, "utf8"), /# snap-one v1/);
+
+  // 1. commitRegistry throws after publishing new version -> v1 remains untouched, uncommitted version is cleaned up
+  assert.throws(
+    () =>
+      persistLibrarySkillSnapshots(
+        [
+          { dir: s1v2, sourceId, skillName: "snap-one" },
+          { dir: s2v1, sourceId, skillName: "snap-two" },
+        ],
+        { home },
+        () => {
+          throw new Error("simulated registry commit failure");
+        },
+      ),
+    /simulated registry commit failure/,
+  );
+  assert.match(readFileSync(libOneV1Md, "utf8"), /# snap-one v1/, "existing v1 snapshot must stay intact");
+  assert.deepEqual(readdirSync(snapshotsDir), [seeded.snapshotId], "uncommitted version dir must be removed on rollback");
+  assert.deepEqual(
+    readdirSync(libSourceDir).filter((n) => n.startsWith(".staging-") || n.startsWith(".backup-")),
+    [],
+    "no staging or backup remnants after rollback",
+  );
+
+  // 2. source #2 fails during publish rename -> source #1's newly published version is rolled back and v1 stays untouched
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const source2SnapsDir = join(externalLibraryRoot(home), sourceId2, ".snapshots");
+  const preload = join(sandbox, "snap2-fail-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origRename = fs.renameSync;
+const failPrefix = path.resolve(${JSON.stringify(source2SnapsDir)}).toLowerCase();
+fs.renameSync = (from, to) => {
+  if (path.resolve(String(to)).toLowerCase().startsWith(failPrefix)) {
+    throw Object.assign(new Error("simulated publish failure on source-two"), { code: "EIO" });
+  }
+  return origRename(from, to);
+};
+syncBuiltinESMExports();
+`,
+  );
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { persistLibrarySkillSnapshots } from ${JSON.stringify(modUrl)};
+try {
+  persistLibrarySkillSnapshots([
+    { dir: ${JSON.stringify(s1v2)}, sourceId: ${JSON.stringify(sourceId)}, skillName: "snap-one" },
+    { dir: ${JSON.stringify(s2v1)}, sourceId: ${JSON.stringify(sourceId2)}, skillName: "snap-two" },
+  ], { home: ${JSON.stringify(home)} }, () => {});
+  process.exit(1);
+} catch (err) {
+  if (!String(err.message).includes("simulated publish failure on source-two")) process.exit(2);
+}`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(readFileSync(libOneV1Md, "utf8"), /# snap-one v1/, "v1 must stay untouched when batch #2 publish fails");
+  assert.deepEqual(readdirSync(snapshotsDir), [seeded.snapshotId], "uncommitted batch #1 version must be rolled back");
+  assert.deepEqual(
+    readdirSync(libSourceDir).filter((n) => n.startsWith(".staging-") || n.startsWith(".backup-")),
+    [],
+    "no staging remnants after batch #2 publish rollback",
+  );
+});
+
+test("MVCC P1-1: post-commit GC EBUSY does NOT roll back committed snapshots or lose alpha/beta", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-mvcc-p1-1-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const packDir = join(sandbox, "pack");
+  mkdirSync(join(packDir, "alpha"), { recursive: true });
+  mkdirSync(join(packDir, "beta"), { recursive: true });
+  writeFileSync(join(packDir, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: v1\n---\n# alpha v1\n");
+  writeFileSync(join(packDir, "beta", "SKILL.md"), "---\nname: beta\ndescription: v1\n---\n# beta v1\n");
+
+  const v1 = addExternalSource({ source: packDir, agents: ["codex"], home });
+  assert.equal(v1.ok, true);
+  const sourceId = v1.source.id;
+  const regV1 = loadExternalSourcesRegistry({ home }).sources.find((s) => s.id === sourceId);
+  const oldSnapshotId = regV1.skills.find((s) => s.name === "alpha").snapshotId;
+  assert.ok(oldSnapshotId);
+
+  // Update both alpha & beta to v2 while injecting EBUSY on rmSync of the superseded v1 snapshot dir
+  writeFileSync(join(packDir, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: v2\n---\n# alpha v2\n");
+  writeFileSync(join(packDir, "beta", "SKILL.md"), "---\nname: beta\ndescription: v2\n---\n# beta v2\n");
+
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const oldSnapPath = join(externalLibraryRoot(home), sourceId, ".snapshots", oldSnapshotId);
+  const preload = join(sandbox, "gc-ebusy-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origRm = fs.rmSync;
+const oldSnap = path.resolve(${JSON.stringify(oldSnapPath)}).toLowerCase();
+fs.rmSync = (target, opts) => {
+  if (path.resolve(String(target)).toLowerCase() === oldSnap) {
+    throw Object.assign(new Error("simulated EBUSY on post-commit GC"), { code: "EBUSY" });
+  }
+  return origRm(target, opts);
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { updateExternalSources } from ${JSON.stringify(modUrl)};
+const res = updateExternalSources({ home: ${JSON.stringify(home)}, sourceId: ${JSON.stringify(sourceId)} });
+if (!res.ok) {
+  console.error("UPDATE FAILED:", JSON.stringify(res));
+  process.exit(1);
+}`,
+    ],
+    { encoding: "utf8", windowsHide: true, env: { ...process.env, PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home } },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+
+  const regV2 = loadExternalSourcesRegistry({ home }).sources.find((s) => s.id === sourceId);
+  const alphaV2 = resolveRegisteredExternalSkill("alpha", `external:${sourceId}/alpha`, { home });
+  const betaV2 = resolveRegisteredExternalSkill("beta", `external:${sourceId}/beta`, { home });
+  assert.ok(alphaV2, "alpha v2 must resolve cleanly despite post-commit GC EBUSY");
+  assert.ok(betaV2, "beta v2 must resolve cleanly despite post-commit GC EBUSY");
+  assert.notEqual(regV2.skills.find((s) => s.name === "alpha").snapshotId, oldSnapshotId);
+  assert.match(readFileSync(join(alphaV2.dir, "SKILL.md"), "utf8"), /# alpha v2/);
+  assert.match(readFileSync(join(betaV2.dir, "SKILL.md"), "utf8"), /# beta v2/);
+  assert.equal(existsSync(oldSnapPath), true, "busy old snapshot was safely left for next GC instead of triggering rollback");
+});
+
+test("MVCC P1-2: concurrent reader sees committed v1 during commitRegistry and writer crash (exit 77) leaves v1 consistent with sources.json", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-mvcc-p1-2-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const srcDir = join(sandbox, "src");
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: mvcc-iso\ndescription: v1\n---\n# mvcc v1\n");
+
+  const v1 = addExternalSource({ source: srcDir, agents: ["codex"], home });
+  assert.equal(v1.ok, true);
+  const sourceId = v1.source.id;
+  const regV1 = loadExternalSourcesRegistry({ home }).sources.find((s) => s.id === sourceId);
+  const v1SnapId = regV1.skills[0].snapshotId;
+  const v1Artifact = regV1.skills[0].artifact;
+
+  const v2Src = join(sandbox, "src-v2");
+  mkdirSync(v2Src, { recursive: true });
+  writeFileSync(join(v2Src, "SKILL.md"), "---\nname: mvcc-iso\ndescription: v2\n---\n# mvcc v2\n");
+
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const readerProbe = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { persistLibrarySkillSnapshots } from ${JSON.stringify(modUrl)};
+persistLibrarySkillSnapshots(
+  [{ dir: ${JSON.stringify(v2Src)}, sourceId: ${JSON.stringify(sourceId)}, skillName: "mvcc-iso" }],
+  { home: ${JSON.stringify(home)} },
+  () => {
+    const reader = spawnSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      "import fs from 'node:fs'; import path from 'node:path'; import { resolveRegisteredExternalSkill } from " + ${JSON.stringify(JSON.stringify(modUrl))} + "; const r = resolveRegisteredExternalSkill('mvcc-iso', 'external:" + ${JSON.stringify(sourceId)} + "/mvcc-iso', { home: " + ${JSON.stringify(JSON.stringify(home))} + " }); console.log(JSON.stringify({ artifact: r?.expectedArtifact, text: r ? fs.readFileSync(path.join(r.dir, 'SKILL.md'), 'utf8') : null }));",
+    ], { encoding: "utf8", windowsHide: true });
+    if (reader.status !== 0) process.exit(88);
+    const seen = JSON.parse(reader.stdout);
+    if (seen.artifact !== ${JSON.stringify(v1Artifact)} || !String(seen.text).includes("# mvcc v1")) {
+      console.error("READER SAW UNCOMMITTED DATA:", seen);
+      process.exit(89);
+    }
+    // Simulate abrupt process crash BEFORE sources.json is atomically renamed
+    process.exit(77);
+  },
+);`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(readerProbe.status, 77, `${readerProbe.stdout}\n${readerProbe.stderr}`);
+
+  // After writer crash (exit 77), sources.json and the resolved snapshot must STILL point to intact v1!
+  const regAfterCrash = loadExternalSourcesRegistry({ home }).sources.find((s) => s.id === sourceId);
+  assert.equal(regAfterCrash.skills[0].snapshotId, v1SnapId);
+  assert.equal(regAfterCrash.skills[0].artifact, v1Artifact);
+  const resolvedAfterCrash = resolveRegisteredExternalSkill("mvcc-iso", `external:${sourceId}/mvcc-iso`, { home });
+  assert.ok(resolvedAfterCrash);
+  assert.equal(resolvedAfterCrash.expectedArtifact, v1Artifact);
+  assert.match(readFileSync(join(resolvedAfterCrash.dir, "SKILL.md"), "utf8"), /# mvcc v1/);
+});
+
+test("MVCC P1-3: cat & cat-docs never collide, dryRun materialization makes zero writes to library/, and legacy snapshotId-less entries still resolve", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-mvcc-p1-3-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const packDir = join(sandbox, "cat-pack");
+  mkdirSync(join(packDir, "cat"), { recursive: true });
+  mkdirSync(join(packDir, "cat-docs"), { recursive: true });
+  writeFileSync(join(packDir, "cat", "SKILL.md"), "---\nname: cat\ndescription: cat skill\n---\n# cat v1\n");
+  writeFileSync(join(packDir, "cat-docs", "SKILL.md"), "---\nname: cat-docs\ndescription: cat docs\n---\n# cat-docs v1\n");
+
+  const added = addExternalSource({ source: packDir, agents: ["codex"], home });
+  assert.equal(added.ok, true);
+  const sourceId = added.source.id;
+
+  const catResolved = resolveRegisteredExternalSkill("cat", `external:${sourceId}/cat`, { home });
+  const catDocsResolved = resolveRegisteredExternalSkill("cat-docs", `external:${sourceId}/cat-docs`, { home });
+  assert.ok(catResolved && catDocsResolved);
+  assert.match(readFileSync(join(catResolved.dir, "SKILL.md"), "utf8"), /# cat v1/);
+  assert.match(readFileSync(join(catDocsResolved.dir, "SKILL.md"), "utf8"), /# cat-docs v1/);
+  assert.notEqual(catResolved.dir, catDocsResolved.dir);
+
+  // dryRun: true materializeRegisteredExternalSkill must perform ZERO writes/renames/deletes under library/
+  const reg = loadExternalSourcesRegistry({ home }).sources.find((s) => s.id === sourceId);
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const libRoot = externalLibraryRoot(home);
+  const tempCacheRoot = join(sandbox, "dry-cache");
+  const preload = join(sandbox, "dry-readonly-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const libRoot = path.resolve(${JSON.stringify(libRoot)}).toLowerCase();
+const guard = (op) => {
+  const orig = fs[op];
+  fs[op] = (...args) => {
+    for (const arg of args.slice(0, 2)) {
+      if (typeof arg === "string" && path.resolve(arg).toLowerCase().startsWith(libRoot)) {
+        throw new Error("FORBIDDEN_LIBRARY_MUTATION_IN_DRY_RUN:" + op + ":" + arg);
+      }
+    }
+    return orig(...args);
+  };
+};
+for (const op of ["mkdirSync", "renameSync", "rmSync", "rmdirSync", "writeFileSync", "copyFileSync"]) guard(op);
+syncBuiltinESMExports();
+`,
+  );
+  const dryRunCheck = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { materializeRegisteredExternalSkill } from ${JSON.stringify(modUrl)};
+const rec = ${JSON.stringify(reg)};
+for (const sk of rec.skills) {
+  const res = materializeRegisteredExternalSkill({ record: rec, sk, home: ${JSON.stringify(home)}, dryRun: true, tempCacheRoot: ${JSON.stringify(tempCacheRoot)} });
+  if (!res) process.exit(2);
+}`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(dryRunCheck.status, 0, `${dryRunCheck.stdout}\n${dryRunCheck.stderr}`);
+
+  // Backward-compatible legacy entry without snapshotId resolves from library/<sourceId>/<skillName>
+  const legacySourceId = "dir-legacy-99999999";
+  const legacyDir = resolveLibrarySnapshotDir(home, legacySourceId, "legacy-skill", null);
+  assert.equal(legacyDir, join(externalLibraryRoot(home), legacySourceId, "legacy-skill"));
+  mkdirSync(legacyDir, { recursive: true });
+  writeFileSync(join(legacyDir, "SKILL.md"), "---\nname: legacy-skill\ndescription: legacy\n---\n# legacy v1\n");
+  upsertExternalSourcesRegistry(
+    {
+      id: legacySourceId,
+      kind: "dir",
+      label: "legacy-pack",
+      input: "./legacy-pack",
+      skills: [{ name: "legacy-skill", subdir: "." }],
+      scope: "global",
+      targets: [],
+    },
+    { home },
+  );
+  const legacyResolved = resolveRegisteredExternalSkill("legacy-skill", `external:${legacySourceId}/legacy-skill`, { home });
+  assert.ok(legacyResolved, "legacy entry without snapshotId must still resolve");
+  assert.equal(legacyResolved.dir, legacyDir);
+});
+
+test("materializeRegisteredExternalSkill with dryRun: true and no tempCacheRoot throws and leaks zero temp dirs", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-dry-no-temp-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  mkdirSync(home, { recursive: true });
+
+  const beforeDryDirs = new Set(
+    readdirSync(tmpdir()).filter((n) => n.startsWith("pskills-ext-dry-cache-")),
+  );
+  const record = {
+    id: "git-no-temp-11111111",
+    kind: "git",
+    label: "git-no-temp",
+    input: "https://example.com/org/repo.git",
+    url: "https://example.com/org/repo.git",
+    ref: "main",
+    commit: "a".repeat(40),
+    skills: [{ name: "git-no-temp", subdir: ".", commit: "a".repeat(40), artifact: null, files: null }],
+  };
+  assert.throws(
+    () =>
+      materializeRegisteredExternalSkill({
+        record,
+        sk: record.skills[0],
+        home,
+        dryRun: true,
+      }),
+    /dryRun requires tempCacheRoot/,
+  );
+  const afterDryDirs = readdirSync(tmpdir()).filter(
+    (n) => n.startsWith("pskills-ext-dry-cache-") && !beforeDryDirs.has(n),
+  );
+  assert.deepEqual(afterDryDirs, [], "no pskills-ext-dry-cache-* temp dir may be created");
+});
+
+test("removeExternalSource skips directory that was absent at preview and created afterwards instead of deleting it", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-rm-absent-appear-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const srcDir = join(sandbox, "local-src");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: surprise-skill\ndescription: test\n---\n# surprise\n");
+
+  // Install into codex (~/.agents/skills) so source is registered, while claude dir (~/.claude/skills) is ABSENT
+  const added = addExternalSource({ source: srcDir, agents: ["codex"], home });
+  assert.equal(added.ok, true);
+  const sourceId = added.source.id;
+  const sharedSkillDir = join(home, ".agents", "skills", "surprise-skill");
+  const claudeRoot = join(home, ".claude", "skills");
+  const claudeSkillDir = join(claudeRoot, "surprise-skill");
+  assert.equal(existsSync(claudeRoot), false, "precondition: claude target root is absent");
+
+  // Create a copy of the installed skill outside so preload can drop it into claudeRoot right after preview
+  const stagedCopy = join(sandbox, "staged-copy");
+  cpSync(sharedSkillDir, stagedCopy, { recursive: true });
+
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const preload = join(sandbox, "rm-absent-appear-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origExists = fs.existsSync;
+const claudeRoot = path.resolve(${JSON.stringify(claudeRoot)});
+let seenChecks = 0;
+let injected = false;
+fs.existsSync = (p) => {
+  const abs = path.resolve(String(p));
+  if (abs === claudeRoot) {
+    seenChecks += 1;
+    // Pin check (1st) sees absent; right before uninstall loop checks existsSync(loc.path) (2nd), create dir + skill
+    if (!injected && seenChecks >= 2) {
+      injected = true;
+      fs.mkdirSync(claudeRoot, { recursive: true });
+      fs.cpSync(${JSON.stringify(stagedCopy)}, ${JSON.stringify(claudeSkillDir)}, { recursive: true });
+    }
+  }
+  return origExists(p);
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { removeExternalSource } from ${JSON.stringify(modUrl)};
+console.log(JSON.stringify(removeExternalSource({ sourceId: ${JSON.stringify(sourceId)}, uninstall: true, agents: ["claude"], home: ${JSON.stringify(home)} })));`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home },
+    },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const report = JSON.parse(run.stdout);
+  assert.equal(existsSync(claudeSkillDir), true, "skill in dir that appeared after preview must NOT be deleted");
+  const claudeRow = report.targets.find((row) => row.path === claudeRoot);
+  assert.ok(claudeRow, "expected claude target row reporting skipped conflict");
+  assert.deepEqual(claudeRow.removed, []);
+  assert.deepEqual(claudeRow.skippedConflict, ["surprise-skill"]);
+});
+
+test("Codex R2 P1-1: persistLibrarySkillSnapshots GC never deletes outside sourceLibDir when sources.json contains corrupted traversal skill name", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-gc-traversal-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const srcDir = join(sandbox, "local-src");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: safe-skill\ndescription: v1\n---\n# v1\n", "utf8");
+
+  const added = addExternalSource({ source: srcDir, agents: ["codex"], home });
+  assert.equal(added.ok, true);
+  const sourceId = added.source.id;
+
+  // Create a sibling directory outside sourceLibDir that a traversal "../other-source" would target
+  const siblingDir = join(externalLibraryRoot(home), "other-source");
+  const keepFile = join(siblingDir, "keep.txt");
+  mkdirSync(siblingDir, { recursive: true });
+  writeFileSync(keepFile, "must survive GC\n", "utf8");
+
+  // Also create a legitimate legacy top-level dir for safe-skill inside sourceLibDir
+  const legacySafeDir = join(externalLibraryRoot(home), sourceId, "safe-skill");
+  mkdirSync(legacySafeDir, { recursive: true });
+  writeFileSync(join(legacySafeDir, "SKILL.md"), "# legacy\n", "utf8");
+
+  // Inject corrupted traversal entry into sources.json for the same sourceId
+  const regPath = externalSourcesRegistryPath(home);
+  const reg = JSON.parse(readFileSync(regPath, "utf8"));
+  const rec = reg.sources.find((s) => s.id === sourceId);
+  assert.ok(rec);
+  rec.skills.push({
+    name: "../other-source",
+    subdir: ".",
+    artifact: "sha256:junk",
+    files: {},
+    snapshotId: "junk",
+  });
+  writeFileSync(regPath, JSON.stringify(reg, null, 2), "utf8");
+
+  // Trigger another addExternalSource / persistLibrarySkillSnapshots GC on the same sourceId
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: safe-skill\ndescription: v2\n---\n# v2\n", "utf8");
+  const updated = addExternalSource({ source: srcDir, agents: ["codex"], home });
+  assert.equal(updated.ok, true);
+
+  assert.equal(existsSync(keepFile), true, "sibling directory outside sourceLibDir MUST NEVER be deleted by GC");
+  assert.equal(readFileSync(keepFile, "utf8"), "must survive GC\n");
+  assert.equal(existsSync(legacySafeDir), false, "legitimate migrated legacy dir inside sourceLibDir should be GC'd");
+});
+
+test("Codex R2 P2-3: EBUSY on lstatSync during post-commit GC never throws or aborts an already-committed persistLibrarySkillSnapshots", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-gc-ebusy-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const srcDir = join(sandbox, "local-src");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: gc-ebusy-skill\ndescription: v1\n---\n# v1\n", "utf8");
+
+  const first = addExternalSource({ source: srcDir, agents: ["codex"], home });
+  assert.equal(first.ok, true);
+  const sourceId = first.source.id;
+  const legacyDir = join(externalLibraryRoot(home), sourceId, "gc-ebusy-skill");
+  mkdirSync(legacyDir, { recursive: true });
+  writeFileSync(join(legacyDir, "SKILL.md"), "# legacy\n", "utf8");
+
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: gc-ebusy-skill\ndescription: v2\n---\n# v2\n", "utf8");
+
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const preload = join(sandbox, "gc-ebusy-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origLstat = fs.lstatSync;
+const targetLegacy = path.resolve(${JSON.stringify(legacyDir)}).toLowerCase();
+let hit = false;
+fs.lstatSync = (p, ...rest) => {
+  if (path.resolve(String(p)).toLowerCase() === targetLegacy) {
+    hit = true;
+    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  }
+  return origLstat(p, ...rest);
+};
+process.on("beforeExit", () => {
+  if (!hit) {
+    process.stderr.write("EXPECTED lstatSync EBUSY hook on legacyDir to fire\\n");
+    process.exitCode = 99;
+  }
+});
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { addExternalSource } from ${JSON.stringify(modUrl)};
+console.log(JSON.stringify(addExternalSource({ source: ${JSON.stringify(srcDir)}, agents: ["codex"], home: ${JSON.stringify(home)} })));`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home },
+    },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, true);
+
+  const resolved = resolveRegisteredExternalSkill("gc-ebusy-skill", `external:${sourceId}/gc-ebusy-skill`, { home });
+  assert.ok(resolved);
+  assert.match(readFileSync(join(resolved.dir, "SKILL.md"), "utf8"), /# v2/, "committed v2 snapshot must survive GC EBUSY");
+});
+
+test("finishUpdates propagates non-registry_conflict errors (e.g. ENOSPC) instead of ReferenceError", (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ext-finish-enospc-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const home = join(sandbox, "home");
+  const srcDir = join(sandbox, "src");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: enospc-skill\ndescription: v1\n---\n# v1\n", "utf8");
+
+  const added = addExternalSource({ source: srcDir, agents: ["codex"], home });
+  assert.equal(added.ok, true);
+
+  writeFileSync(join(srcDir, "SKILL.md"), "---\nname: enospc-skill\ndescription: v2\n---\n# v2\n", "utf8");
+
+  const modUrl = new URL("../../scripts/skill-external-sources.mjs", import.meta.url).href;
+  const preload = join(sandbox, "enospc-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origWrite = fs.writeFileSync;
+fs.writeFileSync = (p, ...rest) => {
+  if (path.basename(String(p)).startsWith(".sources.json.")) {
+    throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  }
+  return origWrite(p, ...rest);
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { updateExternalSources } from ${JSON.stringify(modUrl)};
+try {
+  updateExternalSources({ home: ${JSON.stringify(home)}, agents: ["codex"], dryRun: false });
+  console.log(JSON.stringify({ threw: false }));
+} catch (err) {
+  console.log(JSON.stringify({ threw: true, name: err?.name, code: err?.code, message: err?.message }));
+}`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, HOME: home, USERPROFILE: home },
+    },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const outcome = JSON.parse(run.stdout.trim());
+  assert.equal(outcome.threw, true);
+  assert.equal(outcome.code, "ENOSPC");
+  assert.notEqual(outcome.name, "ReferenceError");
 });

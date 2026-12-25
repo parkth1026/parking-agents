@@ -13,7 +13,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -28,6 +28,7 @@ import {
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { userHome } from "./agent-registry.mjs";
+import { randomToken } from "./skill-fs-primitives.mjs";
 import { DRIFT, artifactHash, scanTree } from "./skill-install-copy.mjs";
 import { safePath } from "./skill-install-publication.mjs";
 
@@ -39,7 +40,6 @@ const HEX64_RE = /^[0-9a-f]{64}$/i;
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 const sha256Hex = (bufOrStr) => createHash("sha256").update(bufOrStr).digest("hex");
-const randomToken = () => `${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
 
 const STRIPPED_GIT_ENV_KEYS = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -65,13 +65,14 @@ export function cleanGitEnv(baseEnv = process.env) {
 }
 
 export class Tier1SourceError extends Error {
-  constructor(message, cause = undefined) {
+  constructor(message, cause = undefined, status = undefined) {
     const prefixed = message.startsWith(`${DRIFT.SOURCE_UNREACHABLE}:`)
       ? message
       : `${DRIFT.SOURCE_UNREACHABLE}: ${message}`;
     super(prefixed, cause ? { cause } : undefined);
     this.name = "Tier1SourceError";
     this.code = DRIFT.SOURCE_UNREACHABLE;
+    if (Number.isInteger(status)) this.status = status;
   }
 }
 
@@ -81,6 +82,7 @@ export class Tier1IntegrityError extends Error {
     super(prefixed);
     this.name = "Tier1IntegrityError";
     this.code = "integrity-mismatch";
+    this.status = 400;
   }
 }
 
@@ -107,29 +109,29 @@ const GIT_SAFE_CONFIG_ARGS = [
 ];
 
 export function normalizeGitUrl(url) {
-  if (typeof url !== "string") throw new Tier1SourceError("invalid Git repository URL");
+  if (typeof url !== "string") throw new Tier1SourceError("invalid Git repository URL", undefined, 400);
   const trimmed = url.trim();
   if (!trimmed || trimmed.startsWith("-") || /[\0\r\n]/.test(trimmed)) {
-    throw new Tier1SourceError(`invalid Git repository URL: ${String(url)}`);
+    throw new Tier1SourceError(`invalid Git repository URL: ${String(url)}`, undefined, 400);
   }
 
   // Reject Git remote helper transports (e.g. ext::, fd::, http::) immediately
   if (/^[A-Za-z0-9+.-]+::/.test(trimmed)) {
-    throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`);
+    throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`, undefined, 400);
   }
 
   // Explicit URL scheme allowlist: https://, http://, ssh://, git://, file://
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed)) {
     if (!/^(?:https?|ssh|git|file):\/\//i.test(trimmed)) {
-      throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`);
+      throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`, undefined, 400);
     }
     if (!/^file:\/\//i.test(trimmed) && /\s/.test(trimmed)) {
-      throw new Tier1SourceError(`invalid Git repository URL: ${trimmed}`);
+      throw new Tier1SourceError(`invalid Git repository URL: ${trimmed}`, undefined, 400);
     }
     try {
       new URL(trimmed);
     } catch {
-      throw new Tier1SourceError(`invalid Git repository URL: ${trimmed}`);
+      throw new Tier1SourceError(`invalid Git repository URL: ${trimmed}`, undefined, 400);
     }
     return trimmed;
   }
@@ -142,7 +144,7 @@ export function normalizeGitUrl(url) {
   // Reject any non-Windows-drive scheme (`scheme:...` with 2+ char scheme) or non-git@ SCP syntax
   const isWinDrivePath = /^[A-Za-z]:[\\/]/.test(trimmed);
   if (!isWinDrivePath && (trimmed.includes(":") || /^[^/\\]+@[^/\\]+:/.test(trimmed))) {
-    throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`);
+    throw new Tier1SourceError(`unsupported Git URL protocol: ${trimmed}`, undefined, 400);
   }
 
   // Otherwise must be an existing local directory path
@@ -154,7 +156,7 @@ export function normalizeGitUrl(url) {
     st = null;
   }
   if (!st || !st.isDirectory()) {
-    throw new Tier1SourceError(`local Git repository directory not found: ${trimmed}`);
+    throw new Tier1SourceError(`local Git repository directory not found: ${trimmed}`, undefined, 400);
   }
   return trimmed;
 }
@@ -169,11 +171,11 @@ export function assertSafeRelPath(relPath, label = "relative path") {
     relPath.includes("\0") ||
     !safePath(relPath)
   ) {
-    throw new Error(`Unsafe ${label}: ${String(relPath)}`);
+    throw Object.assign(new Error(`Unsafe ${label}: ${String(relPath)}`), { status: 400, code: "bad_request" });
   }
   for (const seg of relPath.split("/")) {
     if (!seg || seg === "." || seg === ".." || /[<>"|?*\x00-\x1f]/.test(seg) || WIN_RESERVED_RE.test(seg)) {
-      throw new Error(`Unsafe ${label}: ${relPath}`);
+      throw Object.assign(new Error(`Unsafe ${label}: ${relPath}`), { status: 400, code: "bad_request" });
     }
   }
   return relPath;
@@ -223,7 +225,7 @@ export function ensureBareRepo(url, { cacheRoot, home } = {}) {
         if (!existsSync(join(bareDir, "HEAD"))) throw err;
       }
     } catch (err) {
-      throw new Tier1SourceError(`failed to initialize bare Git cache for ${normalizedUrl}: ${formatGitErr(err)}`, err);
+      throw new Tier1SourceError(`failed to initialize bare Git cache for ${normalizedUrl}: ${formatGitErr(err)}`, err, 502);
     } finally {
       rmSync(stagingBare, { recursive: true, force: true });
     }
@@ -262,7 +264,7 @@ function hasCommitLocally(bareDir, sha) {
  */
 export function fetchCommit({ url, commit, cacheRoot, home } = {}) {
   if (typeof commit !== "string" || !COMMIT_SHA_RE.test(commit.trim())) {
-    throw new Tier1SourceError(`invalid commit SHA: ${String(commit)}`);
+    throw new Tier1SourceError(`invalid commit SHA: ${String(commit)}`, undefined, 400);
   }
   const sha = commit.trim().toLowerCase();
   const { bareDir, normalizedUrl } = ensureBareRepo(url, { cacheRoot, home });
@@ -282,7 +284,7 @@ export function fetchCommit({ url, commit, cacheRoot, home } = {}) {
       }
       runGit(bareDir, ["update-ref", `refs/tier1/${sha}`, sha], { encoding: "utf8" });
     } catch (err) {
-      throw new Tier1SourceError(`cannot fetch commit ${sha} from ${normalizedUrl}: ${formatGitErr(err)}`, err);
+      throw new Tier1SourceError(`cannot fetch commit ${sha} from ${normalizedUrl}: ${formatGitErr(err)}`, err, 502);
     }
   }
   return { bareDir, commit: sha, normalizedUrl };
@@ -293,7 +295,7 @@ export function fetchCommit({ url, commit, cacheRoot, home } = {}) {
  */
 export function fetchRef({ url, ref = "HEAD", cacheRoot, home } = {}) {
   if (typeof ref !== "string" || !ref.trim() || ref.trim().startsWith("-") || /[\0\r\n\s]/.test(ref.trim())) {
-    throw new Tier1SourceError(`invalid Git ref: ${String(ref)}`);
+    throw new Tier1SourceError(`invalid Git ref: ${String(ref)}`, undefined, 400);
   }
   const cleanRef = ref.trim();
   if (COMMIT_SHA_RE.test(cleanRef)) {
@@ -312,7 +314,7 @@ export function fetchRef({ url, ref = "HEAD", cacheRoot, home } = {}) {
     runGit(bareDir, ["update-ref", `refs/tier1/${sha}`, sha], { encoding: "utf8" });
     return { bareDir, commit: sha, normalizedUrl };
   } catch (err) {
-    throw new Tier1SourceError(`cannot fetch ref ${cleanRef} from ${normalizedUrl}: ${formatGitErr(err)}`, err);
+    throw new Tier1SourceError(`cannot fetch ref ${cleanRef} from ${normalizedUrl}: ${formatGitErr(err)}`, err, 502);
   }
 }
 
@@ -440,7 +442,7 @@ export function readTreeAtCommit({
   try {
     rawLs = runGit(bareDir, lsArgs, { encoding: "utf8" });
   } catch (err) {
-    throw new Tier1SourceError(`failed to read tree for commit ${commit}: ${formatGitErr(err)}`, err);
+    throw new Tier1SourceError(`failed to read tree for commit ${commit}: ${formatGitErr(err)}`, err, 502);
   }
 
   const rawEntries = [];
@@ -482,14 +484,14 @@ export function readTreeAtCommit({
       runGit(bareDir, archiveArgs, { stdio: ["ignore", "ignore", "pipe"] });
     }
   } catch (err) {
-    throw new Tier1SourceError(`failed to prefetch blobs for commit ${commit}: ${formatGitErr(err)}`, err);
+    throw new Tier1SourceError(`failed to prefetch blobs for commit ${commit}: ${formatGitErr(err)}`, err, 502);
   }
 
   let batchBuf;
   try {
     batchBuf = runGit(bareDir, ["cat-file", "--batch"], { input: oidInput });
   } catch (err) {
-    throw new Tier1SourceError(`failed to read blobs for commit ${commit}: ${formatGitErr(err)}`, err);
+    throw new Tier1SourceError(`failed to read blobs for commit ${commit}: ${formatGitErr(err)}`, err, 502);
   }
 
   const blobByRepoPath = new Map();

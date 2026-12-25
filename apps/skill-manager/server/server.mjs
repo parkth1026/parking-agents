@@ -9,11 +9,15 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { userHome } from "../../../scripts/agent-registry.mjs";
+import { STALE_PREVIEW_CODE } from "../../../scripts/skill-confirmation.mjs";
+import { pidAlive, writeJsonAtomic } from "../../../scripts/skill-fs-primitives.mjs";
+import { isRemovalStateConflictError } from "../../../scripts/skill-removal.mjs";
+import { Tier1IntegrityError, Tier1SourceError } from "../../../scripts/skill-tier1-fetch.mjs";
 import { readCopyDiff, applyCopyAction } from "./copy-ops.mjs";
 import {
   addExternalSourceApi,
@@ -52,16 +56,6 @@ export const DEFAULT_MANAGER_PORT = 18420;
 
 export function runtimeStateFilePath(home = userHome()) {
   return join(home, ".parking-agents", "skill-manager-runtime.json");
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
 }
 
 function fetchLocalHealth(port, timeoutMs = 800) {
@@ -110,7 +104,7 @@ export async function probeLiveManagerInstance(home = userHome()) {
     rmSync(stateFile, { force: true });
     return null;
   }
-  if (!record || !isPidAlive(record.pid) || !Number.isInteger(record.port) || record.port <= 0) {
+  if (!record || !pidAlive(record.pid) || !Number.isInteger(record.port) || record.port <= 0) {
     rmSync(stateFile, { force: true });
     return null;
   }
@@ -154,6 +148,47 @@ const MIME = {
   ".json": "application/json; charset=utf-8",
   ".woff2": "font/woff2",
 };
+
+const CONFLICT_ERROR_CODES = new Set(["registry_conflict", "restore_conflict", "presets_conflict"]);
+
+export function classifyServerError(err) {
+  const body = {
+    error: err?.message || "服务内部错误",
+    code: typeof err?.code === "string" && err.code ? err.code : "internal_error",
+  };
+  if (err?.ok !== undefined) body.ok = err.ok;
+  if (err?.blocked !== undefined) body.blocked = err.blocked;
+  if (err?.doctor !== undefined) body.doctor = err.doctor;
+  if (err?.preview !== undefined) body.preview = err.preview;
+  if (err?.source !== undefined) body.source = err.source;
+  if (err?.candidates !== undefined) body.candidates = err.candidates;
+  if (err?.targets !== undefined) body.targets = err.targets;
+  if (err?.currentSha256 !== undefined) body.currentSha256 = err.currentSha256;
+  if (err?.backupPath !== undefined) body.backupPath = err.backupPath;
+  if (err?.historyEntry !== undefined) body.historyEntry = err.historyEntry;
+  if (err?.zeroWrite === true) body.zeroWrite = true;
+
+  if (Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599) {
+    return { status: err.status, body };
+  }
+  if (isRemovalStateConflictError(err) || CONFLICT_ERROR_CODES.has(err?.code)) {
+    return { status: 409, body: { ...body, code: err.code } };
+  }
+  if (err instanceof Tier1IntegrityError || err?.name === "Tier1IntegrityError") {
+    return { status: 400, body: { ...body, code: err.code || "integrity-mismatch" } };
+  }
+  if (err instanceof Tier1SourceError || err?.name === "Tier1SourceError") {
+    const isBadInput =
+      /invalid Git|unsupported Git URL protocol|local Git repository directory not found|invalid commit SHA|invalid Git ref/i.test(
+        String(err?.message ?? ""),
+      );
+    return {
+      status: isBadInput ? 400 : 502,
+      body: { ...body, code: err.code || "source-unreachable" },
+    };
+  }
+  return { status: 500, body };
+}
 
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
@@ -279,7 +314,7 @@ export function createApp({ token, getPort }) {
       if (route === "POST /api/skills/plan") return sendJson(res, 200, planAgentSkills(await readBody(req)));
       if (route === "POST /api/skills/apply") {
         const body = await readBody(req);
-        if (body.dryRun !== true && !body.previews) return sendJson(res, 409, { error: "请先预览安装计划", code: "preview_changed" });
+        if (body.dryRun !== true && !body.previews) return sendJson(res, 409, { error: "请先预览安装计划", code: STALE_PREVIEW_CODE });
         return sendJson(res, 200, applyAgentSkills(body));
       }
       if (route === "POST /api/issues/fix") return sendJson(res, 200, fixDirectoryIssue(await readBody(req)));
@@ -336,17 +371,8 @@ export function createApp({ token, getPort }) {
         res.end();
         return;
       }
-      const body = { error: err?.message || "服务内部错误", code: err?.code ?? "internal_error" };
-      if (err?.ok !== undefined) body.ok = err.ok;
-      if (err?.blocked !== undefined) body.blocked = err.blocked;
-      if (err?.doctor !== undefined) body.doctor = err.doctor;
-      if (err?.source !== undefined) body.source = err.source;
-      if (err?.candidates !== undefined) body.candidates = err.candidates;
-      if (err?.targets !== undefined) body.targets = err.targets;
-      if (err?.currentSha256 !== undefined) body.currentSha256 = err.currentSha256;
-      if (err?.backupPath !== undefined) body.backupPath = err.backupPath;
-      if (err?.historyEntry !== undefined) body.historyEntry = err.historyEntry;
-      return sendJson(res, err?.status ?? 500, body);
+      const { status, body } = classifyServerError(err);
+      return sendJson(res, status, body);
     }
   };
 }
@@ -366,8 +392,7 @@ export function openBrowser(url) {
 
 function writeRuntimeRecord(record) {
   const stateFile = runtimeStateFilePath();
-  mkdirSync(dirname(stateFile), { recursive: true });
-  writeFileSync(stateFile, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  writeJsonAtomic(stateFile, record);
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;

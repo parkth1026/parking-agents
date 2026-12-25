@@ -30,6 +30,7 @@ import {
   userHome,
 } from "./agent-registry.mjs";
 import {
+  STALE_PREVIEW_CODE,
   assertExpectedPreview,
   computePreviewDigest,
   hasFatalSourceSkip,
@@ -753,7 +754,7 @@ export function runAdoptCommand(
     requestedSkills !== null ? missing.length > 0 || targets.some((t) => !t.ok) : false;
 
   if (!dryRun && !failed) {
-    recordCliLocator({ repoRoot, home });
+    recordCliLocator({ repoRoot: effectiveRepoRoot(), home });
   }
   return {
     schemaVersion: 1,
@@ -1278,7 +1279,7 @@ function finishMutation(report, json, printHuman) {
 
 function printCommandError(err, json, command) {
   const stale = isStalePreviewError(err);
-  const code = stale ? "preview_changed" : err.code ?? (err instanceof CliUsageError ? "invalid_arguments" : "command_failed");
+  const code = stale ? STALE_PREVIEW_CODE : err.code ?? (err instanceof CliUsageError ? "invalid_arguments" : "command_failed");
   const error = String(err.message).replace(/(?:https?|ssh):\/\/\S+|(?:token|password|secret)=\S+|(?:sk-|ghp_)\S+/gi, "[已隐藏]");
   const hint = stale ? "目标或来源已变化，请重新预览并确认" : "检查参数、来源和目标后重试";
   if (json) console.log(JSON.stringify({ schemaVersion: 1, ok: false, code, ...(stale ? { previewChanged: true } : {}), error, hint, details: { command } }));
@@ -1331,7 +1332,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (first === "ui") {
     if (!rest.includes("--help") && !rest.includes("-h") && !rest.includes("--build-only")) {
-      recordCliLocator({ repoRoot });
+      recordCliLocator({ repoRoot: effectiveRepoRoot() });
     }
     const res = spawnSync(process.execPath, [join(repoRoot, "scripts", "skill-manager.mjs"), ...rest], {
       stdio: "inherit",
@@ -1529,7 +1530,7 @@ export async function main(argv = process.argv.slice(2)) {
         projectDir: opts.projectDir,
         dryRun: opts.dryRun,
       });
-      if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot });
+      if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot: effectiveRepoRoot() });
       return finishMutation(report, opts.json, printExternalAddHuman);
     }
 
@@ -1546,7 +1547,7 @@ export async function main(argv = process.argv.slice(2)) {
         projectDir: opts.projectDir,
         dryRun: opts.dryRun,
       });
-      if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot });
+      if (!opts.dryRun && report.ok) recordCliLocator({ repoRoot: effectiveRepoRoot() });
       return finishMutation(report, opts.json, printExternalUpdateHuman);
     }
 
@@ -1606,7 +1607,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     if (normalizedSub === "doctor") {
-      recordCliLocator({ repoRoot });
+      recordCliLocator({ repoRoot: effectiveRepoRoot() });
       const report = runDoctor();
       if (opts.json) printResult(report);
       else printDoctorHuman(report);

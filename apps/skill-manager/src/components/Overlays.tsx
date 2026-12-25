@@ -13,7 +13,15 @@ import {
   Trash2Icon,
   UploadIcon,
 } from "lucide-react";
-import { ApiError, STALE_PREVIEW_NOTICE, api, isStalePreviewApiError } from "~/api";
+import {
+  ApiError,
+  STALE_PREVIEW_NOTICE,
+  api,
+  formatInstallerConflictMessage,
+  isDeterministicPreWriteError,
+  isInstallerConflictApiError,
+  isStalePreviewApiError,
+} from "~/api";
 import { summarizeInstallation } from "~/catalog.mjs";
 import { confirmationError, InstallationResult } from "./InstallationResult";
 import { InstallModeField, TopologyNotes, useInstallMode } from "~/components/InstallMode";
@@ -403,6 +411,7 @@ export function PlanSheet({
   const [running, setRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
+  const [historyWarning, setHistoryWarning] = useState<string | null>(null);
   const [showList, setShowList] = useState(false);
   const { copied, copy } = useCopyFeedback();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
@@ -633,16 +642,22 @@ export function PlanSheet({
         });
         previewsToApply = fresh.previews;
       }
-      if (!frozenTargets && preview) {
-        setFrozenTargets(preview.targets);
-      }
-      if (!frozenApplyParams) setFrozenApplyParams(applyParams);
       const res = await api.applySkills({
         ...applyParams,
         previews: previewsToApply,
         onlyKeys: targetOnlyKeys,
       });
-      setFrozenTargets(res.targets);
+      setHistoryWarning(res.historyWarning ?? null);
+      setFrozenApplyParams((prev) => prev ?? applyParams);
+      setFrozenTargets((prev) => {
+        if (!retryKeys || !prev) return res.targets;
+        const byKey = new Map(res.targets.map((t) => [t.key, t]));
+        const merged = prev.map((t) => byKey.get(t.key) ?? t);
+        for (const t of res.targets) {
+          if (!prev.some((p) => p.key === t.key)) merged.push(t);
+        }
+        return merged;
+      });
       setExecByKey((prev) => {
         const next: Record<string, TargetExecOutcome> = { ...(prev ?? {}) };
         for (const t of res.targets) {
@@ -656,14 +671,23 @@ export function PlanSheet({
         }
         return next;
       });
-      await onApplied();
+      try {
+        await onApplied();
+      } catch {
+      }
     } catch (err) {
       if (isStalePreviewApiError(err)) {
-        setFrozenTargets(null);
-        setFrozenApplyParams(null);
-        setExecByKey(null);
-        setStaleNotice("预览已过期（磁盘状态或关联宿主已变化），已自动刷新预览，请核对后重新确认。");
-        setPlanVersion((v) => v + 1);
+        if (retryKeys) {
+          setStaleNotice("重试目录的预览已过期（磁盘状态在重试期间变化），已保留先前完成结果，请再次点击重试。");
+        } else {
+          setFrozenTargets(null);
+          setFrozenApplyParams(null);
+          setExecByKey(null);
+          setStaleNotice("预览已过期（磁盘状态或关联宿主已变化），已自动刷新预览，请核对后重新确认。");
+          setPlanVersion((v) => v + 1);
+        }
+      } else if (isInstallerConflictApiError(err)) {
+        setErrorMsg(formatInstallerConflictMessage(err));
       } else {
         setErrorMsg((err as Error).message);
       }
@@ -782,6 +806,14 @@ export function PlanSheet({
           )}
 
           <StalePreviewAlert notice={staleNotice} />
+
+          {historyWarning && (
+            <Alert variant="warning">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>操作历史记录提示</AlertTitle>
+              <AlertDescription>{historyWarning}</AlertDescription>
+            </Alert>
+          )}
 
           {errorMsg && (
             <Alert variant="error">
@@ -1043,7 +1075,7 @@ export function PlanSheet({
                   <RotateCcwIcon className="size-3.5" /> 重试全部失败目录 ({failedKeys.length})
                 </Button>
               )}
-              <Button onClick={() => onClose(failedKeys.length === 0)}>完成</Button>
+              <Button disabled={running} onClick={() => onClose(failedKeys.length === 0)}>完成</Button>
             </>
           )}
         </SheetFooter>
@@ -1085,6 +1117,7 @@ export function SkillDetailSheet({
   onOpenPlan,
   onFixIssue,
   onRefresh,
+  onGlobalWarning,
 }: {
   skillName: string;
   snapshot: Snapshot;
@@ -1092,8 +1125,9 @@ export function SkillDetailSheet({
   selectedAgents: string[];
   onClose: () => void;
   onOpenPlan: (verb: PlanVerb, names: string[], label?: string) => void;
-  onFixIssue: (issue: DirectoryIssue) => Promise<void>;
+  onFixIssue: (issue: DirectoryIssue) => Promise<string | null>;
   onRefresh: () => Promise<void>;
+  onGlobalWarning?: (msg: string) => void;
 }) {
   const [showTrigger, setShowTrigger] = useState(false);
   const [showRawDoc, setShowRawDoc] = useState(false);
@@ -1103,6 +1137,7 @@ export function SkillDetailSheet({
   const [fixingId, setFixingId] = useState<string | null>(null);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [fixError, setFixError] = useState<string | null>(null);
+  const [fixWarning, setFixWarning] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   const repoSkill = model.skillByName.get(skillName);
@@ -1149,6 +1184,7 @@ export function SkillDetailSheet({
   const handleSingleDirAction = async (verb: "install" | "uninstall", locationKey: string, locationId: string) => {
     setTogglingKey(locationKey);
     setFixError(null);
+    setFixWarning(null);
     try {
       let agentsForCall = selectedAgents;
       if (verb === "install") {
@@ -1163,13 +1199,27 @@ export function SkillDetailSheet({
         skills: [skill.name],
         onlyKeys: [locationKey],
       });
-      if (response.targets.some(t => t.skipped.length || !t.ok)) {
-        const msg = response.targets.flatMap(t => t.skipped.map(s => formatSkipReason(s.reason)))[0];
+      setFixWarning(response.historyWarning ?? null);
+      if (response.historyWarning) {
+        onGlobalWarning?.(response.historyWarning);
+      }
+      const failedTarget = response.targets.find((t) => !t.ok || Boolean(t.error));
+      if (failedTarget) {
+        setFixError(failedTarget.error || "目录操作失败");
+      } else if (response.targets.some((t) => t.skipped.length > 0)) {
+        const msg = response.targets.flatMap((t) => t.skipped.map((s) => formatSkipReason(s.reason)))[0];
         setFixError(msg || "副本受保护，请核对状态");
       }
-      await onRefresh();
+      try {
+        await onRefresh();
+      } catch {
+      }
     } catch (err) {
-      setFixError((err as Error).message);
+      if (isInstallerConflictApiError(err)) {
+        setFixError(formatInstallerConflictMessage(err));
+      } else {
+        setFixError((err as Error).message);
+      }
     } finally {
       setTogglingKey(null);
     }
@@ -1210,12 +1260,19 @@ export function SkillDetailSheet({
         </SheetHeader>
 
         <div className="flex-1 overflow-auto p-4 flex flex-col gap-4 text-sm">
-          <CopyDetails copies={status.copies} refresh={onRefresh} />
+          <CopyDetails copies={status.copies} refresh={onRefresh} onGlobalWarning={onGlobalWarning} />
           {fixError && (
             <Alert variant="error">
               <AlertTriangleIcon className="size-4" />
               <AlertTitle>修复失败</AlertTitle>
               <AlertDescription>{fixError}</AlertDescription>
+            </Alert>
+          )}
+          {fixWarning && (
+            <Alert variant="warning">
+              <AlertTriangleIcon className="size-4" />
+              <AlertTitle>操作历史记录提示</AlertTitle>
+              <AlertDescription>{fixWarning}</AlertDescription>
             </Alert>
           )}
 
@@ -1443,8 +1500,10 @@ export function SkillDetailSheet({
               onClick={async () => {
                 setFixingId(iss.id);
                 setFixError(null);
+                setFixWarning(null);
                 try {
-                  await onFixIssue(iss);
+                  const warning = await onFixIssue(iss);
+                  if (warning) setFixWarning(warning);
                 } catch (err) {
                   setFixError((err as Error).message);
                 } finally {
@@ -1597,6 +1656,8 @@ export function ForeignSkillSheet({
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<"adopt" | "remove" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [staleNotice, setStaleNotice] = useState<string | null>(null);
+  const [inspectEpoch, setInspectEpoch] = useState(0);
   const [showFullMd, setShowFullMd] = useState(false);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
@@ -1619,12 +1680,24 @@ export function ForeignSkillSheet({
     return () => {
       active = false;
     };
-  }, [target.locationId, target.name]);
+  }, [target.locationId, target.name, inspectEpoch]);
+
+  const handleForeignError = (err: unknown) => {
+    if (isStalePreviewApiError(err)) {
+      setStaleNotice("预览已过期（磁盘条目已变化），已自动重新扫描最新状态，请核对后再确认。");
+      setInspectEpoch((n) => n + 1);
+    } else if (isInstallerConflictApiError(err)) {
+      setErrorMsg(formatInstallerConflictMessage(err));
+    } else {
+      setErrorMsg((err as Error).message);
+    }
+  };
 
   const handleAdopt = async () => {
     if (!info?.adoptable) return;
     setBusyAction("adopt");
     setErrorMsg(null);
+    setStaleNotice(null);
     try {
       const res = await api.adoptForeign({
         locationId: target.locationId,
@@ -1632,12 +1705,13 @@ export function ForeignSkillSheet({
         preview: info.preview,
       });
       const backupSuffix = res.backup ? `（原条目备份落点：${res.backup}）` : "";
+      const warningSuffix = res.historyWarning ? ` ${res.historyWarning}` : "";
       await onCompleted(
-        `已将 ${target.locationDisplay}/${target.name} 无损接管为独立受管副本${info.kind === "foreign-link" ? "（外部源目录未改动）" : ""}${backupSuffix}。`,
+        `已将 ${target.locationDisplay}/${target.name} 无损接管为独立受管副本${info.kind === "foreign-link" ? "（外部源目录未改动）" : ""}${backupSuffix}。${warningSuffix}`,
       );
       onClose();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      handleForeignError(err);
     } finally {
       setBusyAction(null);
     }
@@ -1647,20 +1721,29 @@ export function ForeignSkillSheet({
     if (!info) return;
     setBusyAction("remove");
     setErrorMsg(null);
+    setStaleNotice(null);
     try {
       const res = await api.removeForeign({
         locationId: target.locationId,
         name: target.name,
         preview: info.preview,
       });
-      const note =
-        res.action === "backed-up"
-          ? `已将 ${target.locationDisplay}/${target.name} 备份移出${res.backup ? `（备份落点：${res.backup}）` : ""}，可在「历史」页一键恢复。`
-          : `已移除软链 ${target.locationDisplay}/${target.name}（外部源目录未改动，可在「历史」页恢复软链）。`;
+      const warningSuffix = res.historyWarning ? ` ${res.historyWarning}` : "";
+      const historyRecorded = !res.historyWarning && Boolean(res.historyEntry);
+      let note: string;
+      if (res.action === "backed-up" && historyRecorded) {
+        note = `已将 ${target.locationDisplay}/${target.name} 备份移出${res.backup ? `（备份落点：${res.backup}）` : ""}，可在「历史」页一键恢复。${warningSuffix}`;
+      } else if (res.action === "backed-up") {
+        note = `已将 ${target.locationDisplay}/${target.name} 备份移出${res.backup ? `（备份落点：${res.backup}，未写入操作历史，请妥善保留该路径）` : ""}。${warningSuffix}`;
+      } else if (historyRecorded) {
+        note = `已移除软链 ${target.locationDisplay}/${target.name}（外部源目录未改动，可在「历史」页恢复软链）。${warningSuffix}`;
+      } else {
+        note = `已移除软链 ${target.locationDisplay}/${target.name}（外部源目录未改动）。${warningSuffix}`;
+      }
       await onCompleted(note);
       onClose();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      handleForeignError(err);
     } finally {
       setBusyAction(null);
     }
@@ -1698,6 +1781,8 @@ export function ForeignSkillSheet({
               <Spinner className="size-4" /> 正在只读扫描外来条目与文件清单…
             </div>
           )}
+
+          <StalePreviewAlert notice={staleNotice} />
 
           {errorMsg && (
             <Alert variant="error">
@@ -1923,7 +2008,7 @@ export function ExternalSourceSheet({
   };
 
   const handleConfirmInstall = async () => {
-    if (!preview || preview.doctor.blocked) return;
+    if (!preview || preview.doctor.blocked || !preview.ok) return;
     setInstalling(true);
     setErrorMsg(null);
     setStaleNotice(null);
@@ -1933,7 +2018,10 @@ export function ExternalSourceSheet({
         preview: preview.preview,
       });
       setInstalledRes(res);
-      await onApplied();
+      try {
+        await onApplied();
+      } catch {
+      }
     } catch (err) {
       if (isStalePreviewApiError(err)) {
         setStaleNotice(STALE_PREVIEW_NOTICE);
@@ -1943,14 +2031,66 @@ export function ExternalSourceSheet({
       if (err instanceof ApiError && err.doctor && preview) {
         setPreview({ ...preview, ok: false, blocked: err.doctor.blocked, doctor: err.doctor });
       }
-      setErrorMsg((err as Error).message);
+      setErrorMsg(isInstallerConflictApiError(err) ? formatInstallerConflictMessage(err) : (err as Error).message);
     } finally {
       setInstalling(false);
     }
   };
 
   const busy = loadingPreview || installing;
-  const doctor = preview?.doctor ?? null;
+  const doctor = (installedRes ?? preview)?.doctor ?? null;
+  const displayedTargets = (installedRes ?? preview)?.targets ?? [];
+
+  const installOutcome = useMemo(() => {
+    if (!installedRes) return null;
+    const failedTargets = installedRes.targets.filter((t) => !t.ok || Boolean(t.error));
+    const sourceSkipDetails = installedRes.targets.flatMap((t) => [
+      ...t.skippedSource.map((name) => `${t.display} · ${name} · 来源错误跳过`),
+      ...t.skipped
+        .filter((s) => s.kind === "source" && !t.skippedSource.includes(s.name))
+        .map((s) => `${t.display} · ${s.name} · ${formatSkipReason(s.reason)}`),
+    ]);
+    const otherSkipDetails = installedRes.targets.flatMap((t) => {
+      const detailedNames = new Set(t.skipped.map((s) => s.name));
+      const rows = t.skipped
+        .filter((s) => s.kind !== "source")
+        .map((s) => `${t.display} · ${s.name} · ${formatSkipReason(s.reason)}`);
+      for (const name of t.skippedConflict) {
+        if (!detailedNames.has(name)) rows.push(`${t.display} · ${name} · 受保护跳过`);
+      }
+      return rows;
+    });
+    const wroteCount = installedRes.targets.reduce(
+      (acc, t) => acc + t.created.length + t.repaired.length,
+      0,
+    );
+    const hasFailure =
+      !installedRes.ok || installedRes.blocked || failedTargets.length > 0 || sourceSkipDetails.length > 0;
+    const hasWarning = !hasFailure && (otherSkipDetails.length > 0 || Boolean(installedRes.historyWarning));
+    const isUnchanged = !hasFailure && !hasWarning && wroteCount === 0;
+    let variant: "error" | "warning" | "info" = "info";
+    let title = "外部技能安装完成";
+    if (hasFailure) {
+      variant = "error";
+      title = wroteCount > 0 ? "外部技能部分安装失败" : "外部技能安装失败";
+    } else if (hasWarning) {
+      variant = "warning";
+      title = wroteCount > 0 ? "外部技能部分完成（存在跳过项）" : "未写入新副本（全部跳过）";
+    } else if (isUnchanged) {
+      title = "外部技能已就绪（无新增写入）";
+    }
+    return {
+      failedTargets,
+      sourceSkipDetails,
+      otherSkipDetails,
+      wroteCount,
+      hasFailure,
+      hasWarning,
+      isUnchanged,
+      variant,
+      title,
+    };
+  }, [installedRes]);
 
   return (
     <Sheet
@@ -2086,14 +2226,44 @@ export function ExternalSourceSheet({
             </Alert>
           )}
 
-          {installedRes && (
-            <Alert variant="info">
-              <CheckIcon className="size-4" />
-              <AlertTitle>外部技能安装完成</AlertTitle>
-              <AlertDescription>
-                已接入 <b>{installedRes.source.label}</b>
-                {installedRes.source.commit ? ` (${installedRes.source.commit.slice(0, 10)})` : ""}，共安装技能：
-                <code className="path ml-1">{installedRes.installedSkills.join(", ")}</code>。
+          {installedRes && installOutcome && (
+            <Alert variant={installOutcome.variant}>
+              {installOutcome.hasFailure || installOutcome.hasWarning ? (
+                <AlertTriangleIcon className="size-4" />
+              ) : installOutcome.isUnchanged ? (
+                <InfoIcon className="size-4" />
+              ) : (
+                <CheckIcon className="size-4" />
+              )}
+              <AlertTitle>{installOutcome.title}</AlertTitle>
+              <AlertDescription className="break-all">
+                <div>
+                  {installedRes.installedSkills.length > 0 ? (
+                    <>
+                      来源 <b>{installedRes.source.label}</b>
+                      {installedRes.source.commit ? ` (${installedRes.source.commit.slice(0, 10)})` : ""}
+                      ，已安装技能：
+                      <code className="path ml-1">{installedRes.installedSkills.join(", ")}</code>
+                      {installOutcome.wroteCount > 0 ? `（写入 ${installOutcome.wroteCount} 处）` : ""}。
+                    </>
+                  ) : (
+                    <>
+                      来源 <b>{installedRes.source.label}</b> 未成功安装任何外部技能。
+                    </>
+                  )}
+                </div>
+                {installOutcome.failedTargets.map((t) => (
+                  <div key={`fail:${t.key}`}>
+                    {t.display} · {t.error || "目录操作失败"}
+                  </div>
+                ))}
+                {installOutcome.sourceSkipDetails.map((line) => (
+                  <div key={`src:${line}`}>{line}</div>
+                ))}
+                {installOutcome.otherSkipDetails.map((line) => (
+                  <div key={`skip:${line}`}>{line}</div>
+                ))}
+                {installedRes.historyWarning && <div>{installedRes.historyWarning}</div>}
               </AlertDescription>
             </Alert>
           )}
@@ -2221,20 +2391,38 @@ export function ExternalSourceSheet({
                 </div>
               </div>
 
-              {!doctor.blocked && preview.targets.length > 0 && (
+              {(installedRes || !doctor.blocked) && displayedTargets.length > 0 && (
                 <div className="rounded-xl border border-[#e5e3dc] bg-white p-3.5 flex flex-col gap-2">
-                  <div className="sec-title">目标写入预览 ({preview.targets.length} 处)</div>
-                  {preview.targets.map((t) => (
-                    <div key={t.key} className="flex items-center justify-between gap-2 flex-wrap">
-                      <code className="path font-medium text-[#1a1918]">{t.display}</code>
-                      <div className="flex items-center gap-1.5">
-                        {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
-                        {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
-                        {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
-                        {t.skippedConflict.length > 0 && (
-                          <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
-                        )}
+                  <div className="sec-title">
+                    {installedRes ? `安装目标明细 (${displayedTargets.length} 处)` : `目标写入预览 (${displayedTargets.length} 处)`}
+                  </div>
+                  {displayedTargets.map((t) => (
+                    <div key={t.key} className="flex flex-col gap-1 border-b border-[#f0efe9] last:border-b-0 pb-1.5 last:pb-0">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <code className="path font-medium text-[#1a1918] break-all">{t.display}</code>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(!t.ok || t.error) && <ToneBadge tone="bad">失败</ToneBadge>}
+                          {t.created.length > 0 && <ToneBadge tone="ok">+{t.created.length} 新建</ToneBadge>}
+                          {t.repaired.length > 0 && <ToneBadge tone="info">↻{t.repaired.length} 更新</ToneBadge>}
+                          {t.kept.length > 0 && <ToneBadge tone="muted">{t.kept.length} 已同步</ToneBadge>}
+                          {t.skippedConflict.length > 0 && (
+                            <ToneBadge tone="bad">{t.skippedConflict.length} 受保护跳过</ToneBadge>
+                          )}
+                          {t.skippedSource.length > 0 && (
+                            <ToneBadge tone="warn">{t.skippedSource.length} 来源错误跳过</ToneBadge>
+                          )}
+                        </div>
                       </div>
+                      {(!t.ok || t.error) && (
+                        <div className="text-[11px] text-[#c83e37] break-all">
+                          错误：{t.error || "目录操作失败"}
+                        </div>
+                      )}
+                      {t.skipped.map((item) => (
+                        <div key={`${t.key}:${item.name}`} className="text-[11px] text-[#b45309] break-all">
+                          {item.name} · {formatSkipReason(item.reason)}
+                        </div>
+                      ))}
                     </div>
                   ))}
                 </div>
@@ -2252,7 +2440,7 @@ export function ExternalSourceSheet({
                 取消
               </Button>
               <Button
-                disabled={busy || !preview || preview.doctor.blocked}
+                disabled={busy || !preview || preview.doctor.blocked || !preview.ok}
                 onClick={() => void handleConfirmInstall()}
               >
                 {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
@@ -2275,7 +2463,7 @@ export function SavePresetDialog({
   open: boolean;
   initialSkills: string[];
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (historyWarning?: string | null) => Promise<void>;
 }) {
   const [presetId, setPresetId] = useState("");
   const [title, setTitle] = useState("");
@@ -2308,13 +2496,13 @@ export function SavePresetDialog({
     setSaving(true);
     setErrorMsg(null);
     try {
-      await api.savePreset({
+      const res = await api.savePreset({
         id: presetId.trim(),
         title: title.trim(),
         blurb: blurb.trim(),
         skills: initialSkills,
       });
-      await onSaved();
+      await onSaved(res.historyWarning ?? null);
       onClose();
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -2462,7 +2650,6 @@ export function PresetApplySheet({
     setInstalling(true);
     setErrorMsg(null);
     setStaleNotice(null);
-    setPreview(null);
     try {
       const res = await api.applyPreset({
         id: preset.id,
@@ -2473,16 +2660,27 @@ export function PresetApplySheet({
         dryRun: false,
         preview: preview.preview,
       });
-      await onApplied();
+      setPreview(null);
       setAppliedRes(res);
+      try {
+        await onApplied();
+      } catch {
+      }
     } catch (err) {
       if (isStalePreviewApiError(err)) {
+        setPreview(null);
         setStaleNotice(STALE_PREVIEW_NOTICE);
         setRetry((n) => n + 1);
         return;
       }
       setErrorMsg(confirmationError(err));
-      await onApplied();
+      if (!isDeterministicPreWriteError(err)) {
+        setPreview(null);
+        try {
+          await onApplied();
+        } catch {
+        }
+      }
     } finally {
       setInstalling(false);
     }
@@ -2662,6 +2860,7 @@ export function ProfileSheet({
   const [projectDirInput, setProjectDirInput] = useState("");
   const [importPreview, setImportPreview] = useState<ProfileImportResponse | null>(null);
   const [importedRes, setImportedRes] = useState<ProfileImportResponse | null>(null);
+  const [readingFile, setReadingFile] = useState(false);
   const [loadingImportPreview, setLoadingImportPreview] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -2669,21 +2868,27 @@ export function ProfileSheet({
 
   const { copied, copy } = useCopyFeedback();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const previewSeqRef = useRef(0);
+  const exportSkillsKey = exportScope === "selected" ? selectedSkills.join("\0") : "";
 
   useEffect(() => {
     if (tab !== "export") return;
     let active = true;
     setLoadingExport(true);
     setExportErr(null);
-    const body =
-      exportScope === "selected" && selectedSkills.length > 0 ? { skills: selectedSkills } : {};
+    setExportRes(null);
+    const skills = exportSkillsKey ? exportSkillsKey.split("\0") : [];
+    const body = exportScope === "selected" && skills.length > 0 ? { skills } : {};
     api
       .exportProfile(body)
       .then((res) => {
         if (active) setExportRes(res);
       })
       .catch((err: Error) => {
-        if (active) setExportErr(err.message);
+        if (active) {
+          setExportRes(null);
+          setExportErr(err.message);
+        }
       })
       .finally(() => {
         if (active) setLoadingExport(false);
@@ -2691,7 +2896,7 @@ export function ProfileSheet({
     return () => {
       active = false;
     };
-  }, [tab, exportScope, selectedSkills]);
+  }, [tab, exportScope, exportSkillsKey]);
 
   const handleDownloadJson = () => {
     if (!exportRes) return;
@@ -2707,6 +2912,9 @@ export function ProfileSheet({
   };
 
   const resetImportPreview = () => {
+    previewSeqRef.current += 1;
+    setReadingFile(false);
+    setLoadingImportPreview(false);
     setImportPreview(null);
     setImportedRes(null);
     setImportErr(null);
@@ -2715,12 +2923,22 @@ export function ProfileSheet({
 
   const handleFileUpload = async (file: File | undefined) => {
     if (!file) return;
+    const seq = ++previewSeqRef.current;
+    setReadingFile(true);
+    setLoadingImportPreview(false);
+    setImportPreview(null);
+    setImportedRes(null);
+    setImportErr(null);
+    setImportStaleNotice(null);
     try {
       const text = await file.text();
+      if (previewSeqRef.current !== seq) return;
       setImportText(text);
-      resetImportPreview();
     } catch (err) {
+      if (previewSeqRef.current !== seq) return;
       setImportErr(`读取文件失败: ${(err as Error).message}`);
+    } finally {
+      if (previewSeqRef.current === seq) setReadingFile(false);
     }
   };
 
@@ -2746,18 +2964,21 @@ export function ProfileSheet({
       setImportErr("全局作用域下请先勾选至少 1 个目标 Agent");
       return;
     }
+    const seq = ++previewSeqRef.current;
     setLoadingImportPreview(true);
     setImportErr(null);
     if (!keepStaleNotice) setImportStaleNotice(null);
     setImportedRes(null);
     try {
       const res = await api.importProfile(buildImportPayload(true));
+      if (previewSeqRef.current !== seq) return;
       setImportPreview(res);
     } catch (err) {
+      if (previewSeqRef.current !== seq) return;
       setImportPreview(null);
       setImportErr(`预检失败：${(err as Error).message}`);
     } finally {
-      setLoadingImportPreview(false);
+      if (previewSeqRef.current === seq) setLoadingImportPreview(false);
     }
   };
 
@@ -2766,7 +2987,6 @@ export function ProfileSheet({
 
   const handleConfirmImport = async () => {
     if (!importPreview?.preview || !importSummary?.canSubmit) return;
-    setImportPreview(null);
     setImporting(true);
     setImportErr(null);
     setImportStaleNotice(null);
@@ -2775,22 +2995,33 @@ export function ProfileSheet({
         ...buildImportPayload(false),
         preview: importPreview.preview,
       });
-      await onApplied();
+      setImportPreview(null);
       setImportedRes(res);
+      try {
+        await onApplied();
+      } catch {
+      }
     } catch (err) {
       if (isStalePreviewApiError(err)) {
+        setImportPreview(null);
         setImportStaleNotice(STALE_PREVIEW_NOTICE);
         await handleRunImportPreview(true);
         return;
       }
       setImportErr(confirmationError(err));
-      await onApplied();
+      if (!isDeterministicPreWriteError(err)) {
+        setImportPreview(null);
+        try {
+          await onApplied();
+        } catch {
+        }
+      }
     } finally {
       setImporting(false);
     }
   };
 
-  const busy = loadingExport || loadingImportPreview || importing;
+  const busy = loadingExport || readingFile || loadingImportPreview || importing;
 
   return (
     <Sheet
@@ -2942,7 +3173,11 @@ export function ProfileSheet({
                       aria-label="上传清单文件"
                       className="sr-only"
                       disabled={busy || Boolean(importedRes)}
-                      onChange={(e) => void handleFileUpload(e.target.files?.[0])}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        void handleFileUpload(file);
+                      }}
                     />
                   </label>
                 </div>

@@ -19,7 +19,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { STALE_PREVIEW_NOTICE, api, isStalePreviewApiError } from "~/api";
+import { ApiError, STALE_PREVIEW_NOTICE, api, isStalePreviewApiError } from "~/api";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { SkillIcon, SkillStatusBadges, SuiteIcon, ToneBadge } from "~/components/SkillIcons";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
@@ -884,6 +884,16 @@ export function SkillsCatalogView({
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
   const [presetNotice, setPresetNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
+  useEffect(() => {
+    const existingIds = new Set((snapshot.externalSources ?? []).map((s) => s.id));
+    if (updatePlan && updatePlan.sources.length > 0 && updatePlan.sources.some((s) => !existingIds.has(s.id))) {
+      setUpdatePlan(null);
+    }
+    if (removePlan && !existingIds.has(removePlan.removedSource.id)) {
+      setRemovePlan(null);
+    }
+  }, [snapshot.externalSources, updatePlan, removePlan]);
+
   const recSkills = snapshot.catalog.recommended.skills;
   const recSuiteIdSet = useMemo(
     () => new Set(snapshot.catalog.recommended.suiteIds),
@@ -1116,24 +1126,48 @@ export function SkillsCatalogView({
         setUpdatePlan(res);
         return;
       }
-      const protectedCount = res.sources.flatMap(s => s.targets).reduce((n, t) => n + t.skippedConflict.length, 0);
-      if (res.registryConflict) {
+      const allTargets = res.sources.flatMap((s) => s.targets);
+      const protectedCount = allTargets.reduce((n, t) => n + t.skippedConflict.length, 0);
+      const warningSuffix = res.historyWarning ? ` ${res.historyWarning}` : "";
+      const countsSummary = `已更新 ${res.summary.completed} 处，暂缓 ${res.summary.heldBack} 处，保护跳过 ${protectedCount} 处。${warningSuffix}`;
+      if (!res.ok) {
+        const failureDetails: string[] = [];
+        if (res.registryConflict) failureDetails.push(res.registryConflict);
+        else if (res.error) failureDetails.push(res.error);
+        for (const t of allTargets) {
+          if (!t.ok || t.error) failureDetails.push(`${t.display}: ${t.error || "目录操作失败"}`);
+          for (const name of t.skippedSource) {
+            failureDetails.push(`${t.display}: ${name}（来源错误跳过）`);
+          }
+        }
+        for (const s of res.sources) {
+          for (const c of s.checks) {
+            if (c.status === "error" || c.status === "source_missing" || c.status === "source_gone" || c.status === "unknown") {
+              failureDetails.push(`${c.name}: ${c.status}`);
+            }
+          }
+        }
+        const detailSuffix = failureDetails.length > 0 ? ` ${failureDetails.join("；")}` : "";
         setSourceNotice({
           tone: "error",
-          text: `${res.registryConflict}（已更新 ${res.summary.completed} 处，暂缓 ${res.summary.heldBack} 处，保护跳过 ${protectedCount} 处。）`,
+          text: `${res.registryConflict ? "" : "更新未完全成功。"}${countsSummary}${detailSuffix}`.trim(),
         });
       } else {
         setSourceNotice({
-          tone: res.ok ? "info" : "error",
-          text: (res.ok ? "" : "部分检查失败。") + "已更新 " + res.summary.completed + " 处，暂缓 " + res.summary.heldBack + " 处，保护跳过 " + protectedCount + " 处。",
+          tone: "info",
+          text: countsSummary,
         });
       }
-      await onRefresh();
+      try {
+        await onRefresh();
+      } catch {
+      }
     } catch (err) {
       if (isStalePreviewApiError(err)) {
         setUpdatePlan(null);
         setSourceNotice({ tone: "error", text: STALE_PREVIEW_NOTICE });
       } else {
+        if (err instanceof ApiError && err.status === 404) setUpdatePlan(null);
         setSourceNotice({ tone: "error", text: (err as Error).message });
       }
     } finally {
@@ -1169,29 +1203,41 @@ export function SkillsCatalogView({
         preview: plan.preview,
       });
       setRemovePlan(null);
-      if (!res.ok) {
-        const errors = res.targets
-          .filter((t) => !t.ok && t.error)
-          .map((t) => `${t.display}: ${t.error}`);
-        setSourceNotice({
-          tone: "error",
-          text: `外部源 ${res.removedSource.label} 移除未完成，登记已保留${errors.length > 0 ? `：${errors.join("；")}` : "。"}`,
-        });
-        await onRefresh();
-        return;
-      }
       const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
       const protectedCount = res.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
+      const warningSuffix = res.historyWarning ? ` ${res.historyWarning}` : "";
+      if (!res.ok) {
+        const errors = res.targets
+          .filter((t) => !t.ok || Boolean(t.error))
+          .map((t) => `${t.display}: ${t.error || "目录操作失败"}`);
+        const topReason = res.registryConflict ?? res.error;
+        const removedNote =
+          res.uninstall && removedCount > 0 ? `（目标目录已移除 ${removedCount} 处副本）` : "";
+        const detailParts = [topReason, ...errors].filter(Boolean);
+        setSourceNotice({
+          tone: "error",
+          text: `外部源 ${res.removedSource.label} 移除未完成，登记已保留${removedNote}${detailParts.length > 0 ? `：${detailParts.join("；")}` : "。"}${warningSuffix}`,
+        });
+        try {
+          await onRefresh();
+        } catch {
+        }
+        return;
+      }
       setSourceNotice({
         tone: "info",
-        text: `已移除外部源登记 ${res.removedSource.label}${res.uninstall ? `（卸载 ${removedCount} 处未修改副本${protectedCount > 0 ? `，保留 ${protectedCount} 处含本地修改副本` : ""}）` : ""}。`,
+        text: `已移除外部源登记 ${res.removedSource.label}${res.uninstall ? `（卸载 ${removedCount} 处未修改副本${protectedCount > 0 ? `，保留 ${protectedCount} 处含本地修改副本` : ""}）` : ""}。${warningSuffix}`,
       });
-      await onRefresh();
+      try {
+        await onRefresh();
+      } catch {
+      }
     } catch (err) {
       if (isStalePreviewApiError(err)) {
         setRemovePlan(null);
         setSourceNotice({ tone: "error", text: STALE_PREVIEW_NOTICE });
       } else {
+        if (err instanceof ApiError && err.status === 404) setRemovePlan(null);
         setSourceNotice({ tone: "error", text: (err as Error).message });
       }
     } finally {
@@ -1233,8 +1279,9 @@ export function SkillsCatalogView({
     setDeletingPresetId(preset.id);
     setPresetNotice(null);
     try {
-      await api.deletePreset(preset.id);
-      setPresetNotice({ tone: "info", text: `已删除自定义预设「${preset.title}」(${preset.id})。` });
+      const res = await api.deletePreset(preset.id);
+      const warningSuffix = res.historyWarning ? ` ${res.historyWarning}` : "";
+      setPresetNotice({ tone: "info", text: `已删除自定义预设「${preset.title}」(${preset.id})。${warningSuffix}` });
       await onRefresh();
     } catch (err) {
       setPresetNotice({ tone: "error", text: (err as Error).message });
@@ -1950,11 +1997,14 @@ export function SkillsCatalogView({
                   <div key={t.key}>
                     <code className="text-xs">{t.display}</code>
                     <FileChanges changes={t.changes} />
+                    {(!t.ok || t.error) && (
+                      <p className="text-xs text-[#c83e37]">失败：{t.error || "目录操作失败"}</p>
+                    )}
                     {t.skipped.map(a => <p key={a.name}>{a.name} · 跳过 · {a.reason}</p>)}
                   </div>
                 ))}
                 <div className="flex gap-2">
-                  <Button size="xs" variant="outline" onClick={() => setUpdatePlan(null)}>取消</Button>
+                  <Button size="xs" variant="outline" disabled={!!busySourceKey} onClick={() => setUpdatePlan(null)}>取消</Button>
                   {row.targets.some(t => t.repaired.length + t.created.length > 0) && (
                     <Button size="xs" disabled={!!busySourceKey} onClick={() => void handleUpdateExternalSource(row.id, updatePlan.preview)}>确认更新</Button>
                   )}

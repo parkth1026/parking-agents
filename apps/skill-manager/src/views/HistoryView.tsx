@@ -38,7 +38,7 @@ export function HistoryView({
     setNotice(null);
     try {
       const res = await api.restoreHistory(historyId);
-      setNotice(res.detail);
+      setNotice(res.historyWarning ? `${res.detail}（${res.historyWarning}）` : res.detail);
       await refresh();
     } catch (err) {
       setErrorMsg((err as Error).message);

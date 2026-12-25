@@ -23,6 +23,8 @@ import {
   removeLocationEntries,
   removeManagedEntry,
 } from "../../scripts/skill-removal.mjs";
+import { uninstallBatch } from "../../scripts/skill-install-batch.mjs";
+import { pinTargetDirectories } from "../../scripts/skill-confirmation.mjs";
 
 const dirLinkType = process.platform === "win32" ? "junction" : "dir";
 
@@ -467,4 +469,43 @@ test("non-shared viaShared link removal acquires shared lock first and leaves ho
     assert.ok(lstatSync(claudeAlpha).isSymbolicLink(), "removeManagedEntry must preserve host link on shared live lock");
   });
   assert.equal(recordedLinks(fx.shared).length, 1, "canonical-links record stays intact after lock rejection");
+});
+
+test("uninstallBatch respects shared pins and rejects swapped directory instead of deleting replacement", (t) => {
+  const fx = makeFixture(t);
+  const skill = resolveSkillDir(fx.skillDir, { name: "alpha", root: fx.repo, manifest: ["SKILL.md"] });
+  const installed = installSkill({ targetRoot: fx.claude, skill, mode: "install", root: fx.repo });
+  assert.equal(installed.action, "installed");
+
+  const targets = [{ key: "claude", path: fx.claude, display: "claude", locationIds: ["claude"] }];
+  const dryPins = pinTargetDirectories(targets);
+  const dryRows = uninstallBatch({
+    targets,
+    all: [skill],
+    selected: ["alpha"],
+    dryRun: true,
+    root: fx.repo,
+    home: fx.home,
+    pins: dryPins,
+  });
+  assert.deepEqual(dryRows[0].removed, ["alpha"]);
+
+  // Replace fx.claude directory with a brand-new directory containing the same skill copy (different inode!)
+  rmSync(fx.claude, { recursive: true, force: true });
+  mkdirSync(fx.claude, { recursive: true });
+  installSkill({ targetRoot: fx.claude, skill, mode: "install", root: fx.repo });
+
+  // Passing the original dryPins must detect directory replacement and refuse to delete
+  const writeRows = uninstallBatch({
+    targets,
+    all: [skill],
+    selected: ["alpha"],
+    dryRun: false,
+    root: fx.repo,
+    home: fx.home,
+    pins: dryPins,
+  });
+  assert.deepEqual(writeRows[0].removed, []);
+  assert.deepEqual(writeRows[0].skippedConflict, ["alpha"]);
+  assert.equal(existsSync(join(fx.claude, "alpha", RECEIPT_FILE)), true, "swapped directory entry must be preserved");
 });

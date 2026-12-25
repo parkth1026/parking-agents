@@ -247,7 +247,11 @@ export function PromptsView({
       });
       setConflictKey((cur) => (cur === targetKey ? null : cur));
       setMode("edit");
-      setSavedNotice(`已备份并保存（${encLabel}）`);
+      setSavedNotice(
+        saved.historyWarning
+          ? `已备份并保存（${encLabel}）。${saved.historyWarning}`
+          : `已备份并保存（${encLabel}）`,
+      );
       await refresh();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {

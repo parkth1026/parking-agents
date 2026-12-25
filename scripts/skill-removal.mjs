@@ -16,7 +16,7 @@ import {
   uninstallSkill,
 } from "./skill-install-copy.mjs";
 import { inspectManagedLink } from "./skill-install-mode.mjs";
-import { samePhysicalPath, slotId } from "./skill-paths.mjs";
+import { isSafeDirEntryName, isValidManagedSkillName, samePhysicalPath, slotId } from "./skill-paths.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const STALE_PREVIEW = "预览已变化，请刷新后重试";
@@ -30,15 +30,7 @@ const REMOVAL_STATE_CONFLICT_CODES = new Set([
 
 const conflictError = (message) => Object.assign(new Error(message), { status: 409, code: "conflict" });
 
-const isSafeEntryName = (name) =>
-  typeof name === "string" &&
-  Boolean(name.trim()) &&
-  name === name.trim() &&
-  !/[\\/]/.test(name) &&
-  name !== "." &&
-  name !== ".." &&
-  !name.startsWith(".") &&
-  !name.startsWith("_");
+const isRemovableEntryName = (name) => isSafeDirEntryName(name) && !name.startsWith(".") && !name.startsWith("_");
 
 export function isRemovalStateConflictError(err) {
   return Boolean(err && REMOVAL_STATE_CONFLICT_CODES.has(err.code));
@@ -79,7 +71,7 @@ export function removeOwnedLink({
  * Run a check-then-remove of `<shared>/<name>` as one step. A live lock on the shared directory
  * throws before any host is touched.
  */
-export function withSharedEntry(
+function withSharedEntry(
   { name, home = userHome(), sharedPath = resolveLocationInfo("shared", home).path, dryRun = false },
   fn,
 ) {
@@ -95,11 +87,15 @@ export function findSharedReaders({
   home = userHome(),
   sharedPath = resolveLocationInfo("shared", home).path,
   released = new Set(),
+  locations = null,
+  linkIndex = null,
 }) {
   const { links, unreachable } = findDependentLinks({
     targetRoot: sharedPath,
     name,
     home,
+    locations,
+    linkIndex,
   });
   const outside = (row) => !released.has(slotId(row.linkPath));
   return { links: links.filter(outside), unreachable: unreachable.filter(outside) };
@@ -474,11 +470,11 @@ export function removeLocationEntries({
 
   try {
     if (isShared) {
-      const lockName = names.find(isSafeEntryName) ?? "shared";
+      const lockName = names.find(isValidManagedSkillName) ?? "shared";
       return withSharedEntry({ name: lockName, home, sharedPath, dryRun }, () => {
         const toDetach = [];
         for (const name of names) {
-          if (!isSafeEntryName(name)) continue;
+          if (!isRemovableEntryName(name)) continue;
           if (!lstatSync(join(targetRoot, name), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
           const pre = preflightSharedDetach({ name, home, root, sharedPath, dryRun, requireManagedLink: true });
           if (pre.blocked) throw conflictError(pre.blocked);
@@ -498,7 +494,7 @@ export function removeLocationEntries({
     const failures = [];
     const remaining = [];
     for (const name of names) {
-      if (!isSafeEntryName(name)) {
+      if (!isRemovableEntryName(name) || !isValidManagedSkillName(name)) {
         remaining.push(name);
         continue;
       }

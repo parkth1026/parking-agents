@@ -9,17 +9,13 @@
  * Pure Node built-in modules only — zero external dependencies.
  */
 
-import { randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -35,19 +31,21 @@ import {
   computePreviewDigest,
   computeTargetSlotDigest,
   pinTargetDirectories,
+  pinnedSlotId,
   summarizeTargetRows,
 } from "./skill-confirmation.mjs";
 import {
   loadExternalSourcesRegistry,
   materializeRegisteredExternalSkill,
 } from "./skill-external-sources.mjs";
+import { withDirLock, writeJsonAtomic } from "./skill-fs-primitives.mjs";
 import {
   describeTopology, installBatch, projectRowSet, recordChanges, resolveTopology, skipRow,
 } from "./skill-install-batch.mjs";
 import { pinReaders, removeManagedEntry } from "./skill-removal.mjs";
 import { DEFAULT_INSTALL_MODE, INSTALL_MODES, assertInstallMode, detectInstallMode, inspectManagedLink } from "./skill-install-mode.mjs";
 import { inspect, readReceipt } from "./skill-install-copy.mjs";
-import { samePhysicalPath, slotId } from "./skill-paths.mjs";
+import { isValidManagedSkillName, samePhysicalPath } from "./skill-paths.mjs";
 import { discoverSkills, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
   discoverAvailableRepoSkills,
@@ -62,17 +60,23 @@ import {
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
-const randomToken = () => `${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
-
 function presetError(status, message, code) {
   return Object.assign(new Error(message), { status, code });
 }
 
-function writeJsonAtomic(filePath, data) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${randomToken()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, filePath);
+function withPresetsLock({ home = userHome(), timeoutMs = 2000 } = {}, fn) {
+  const lockDir = join(dirname(customPresetsPath(home)), ".presets.lock");
+  return withDirLock(
+    lockDir,
+    {
+      timeoutMs,
+      code: "presets_conflict",
+      status: 409,
+      busyMessage: "预设配置文件锁正被其他进程占用，请稍后重试",
+      invalidMessage: "预设配置文件锁路径异常，请检查 ~/.parking-agents/.presets.lock",
+    },
+    fn,
+  );
 }
 
 export function isSafePresetSlug(id) {
@@ -91,8 +95,7 @@ export function isSafeSkillSlug(name) {
     typeof name === "string" &&
     isValidSkillEntryName(name) &&
     !isHostMetadata(name) &&
-    SLUG_RE.test(name) &&
-    !name.endsWith(".") &&
+    isValidManagedSkillName(name) &&
     !WIN_RESERVED_RE.test(name)
   );
 }
@@ -101,8 +104,8 @@ export function customPresetsPath(home = userHome()) {
   return join(resolve(home), ".parking-agents", "presets.json");
 }
 
-export function loadBuiltInPresets({ repoRoot = defaultRepoRoot } = {}) {
-  const { presets } = loadCatalog({ repoRoot });
+export function loadBuiltInPresets({ repoRoot = defaultRepoRoot, catalog = null } = {}) {
+  const { presets } = catalog ?? loadCatalog({ repoRoot });
   return presets.map((p) => {
     const skills = Array.isArray(p.skills)
       ? [...new Set(p.skills.map((s) => String(s).trim()).filter(Boolean))]
@@ -134,17 +137,19 @@ export function loadCustomPresetsStore({ home = userHome() } = {}) {
 }
 
 export function saveCustomPresetsStore(store, { home = userHome() } = {}) {
-  writeJsonAtomic(customPresetsPath(home), {
-    schemaVersion: 1,
-    presets: Array.isArray(store?.presets) ? store.presets : [],
+  return withPresetsLock({ home }, () => {
+    writeJsonAtomic(customPresetsPath(home), {
+      schemaVersion: 1,
+      presets: Array.isArray(store?.presets) ? store.presets : [],
+    });
   });
 }
 
-function collectKnownSkillUniverse({ home = userHome(), repoRoot = defaultRepoRoot } = {}) {
+function collectKnownSkillUniverse({ home = userHome(), repoRoot = defaultRepoRoot, catalog = null } = {}) {
   const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   const repoSkills = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
   const repoSet = new Set(repoSkills.map((s) => s.name));
-  const { delegated } = loadCatalog({ repoRoot: wsRoot });
+  const { delegated } = catalog ?? loadCatalog({ repoRoot: wsRoot });
   const delegatedByName = new Map(delegated.map((d) => [d.name, d]));
 
   const extReg = loadExternalSourcesRegistry({ home });
@@ -209,9 +214,41 @@ function enrichPresetRecord(preset, universe) {
   };
 }
 
+export function findPresetById(id, { home = userHome(), repoRoot = defaultRepoRoot } = {}) {
+  const cleanId = typeof id === "string" ? id.trim() : "";
+  if (!cleanId) return null;
+  const builtIns = loadBuiltInPresets({ repoRoot });
+  const builtInHit = builtIns.find((p) => p.id === cleanId);
+  if (builtInHit) {
+    return {
+      ...builtInHit,
+      skillCount: builtInHit.skills.length,
+    };
+  }
+  const builtInIdsLower = new Set(builtIns.map((p) => p.id.toLowerCase()));
+  if (builtInIdsLower.has(cleanId.toLowerCase())) return null;
+  const store = loadCustomPresetsStore({ home });
+  const customHit = store.presets.find((p) => p && p.id === cleanId);
+  if (!customHit) return null;
+  const skills = Array.isArray(customHit.skills) ? customHit.skills : [];
+  return {
+    id: customHit.id,
+    title: customHit.title ?? customHit.id,
+    blurb: customHit.blurb ?? "",
+    skills,
+    skillCount: skills.length,
+    builtin: false,
+    ...(INSTALL_MODES.includes(customHit.installMode) ? { installMode: customHit.installMode } : {}),
+    ...(customHit.createdAt ? { createdAt: customHit.createdAt } : {}),
+    ...(customHit.updatedAt ? { updatedAt: customHit.updatedAt } : {}),
+  };
+}
+
 export function listPresets({ home = userHome(), repoRoot = defaultRepoRoot } = {}) {
-  const universe = collectKnownSkillUniverse({ home, repoRoot });
-  const builtIns = loadBuiltInPresets({ repoRoot }).map((p) => enrichPresetRecord(p, universe));
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
+  const catalog = loadCatalog({ repoRoot: wsRoot });
+  const universe = collectKnownSkillUniverse({ home, repoRoot: wsRoot, catalog });
+  const builtIns = loadBuiltInPresets({ repoRoot: wsRoot, catalog }).map((p) => enrichPresetRecord(p, universe));
   const builtInIdsLower = new Set(builtIns.map((p) => p.id.toLowerCase()));
   const store = loadCustomPresetsStore({ home });
   const customs = store.presets
@@ -245,20 +282,10 @@ export function installedMode({ names, home = userHome(), repoRoot = defaultRepo
   });
 }
 
-/**
- * `installMode` is what applying the preset without an explicit mode will use. Left out, it keeps the
- * saved value, else the mode these skills are installed in now; a mixed or empty machine saves none.
- */
-export function saveCustomPreset({
-  id,
-  title,
-  blurb = "",
-  skills,
-  installMode = null,
-  home = userHome(),
-  repoRoot = defaultRepoRoot,
-  allowUnresolved = false,
-} = {}) {
+function validateCustomPresetInput(
+  { id, title, blurb = "", skills, installMode = null },
+  { builtIns, universe, allowUnresolved },
+) {
   const rawId = typeof id === "string" ? id : String(id ?? "");
   if (!isSafePresetSlug(rawId)) {
     throw presetError(
@@ -268,7 +295,6 @@ export function saveCustomPreset({
     );
   }
 
-  const builtIns = loadBuiltInPresets({ repoRoot });
   if (builtIns.some((b) => b.id.toLowerCase() === rawId.toLowerCase())) {
     throw presetError(400, `内置预设 '${rawId}' 不允许被覆盖或修改`, "bad_request");
   }
@@ -284,7 +310,6 @@ export function saveCustomPreset({
     throw presetError(400, "预设技能列表 skills 必须是非空数组", "bad_request");
   }
 
-  const universe = collectKnownSkillUniverse({ home, repoRoot });
   const dedupedSkills = [];
   const seen = new Set();
   for (const item of skills) {
@@ -314,28 +339,70 @@ export function saveCustomPreset({
     }
   }
 
-  const now = new Date().toISOString();
-  const store = loadCustomPresetsStore({ home });
-  const existingIdx = store.presets.findIndex((p) => p?.id?.toLowerCase() === rawId.toLowerCase());
-  const prev = existingIdx >= 0 ? store.presets[existingIdx] : null;
+  return { rawId, cleanTitle, cleanBlurb, dedupedSkills, installMode };
+}
 
-  const mode = installMode ?? prev?.installMode ??
-    installedMode({ names: dedupedSkills, home, repoRoot: effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot) });
-  const record = {
-    id: prev?.id ?? rawId,
-    title: cleanTitle,
-    blurb: cleanBlurb,
-    skills: dedupedSkills,
-    ...(INSTALL_MODES.includes(mode) ? { installMode: mode } : {}),
-    createdAt: prev?.createdAt ?? now,
-    updatedAt: now,
-  };
+export function saveCustomPresetsBatch(
+  presets,
+  { home = userHome(), repoRoot = defaultRepoRoot, allowUnresolved = false } = {},
+) {
+  if (!Array.isArray(presets) || presets.length === 0) return [];
+  const builtIns = loadBuiltInPresets({ repoRoot });
+  const universe = collectKnownSkillUniverse({ home, repoRoot });
+  const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
+  const validated = presets.map((item) =>
+    validateCustomPresetInput(item ?? {}, { builtIns, universe, allowUnresolved }),
+  );
 
-  if (existingIdx >= 0) store.presets[existingIdx] = record;
-  else store.presets.push(record);
-  saveCustomPresetsStore(store, { home });
+  return withPresetsLock({ home }, () => {
+    const now = new Date().toISOString();
+    const store = loadCustomPresetsStore({ home });
+    const saved = [];
 
-  return enrichPresetRecord({ ...record, builtin: false }, universe);
+    for (const item of validated) {
+      const existingIdx = store.presets.findIndex((p) => p?.id?.toLowerCase() === item.rawId.toLowerCase());
+      const prev = existingIdx >= 0 ? store.presets[existingIdx] : null;
+      const mode =
+        item.installMode ??
+        prev?.installMode ??
+        installedMode({ names: item.dedupedSkills, home, repoRoot: wsRoot });
+      const record = {
+        id: prev?.id ?? item.rawId,
+        title: item.cleanTitle,
+        blurb: item.cleanBlurb,
+        skills: item.dedupedSkills,
+        ...(INSTALL_MODES.includes(mode) ? { installMode: mode } : {}),
+        createdAt: prev?.createdAt ?? now,
+        updatedAt: now,
+      };
+      if (existingIdx >= 0) store.presets[existingIdx] = record;
+      else store.presets.push(record);
+      saved.push(enrichPresetRecord({ ...record, builtin: false }, universe));
+    }
+
+    saveCustomPresetsStore(store, { home });
+    return saved;
+  });
+}
+
+/**
+ * `installMode` is what applying the preset without an explicit mode will use. Left out, it keeps the
+ * saved value, else the mode these skills are installed in now; a mixed or empty machine saves none.
+ */
+export function saveCustomPreset({
+  id,
+  title,
+  blurb = "",
+  skills,
+  installMode = null,
+  home = userHome(),
+  repoRoot = defaultRepoRoot,
+  allowUnresolved = false,
+} = {}) {
+  return saveCustomPresetsBatch(
+    [{ id, title, blurb, skills, installMode }],
+    { home, repoRoot, allowUnresolved },
+  )[0];
 }
 
 export function deleteCustomPreset({ id, home = userHome(), repoRoot = defaultRepoRoot } = {}) {
@@ -349,19 +416,21 @@ export function deleteCustomPreset({ id, home = userHome(), repoRoot = defaultRe
     throw presetError(400, `内置预设 '${cleanId}' 不允许删除`, "bad_request");
   }
 
-  const store = loadCustomPresetsStore({ home });
-  const idx = store.presets.findIndex((p) => p?.id === cleanId);
-  if (idx === -1) {
-    throw presetError(404, `未找到自定义预设: ${cleanId}`, "not_found");
-  }
+  return withPresetsLock({ home }, () => {
+    const store = loadCustomPresetsStore({ home });
+    const idx = store.presets.findIndex((p) => p?.id === cleanId);
+    if (idx === -1) {
+      throw presetError(404, `未找到自定义预设: ${cleanId}`, "not_found");
+    }
 
-  const [removed] = store.presets.splice(idx, 1);
-  saveCustomPresetsStore(store, { home });
-  return {
-    ok: true,
-    deletedId: removed.id,
-    preset: { ...removed, builtin: false },
-  };
+    const [removed] = store.presets.splice(idx, 1);
+    saveCustomPresetsStore(store, { home });
+    return {
+      ok: true,
+      deletedId: removed.id,
+      preset: { ...removed, builtin: false },
+    };
+  });
 }
 
 export function applyPreset({
@@ -395,8 +464,7 @@ export function applyPreset({
   }
 
   const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
-  const allPresets = listPresets({ home, repoRoot: wsRoot });
-  const preset = allPresets.find((p) => p.id === cleanId);
+  const preset = findPresetById(cleanId, { home, repoRoot: wsRoot });
   if (!preset) {
     throw presetError(404, `未找到预设: ${cleanId}`, "not_found");
   }
@@ -517,7 +585,7 @@ export function applyPreset({
     assertExpectedPreview(preview, expectedPreview);
 
     const rowSets = installBatch({
-      ...batch, verb: sync ? "sync-set" : "install", confirmed: expectedPreview != null, dryRun, cache, platform, pins,
+      ...batch, verb: sync ? "sync-set" : "install", confirmed: expectedPreview != null, dryRun, cache, platform, pins, topology,
     });
 
     // When sync=true, also sweep unmodified standalone external skills outside preset.skills.
@@ -527,10 +595,15 @@ export function applyPreset({
     for (const rows of sweepOrder) {
       if (!existsSync(rows.path)) continue;
       const skip = (name, reason) => skipRow(rows, name, reason);
+      const pin = pins.get(rows.path);
       for (const entry of readdirSync(rows.path, { withFileTypes: true })) {
         if (isHostMetadata(entry.name) || presetNameSet.has(entry.name)) continue;
+        if (!pin || pin.absent) {
+          skip(entry.name, "预览已变化，请刷新后重试");
+          continue;
+        }
         const fullDir = join(rows.path, entry.name);
-        const slot = slotId(fullDir, pins.get(rows.path)?.id);
+        const slot = pinnedSlotId(fullDir, pin);
         try {
           const res = removeManagedEntry({
             targetRoot: rows.path,

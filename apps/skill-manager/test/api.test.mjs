@@ -2,12 +2,12 @@ import { readCopyDiff, applyCopyAction } from "../server/copy-ops.mjs";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { request } from "node:http";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   AGENTS,
   SKILL_LOCATIONS,
@@ -17,25 +17,38 @@ import {
   resolveLocationPath,
 } from "../../../scripts/agent-registry.mjs";
 import { discoverRepoSkills, repoRoot } from "../../../scripts/skill-links.mjs";
-import { normalizePathForCompare } from "../../../scripts/skill-paths.mjs";
+import { inspectForeign } from "../../../scripts/skill-install-copy.mjs";
+import { isSafeDirEntryName, isValidManagedSkillName, normalizePathForCompare } from "../../../scripts/skill-paths.mjs";
+import { Tier1IntegrityError, Tier1SourceError } from "../../../scripts/skill-tier1-fetch.mjs";
 import { isPathUnderRepoSources } from "../../../scripts/skill-routing.mjs";
 import { validateCatalogAssignments } from "../../../scripts/skill-registration.mjs";
 import { removeSkillEntries, scanSkillDir } from "../server/skill-ops.mjs";
+import { loadHistoryRecords } from "../server/history.mjs";
 import {
+  addExternalSourceApi,
   applyAgentSkills,
+  applyPresetApi,
   buildSnapshot,
   fixDirectoryIssue,
+  importProfileApi,
+  inspectForeignEntry,
   installToLocations,
   planAgentSkills,
+  previewExternalSourceApi,
   readPrompt,
+  removeExternalSourceApi,
+  removeForeignEntry,
   removeFromLocation,
   restoreHistoryEntry,
   revealInFileManager,
+  savePresetApi,
   uninstallRepoFromLocations,
+  updateExternalSourcesApi,
   writePrompt,
 } from "../server/api.mjs";
 import {
   DEFAULT_MANAGER_PORT,
+  classifyServerError,
   probeLiveManagerInstance,
   runtimeStateFilePath,
   startServer,
@@ -2348,7 +2361,7 @@ test("copy actions over HTTP: archive rejects fan-out readers with 409, uninstal
         const locked = await call("/api/copy/action", {
           locationId: "shared", name, action: "uninstall", preview: cleanRow.preview,
         });
-        assert.deepEqual([locked.status, locked.body.code], [409, "conflict"]);
+        assert.deepEqual([locked.status, locked.body.code], [409, "installer_lock"]);
         assert.ok(existsSync(join(shared, name, ".skill-receipt.json")));
         assert.ok(lstatSync(join(claude, name)).isSymbolicLink());
       } finally {
@@ -2432,4 +2445,1159 @@ test("POST /api/sources/remove: live lock failure keeps source registered and sk
       }
     },
   );
+});
+
+test("history.json: concurrent appendHistoryEntry survives restoreHistoryEntry and double restore of same historyId is rejected with 409", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-hist-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(bak, { recursive: true });
+
+  const env = {
+    ...process.env,
+    PARKING_AGENTS_HOME: home,
+    PARKING_AGENTS_BACKUP_DIR: bak,
+  };
+  const apiUrl = new URL("../server/api.mjs", import.meta.url).href;
+  const histUrl = new URL("../server/history.mjs", import.meta.url).href;
+
+  // Create a restorable prompt history entry via writePrompt (seed initial file, then overwrite)
+  withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const first = writePrompt({ agentId: "codex", fileId: "agents-md", content: "v1 prompt\n", baseSha256: null });
+    writePrompt({ agentId: "codex", fileId: "agents-md", content: "v2 prompt\n", baseSha256: first.sha256 });
+  });
+
+  const beforeRecords = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => loadHistoryRecords());
+  const targetEntry = beforeRecords.find((r) => r.verb === "prompt-save" && r.restorable);
+  assert.ok(targetEntry, "expected restorable prompt-save history entry");
+
+  // Preload triggers both:
+  // (a) a concurrent appendHistoryEntry while restoreHistoryEntry is writing the restored prompt file
+  // (b) a concurrent re-entrant restoreHistoryEntry(targetEntry.id) -> must fail with 409 restore_conflict
+  const preload = join(root, "hist-race-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { restoreHistoryEntry } from ${JSON.stringify(apiUrl)};
+import { appendHistoryEntry } from ${JSON.stringify(histUrl)};
+const origRename = fs.renameSync;
+let injected = false;
+fs.renameSync = (from, to) => {
+  const res = origRename(from, to);
+  if (!injected && String(to).endsWith("AGENTS.md")) {
+    injected = true;
+    appendHistoryEntry({ verb: "concurrent-op", summary: "peer appended during restore", restorable: false });
+    let doubleRejected = false;
+    try {
+      restoreHistoryEntry({ historyId: ${JSON.stringify(targetEntry.id)} });
+    } catch (err) {
+      doubleRejected = err?.status === 409 && err?.code === "restore_conflict";
+    }
+    if (!doubleRejected) {
+      throw new Error("concurrent double restore of same historyId was NOT rejected with 409 restore_conflict");
+    }
+  }
+  return res;
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { restoreHistoryEntry } from ${JSON.stringify(apiUrl)};
+console.log(JSON.stringify(restoreHistoryEntry({ historyId: ${JSON.stringify(targetEntry.id)} })));`,
+    ],
+    { encoding: "utf8", windowsHide: true, env },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const out = JSON.parse(run.stdout);
+  assert.equal(out.ok, true);
+
+  const afterRecords = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => loadHistoryRecords());
+  const restoredRec = afterRecords.find((r) => r.id === targetEntry.id);
+  const peerRec = afterRecords.find((r) => r.verb === "concurrent-op");
+  assert.equal(restoredRec?.restored, true, "target history entry must be marked restored");
+  assert.ok(peerRec, "concurrent appendHistoryEntry must NOT be clobbered by restoreHistoryEntry");
+
+  // Also test cross-process live restore lock rejection (409 restore_conflict)
+  const hashHex = createHash("sha256").update(Buffer.from(targetEntry.id)).digest("hex").slice(0, 16);
+  const lockDir = join(bak, `.restore-${hashHex}.lock`);
+  mkdirSync(lockDir, { recursive: true });
+  writeFileSync(join(lockDir, `${process.pid}-busy`), JSON.stringify({ pid: process.pid }), "utf8");
+  try {
+    withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+      assert.throws(
+        () => restoreHistoryEntry({ historyId: targetEntry.id }),
+        (err) => err.status === 409 && err.code === "restore_conflict",
+      );
+    });
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+});
+
+test("restoreHistoryEntry (uninstall-copies): recreates absent target root legitimately and rejects TOCTOU symlinked target root", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-restore-absent-root-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+
+  const historyId = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const planInstall = applyAgentSkills({ verb: "install", agents: ["codex"], skills: ["gh"], installMode: "copy", dryRun: true });
+    applyAgentSkills({ verb: "install", agents: ["codex"], skills: ["gh"], installMode: "copy", dryRun: false, previews: planInstall.previews });
+
+    const planUn = applyAgentSkills({ verb: "uninstall", agents: [], skills: ["gh"], dryRun: true });
+    const un = applyAgentSkills({ verb: "uninstall", agents: [], skills: ["gh"], dryRun: false, previews: planUn.previews });
+    assert.ok(un.historyEntry?.restorable, "uninstall must produce restorable history entry");
+    return un.historyEntry.id;
+  });
+
+  // Delete the entire targetRoot (~/.agents/skills) so it is absent at precheck
+  const sharedRoot = join(home, ".agents", "skills");
+  rmSync(sharedRoot, { recursive: true, force: true });
+  assert.equal(existsSync(sharedRoot), false);
+
+  // 1. TOCTOU race: targetRoot is absent at precheck, then swapped to a symlink/junction right before mkdirSync
+  const decoyDir = join(root, "decoy");
+  mkdirSync(decoyDir, { recursive: true });
+  const apiUrl = new URL("../server/api.mjs", import.meta.url).href;
+  const preload = join(root, "toctou-symlink-preload.mjs");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origMkdir = fs.mkdirSync;
+const sharedRoot = path.resolve(${JSON.stringify(sharedRoot)});
+let injected = false;
+fs.mkdirSync = (p, opts) => {
+  if (!injected && path.resolve(String(p)) === sharedRoot) {
+    injected = true;
+    fs.mkdirSync(path.dirname(sharedRoot), { recursive: true });
+    fs.symlinkSync(${JSON.stringify(decoyDir)}, sharedRoot, ${JSON.stringify(linkType)});
+  }
+  return origMkdir(p, opts);
+};
+syncBuiltinESMExports();
+`,
+  );
+  const raceRun = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { restoreHistoryEntry } from ${JSON.stringify(apiUrl)};
+try {
+  restoreHistoryEntry({ historyId: ${JSON.stringify(historyId)} });
+  process.exit(1);
+} catch (err) {
+  if (err?.status !== 409 || err?.code !== "restore_conflict") {
+    console.error(err);
+    process.exit(2);
+  }
+}`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak },
+    },
+  );
+  assert.equal(raceRun.status, 0, `${raceRun.stdout}\n${raceRun.stderr}`);
+  assert.equal(existsSync(join(decoyDir, "gh")), false, "decoy target must remain untouched");
+
+  // 2. Remove symlink so sharedRoot is legitimately absent -> restore must succeed
+  rmSync(sharedRoot, { recursive: true, force: true });
+  withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const restored = restoreHistoryEntry({ historyId });
+    assert.equal(restored.ok, true);
+    assert.equal(existsSync(join(sharedRoot, "gh", ".skill-receipt.json")), true);
+  });
+});
+
+test("Wave B1: classifyServerError, GET /api/state resilience on corrupt_link_index, and 409 conflict boundaries across all route families", async (t) => {
+  // Unit assertions on classifyServerError
+  assert.equal(classifyServerError(new TypeError("cannot read properties")).status, 500);
+  assert.equal(classifyServerError(Object.assign(new Error("permission denied"), { code: "EACCES" })).status, 500);
+  assert.equal(classifyServerError(Object.assign(new Error("no space"), { code: "ENOSPC" })).status, 500);
+  assert.deepEqual(
+    classifyServerError(Object.assign(new Error("locked"), { code: "installer_lock" })),
+    { status: 409, body: { error: "locked", code: "installer_lock" } },
+  );
+  assert.deepEqual(
+    classifyServerError(Object.assign(new Error("corrupt"), { code: "corrupt_link_index" })),
+    { status: 409, body: { error: "corrupt", code: "corrupt_link_index" } },
+  );
+  assert.equal(classifyServerError(new Tier1IntegrityError("mismatch")).status, 400);
+  assert.equal(classifyServerError(new Tier1SourceError("invalid Git repository URL: ftp://bad")).status, 400);
+  assert.equal(classifyServerError(new Tier1SourceError("cannot fetch commit abc from https://example.com/repo.git")).status, 502);
+
+  const root = mkdtempSync(join(tmpdir(), "sm-waveb-errors-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const extSrcDir = join(root, "ext-src");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(extSrcDir, { recursive: true });
+  writeFileSync(join(extSrcDir, "SKILL.md"), "---\nname: waveb-ext\ndescription: waveb ext skill\n---\n# waveb\n");
+
+  await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, async () => {
+    const srv = await startServer({ port: 0, open: false });
+    try {
+      const call = async (path, body) => {
+        const res = await rawHttp({
+          port: srv.port,
+          path,
+          method: body ? "POST" : "GET",
+          body: body && JSON.stringify(body),
+          headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+        });
+        return { status: res.status, body: JSON.parse(res.body) };
+      };
+
+      // Install a managed copy + register an external source + create an adoptable foreign dir
+      const plan = await call("/api/skills/plan", { installMode: "copy", agents: ["codex"], skills: ["mindmap"] });
+      assert.equal((await call("/api/skills/apply", { installMode: "copy", agents: ["codex"], skills: ["mindmap"], previews: plan.body.previews })).status, 200);
+      const extPrev = await call("/api/sources/preview", { source: extSrcDir, agentIds: ["codex"] });
+      const extAdded = await call("/api/sources/add", { source: extSrcDir, agentIds: ["codex"], preview: extPrev.body.preview });
+      assert.equal(extAdded.status, 200, JSON.stringify(extAdded.body));
+      const sourceId = extAdded.body.source.id;
+
+      const sharedDir = join(home, ".agents", "skills");
+      const foreignDir = join(sharedDir, "adopt-locked-test");
+      mkdirSync(foreignDir, { recursive: true });
+      writeFileSync(join(foreignDir, "SKILL.md"), "---\nname: adopt-locked-test\ndescription: adoptable\n---\n");
+      const foreignInsp = await call("/api/foreign/inspect?locationId=shared&name=adopt-locked-test");
+      assert.equal(foreignInsp.status, 200);
+
+      // 1. Corrupt shared canonical-links.json
+      const linkIndexPath = join(sharedDir, ".skill-install", "canonical-links.json");
+      mkdirSync(dirname(linkIndexPath), { recursive: true });
+      writeFileSync(linkIndexPath, "{corrupt-json");
+
+      // GET /api/state MUST still return 200 (not 500) and surface linkIndexCorrupt
+      const stateRes = await call("/api/state");
+      assert.equal(stateRes.status, 200, JSON.stringify(stateRes.body));
+      const sharedLoc = stateRes.body.locations.find((l) => l.id === "shared");
+      assert.equal(sharedLoc.linkIndexCorrupt, true);
+      assert.ok(sharedLoc.linkIndexError);
+
+      // /api/copy/action, /api/sources/remove, /api/presets/apply, /api/profile/import MUST return 409 corrupt_link_index (never 500 or 400)
+      const mindmapRow = sharedLoc.copies.find((c) => c.name === "mindmap");
+      const copyCorrupt = await call("/api/copy/action", {
+        locationId: "shared",
+        name: "mindmap",
+        action: "refresh",
+        preview: mindmapRow.preview,
+      });
+      assert.deepEqual([copyCorrupt.status, copyCorrupt.body.code], [409, "corrupt_link_index"]);
+
+      const srcCorrupt = await call("/api/sources/remove", { sourceId, uninstall: true, dryRun: true });
+      assert.deepEqual([srcCorrupt.status, srcCorrupt.body.code], [409, "corrupt_link_index"]);
+
+      const presetCorrupt = await call("/api/presets/apply", {
+        id: "friends-starter",
+        agentIds: ["codex"],
+        installMode: "copy",
+        dryRun: true,
+      });
+      assert.deepEqual([presetCorrupt.status, presetCorrupt.body.code], [409, "corrupt_link_index"]);
+
+      const profileCorrupt = await call("/api/profile/import", {
+        profile: {
+          kind: "parking-skills-profile",
+          schemaVersion: 1,
+          builtinSkills: ["gh"],
+          externalSources: [],
+          presets: [],
+        },
+        agentIds: ["codex"],
+        installMode: "copy",
+        dryRun: true,
+      });
+      assert.deepEqual([profileCorrupt.status, profileCorrupt.body.code], [409, "corrupt_link_index"]);
+
+      rmSync(linkIndexPath, { force: true });
+
+      // 2. Live installer_lock on shared -> 409 installer_lock on /api/copy/action (replace) & /api/foreign/adopt
+      writeFileSync(join(sharedDir, "mindmap", "SKILL.md"), "---\nname: mindmap\n---\nlocal edit\n");
+      const editedState = await call("/api/state");
+      const editedRow = editedState.body.locations.find((l) => l.id === "shared").copies.find((c) => c.name === "mindmap");
+
+      const lockDir = join(sharedDir, ".skill-install", "lock");
+      mkdirSync(lockDir, { recursive: true });
+      writeFileSync(join(lockDir, `${process.pid}-waveb-12345678`), "");
+      try {
+        const lockedReplace = await call("/api/copy/action", {
+          locationId: "shared",
+          name: "mindmap",
+          action: "replace",
+          confirm: "mindmap",
+          preview: editedRow.preview,
+        });
+        assert.deepEqual([lockedReplace.status, lockedReplace.body.code], [409, "installer_lock"]);
+
+        const lockedAdopt = await call("/api/foreign/adopt", {
+          locationId: "shared",
+          name: "adopt-locked-test",
+          preview: foreignInsp.body.preview,
+        });
+        assert.deepEqual([lockedAdopt.status, lockedAdopt.body.code], [409, "installer_lock"]);
+      } finally {
+        rmSync(lockDir, { recursive: true, force: true });
+      }
+
+      // 3. Stale copy preview returns 409 preview_changed (preserving message)
+      const staleCopy = await call("/api/copy/action", {
+        locationId: "shared",
+        name: "mindmap",
+        action: "replace",
+        confirm: "mindmap",
+        preview: "sha256:stale",
+      });
+      assert.deepEqual([staleCopy.status, staleCopy.body.code], [409, "preview_changed"]);
+      assert.match(staleCopy.body.error, /预览已变化/);
+
+      // 4. Stale foreign adopt & remove previews return 409 preview_changed
+      const staleAdopt = await call("/api/foreign/adopt", {
+        locationId: "shared",
+        name: "adopt-locked-test",
+        preview: `sha256:${"0".repeat(64)}`,
+      });
+      assert.deepEqual([staleAdopt.status, staleAdopt.body.code], [409, "preview_changed"]);
+
+      const staleRemove = await call("/api/foreign/remove", {
+        locationId: "shared",
+        name: "adopt-locked-test",
+        preview: `sha256:${"0".repeat(64)}`,
+      });
+      assert.deepEqual([staleRemove.status, staleRemove.body.code], [409, "preview_changed"]);
+    } finally {
+      await new Promise((r) => srv.server.close(r));
+    }
+  });
+});
+
+test("Wave B2: foreign directory with spaces + CJK inspects with adoptable=false, removes cleanly (200), and adopt rejects with 400", async (t) => {
+  // Validator unit checks
+  assert.equal(isSafeDirEntryName("我的 技能 目录"), true);
+  assert.equal(isSafeDirEntryName("trailing-dot."), true);
+  assert.equal(isSafeDirEntryName("../escape"), false);
+  assert.equal(isSafeDirEntryName("bad\x00name"), false);
+  assert.equal(isValidManagedSkillName("我的 技能 目录"), false);
+  assert.equal(isValidManagedSkillName("trailing-dot."), false);
+  assert.equal(isValidManagedSkillName("valid-skill_1.0"), true);
+
+  const root = mkdtempSync(join(tmpdir(), "sm-waveb-foreign-cjk-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const sharedDir = join(home, ".agents", "skills");
+  const weirdName = "我的 自定义 技能";
+  const weirdDir = join(sharedDir, weirdName);
+  mkdirSync(weirdDir, { recursive: true });
+  writeFileSync(join(weirdDir, "SKILL.md"), "---\nname: custom\ndescription: CJK folder with spaces\n---\n# body\n");
+
+  // Direct inspectForeign also tolerates trailing-dot names without crashing
+  const trailingDotInfo = inspectForeign(sharedDir, "trailing-dot.");
+  assert.equal(trailingDotInfo.adoptable, false);
+  assert.ok(trailingDotInfo.adoptReason);
+
+  await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, async () => {
+    const srv = await startServer({ port: 0, open: false });
+    try {
+      const call = async (path, body) => {
+        const res = await rawHttp({
+          port: srv.port,
+          path,
+          method: body ? "POST" : "GET",
+          body: body && JSON.stringify(body),
+          headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+        });
+        return { status: res.status, body: JSON.parse(res.body) };
+      };
+
+      const insp = await call(`/api/foreign/inspect?locationId=shared&name=${encodeURIComponent(weirdName)}`);
+      assert.equal(insp.status, 200, JSON.stringify(insp.body));
+      assert.equal(insp.body.kind, "foreign-dir");
+      assert.equal(insp.body.adoptable, false);
+      assert.ok(insp.body.adoptReason, "must explain why entry is not adoptable");
+      assert.match(insp.body.preview, /^sha256:[0-9a-f]{64}$/);
+
+      // Adopt MUST reject invalid managed name with HTTP 400 bad_request
+      const adoptRes = await call("/api/foreign/adopt", {
+        locationId: "shared",
+        name: weirdName,
+        preview: insp.body.preview,
+      });
+      assert.deepEqual([adoptRes.status, adoptRes.body.code], [400, "bad_request"]);
+
+      // Remove MUST succeed with HTTP 200 and archive the foreign directory cleanly (no HTTP 500)
+      const remRes = await call("/api/foreign/remove", {
+        locationId: "shared",
+        name: weirdName,
+        preview: insp.body.preview,
+      });
+      assert.equal(remRes.status, 200, JSON.stringify(remRes.body));
+      assert.equal(remRes.body.ok, true);
+      assert.equal(existsSync(weirdDir), false);
+      assert.equal(existsSync(join(remRes.body.backup, "SKILL.md")), true);
+
+      // Restoring the archived foreign CJK directory also succeeds
+      const restoreRes = await call("/api/history/restore", { historyId: remRes.body.historyEntry.id });
+      assert.equal(restoreRes.status, 200, JSON.stringify(restoreRes.body));
+      assert.equal(existsSync(join(weirdDir, "SKILL.md")), true);
+    } finally {
+      await new Promise((r) => srv.server.close(r));
+    }
+  });
+});
+
+test("Wave B3: appendHistoryEntry is NOT recorded on 0-write failures or no-ops across all API mutators", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-waveb-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const extSrcDir = join(root, "ext-src");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(extSrcDir, { recursive: true });
+  writeFileSync(join(extSrcDir, "SKILL.md"), "---\nname: hist-ext\ndescription: history gate test\n---\n# v1\n");
+
+  await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, async () => {
+    const sharedDir = join(home, ".agents", "skills");
+    const codexDir = join(home, ".codex", "skills");
+    const historyCount = () => loadHistoryRecords(bak).length;
+
+    // 1. applyAgentSkills: 0-write install blocked by foreign occupant -> no history entry
+    mkdirSync(join(sharedDir, "mindmap"), { recursive: true });
+    writeFileSync(join(sharedDir, "mindmap", "SKILL.md"), "foreign occupant");
+    const planBlocked = planAgentSkills({ installMode: "copy", agents: ["codex"], skills: ["mindmap"] });
+    const resBlocked = applyAgentSkills({
+      installMode: "copy",
+      agents: ["codex"],
+      skills: ["mindmap"],
+      previews: planBlocked.previews,
+    });
+    assert.equal(resBlocked.historyEntry, null);
+    assert.equal(historyCount(), 0);
+    rmSync(join(sharedDir, "mindmap"), { recursive: true, force: true });
+
+    // 2. addExternalSourceApi: 0-write failure under live installer_lock -> no history entry
+    const extPrev = previewExternalSourceApi({ source: extSrcDir, agentIds: ["codex"] });
+    const lockDir = join(sharedDir, ".skill-install", "lock");
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, `${process.pid}-hist-12345678`), "");
+    try {
+      const extFail = addExternalSourceApi({ source: extSrcDir, agentIds: ["codex"], preview: extPrev.preview });
+      assert.equal(extFail.ok, false);
+      assert.equal(extFail.historyEntry, null);
+      assert.equal(historyCount(), 0);
+    } finally {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+
+    // Install external source cleanly so we can test 0-update external update
+    const extPrev2 = previewExternalSourceApi({ source: extSrcDir, agentIds: ["codex"] });
+    const extOk = addExternalSourceApi({ source: extSrcDir, agentIds: ["codex"], preview: extPrev2.preview });
+    assert.equal(extOk.ok, true);
+    assert.ok(extOk.historyEntry);
+    const afterExtAdd = historyCount();
+
+    // 3. updateExternalSourcesApi: 0 updates (already up-to-date) -> no history entry
+    const updNoop = await updateExternalSourcesApi({ sourceId: extOk.source.id });
+    assert.equal(updNoop.ok, true);
+    assert.equal(updNoop.historyEntry, null);
+    assert.equal(historyCount(), afterExtAdd);
+
+    // 4. applyPresetApi: 0-write failure under live lock -> no history entry
+    savePresetApi({ id: "hist-preset", title: "Hist Preset", skills: ["gh"] });
+    const afterPresetSave = historyCount();
+    const presetDry = applyPresetApi({ id: "hist-preset", agentIds: ["codex"], installMode: "copy", dryRun: true });
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, `${process.pid}-preset-12345678`), "");
+    try {
+      const presetFail = applyPresetApi({
+        id: "hist-preset",
+        agentIds: ["codex"],
+        installMode: "copy",
+        dryRun: false,
+        preview: presetDry.preview,
+      });
+      assert.equal(presetFail.ok, false);
+      assert.equal(presetFail.historyEntry, null);
+      assert.equal(historyCount(), afterPresetSave);
+    } finally {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+
+    // 5. importProfileApi: 0-write failure under live lock AND 0-write no-op re-import -> no history entry
+    const profileDoc = {
+      kind: "parking-skills-profile",
+      schemaVersion: 1,
+      builtinSkills: ["gh"],
+      externalSources: [],
+      presets: [],
+    };
+    const impDry = importProfileApi({ profile: profileDoc, agentIds: ["codex"], installMode: "copy", dryRun: true });
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, `${process.pid}-imp-12345678`), "");
+    try {
+      const impFail = importProfileApi({
+        profile: profileDoc,
+        agentIds: ["codex"],
+        installMode: "copy",
+        dryRun: false,
+        preview: impDry.preview,
+      });
+      assert.equal(impFail.ok, false);
+      assert.equal(impFail.historyEntry, null);
+      assert.equal(historyCount(), afterPresetSave);
+    } finally {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+
+    // Install gh once, then re-import same profile (0 copies, 0 sources, 0 presets persisted -> no false +0 history)
+    const impOk = importProfileApi({
+      profile: profileDoc,
+      agentIds: ["codex"],
+      installMode: "copy",
+      dryRun: false,
+      preview: impDry.preview,
+    });
+    assert.equal(impOk.ok, true);
+    assert.ok(impOk.historyEntry);
+    const afterImpOk = historyCount();
+
+    const impNoopDry = importProfileApi({ profile: profileDoc, agentIds: ["codex"], installMode: "copy", dryRun: true });
+    const impNoop = importProfileApi({
+      profile: profileDoc,
+      agentIds: ["codex"],
+      installMode: "copy",
+      dryRun: false,
+      preview: impNoopDry.preview,
+    });
+    assert.equal(impNoop.ok, true);
+    assert.equal(impNoop.historyEntry, null);
+    assert.equal(historyCount(), afterImpOk);
+
+    // 6. fixDirectoryIssue 409: duplicate copy in codex locked so delegated applyAgentSkills removes 0 items -> throws 409 and writes 0 history
+    const dupInstall = installToLocations({ locations: ["codex"], skills: ["gh"], installMode: "copy" });
+    assert.deepEqual(dupInstall.results[0].created, ["gh"]);
+    const dupPreview = buildSnapshot().locations.find((l) => l.id === "codex").copies.find((c) => c.name === "gh").preview;
+    const codexLockDir = join(codexDir, ".skill-install", "lock");
+    mkdirSync(codexLockDir, { recursive: true });
+    writeFileSync(join(codexLockDir, `${process.pid}-fix-12345678`), "");
+    try {
+      assert.throws(
+        () => fixDirectoryIssue({ kind: "duplicate-remove", locationId: "codex", skillName: "gh", preview: dupPreview }),
+        (err) => err.status === 409,
+      );
+      assert.equal(historyCount(), afterImpOk, "failed fixDirectoryIssue 409 must not record a history entry");
+    } finally {
+      rmSync(codexLockDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("Wave B1: restoreHistoryEntry rollback catch preserves primary error when rollback cleanup itself throws", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-waveb-rollback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(join(home, ".claude"), { recursive: true });
+
+  const historyId = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const plan = planAgentSkills({ installMode: "copy", agents: ["codex", "claude"], skills: ["gh"] });
+    const inst = applyAgentSkills({
+      installMode: "copy",
+      agents: ["codex", "claude"],
+      skills: ["gh"],
+      previews: plan.previews,
+    });
+    assert.equal(inst.targets.every((x) => x.ok), true);
+
+    const rmPlan = planAgentSkills({ verb: "uninstall", agents: [], skills: ["gh"] });
+    const uninst = applyAgentSkills({
+      verb: "uninstall",
+      agents: [],
+      skills: ["gh"],
+      previews: rmPlan.previews,
+    });
+    assert.ok(uninst.historyEntry?.restorable);
+    return uninst.historyEntry.id;
+  });
+
+  // In a child process, after job #1 (shared copy) restores and before job #2 (claude link) executes:
+  // 1) place a live installer_lock on shared so rollback uninstallSkill() throws installer_lock
+  // 2) occupy claude/gh so job #2 fails with primary 409 restore_conflict
+  // Verify restoreHistoryEntry surfaces the PRIMARY 409 restore_conflict, NEVER the rollback installer_lock.
+  const sharedRoot = join(home, ".agents", "skills");
+  const claudeRoot = join(home, ".claude", "skills");
+  const preload = join(root, "rollback-hook.mjs");
+  const apiUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "../server/api.mjs")).href;
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import { join, resolve } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const sharedStateLockPrefix = join(resolve(${JSON.stringify(sharedRoot)}), ".skill-install", "lock-").toLowerCase();
+const claudeRoot = resolve(${JSON.stringify(claudeRoot)});
+const origSymlinkSync = fs.symlinkSync;
+const origMkdirSync = fs.mkdirSync;
+let primaryFailed = false;
+globalThis.__rollbackThrew = false;
+fs.symlinkSync = function(target, path, type) {
+  if (!primaryFailed && resolve(String(path)).toLowerCase().startsWith(claudeRoot.toLowerCase())) {
+    primaryFailed = true;
+    throw Object.assign(new Error("simulated primary symlink failure"), { code: "EPERM" });
+  }
+  return origSymlinkSync.call(this, target, path, type);
+};
+fs.mkdirSync = function(path, opts) {
+  if (primaryFailed && resolve(String(path)).toLowerCase().startsWith(sharedStateLockPrefix)) {
+    globalThis.__rollbackThrew = true;
+    throw Object.assign(new Error("simulated rollback failure"), { code: "EACCES" });
+  }
+  return origMkdirSync.call(this, path, opts);
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { restoreHistoryEntry } from ${JSON.stringify(apiUrl)};
+try {
+  restoreHistoryEntry({ historyId: ${JSON.stringify(historyId)} });
+  process.exit(1);
+} catch (err) {
+  if (err?.status !== 409 || err?.code !== "restore_conflict") {
+    console.error("UNEXPECTED:", err?.status, err?.code, err?.message);
+    process.exit(2);
+  }
+  if (!globalThis.__rollbackThrew) {
+    console.error("EXPECTED rollback cleanup to throw");
+    process.exit(3);
+  }
+}`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak },
+    },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
+test("Round 2 P1-4: holding .history.lock during applyPresetApi or restoreHistoryEntry returns HTTP 200 with committed writes and historyWarning, and classifyServerError forwards zeroWrite", async (t) => {
+  // 1. classifyServerError forwards zeroWrite only when explicitly true
+  assert.deepEqual(
+    classifyServerError(Object.assign(new Error("blocked"), { status: 409, code: "conflict", zeroWrite: true })),
+    { status: 409, body: { error: "blocked", code: "conflict", zeroWrite: true } },
+  );
+  assert.equal(
+    classifyServerError(Object.assign(new Error("busy"), { status: 409, code: "history_conflict" })).body.zeroWrite,
+    undefined,
+  );
+
+  const root = mkdtempSync(join(tmpdir(), "sm-r2-history-lock-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(bak, { recursive: true });
+
+  // Hold .history.lock from a live child process so withDirLock times out with 409 history_conflict
+  const fsPrimUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "../../../scripts/skill-fs-primitives.mjs")).href;
+  const historyLockDir = join(bak, ".history.lock");
+  const readyFile = join(root, "hist-lock-ready");
+  const releaseFile = join(root, "hist-lock-release");
+  const holder = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import fs from "node:fs";
+import { withDirLock, sleepSync } from ${JSON.stringify(fsPrimUrl)};
+withDirLock(${JSON.stringify(historyLockDir)}, { timeoutMs: 2000 }, () => {
+  fs.writeFileSync(${JSON.stringify(readyFile)}, "1");
+  const until = Date.now() + 15000;
+  while (!fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < until) sleepSync(15);
+});`,
+    ],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  try {
+    const waitUntil = Date.now() + 5000;
+    while (!existsSync(readyFile) && Date.now() < waitUntil) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(existsSync(readyFile), true, "child process must hold .history.lock");
+
+    await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, async () => {
+      const srv = await startServer({ port: 0, open: false });
+      try {
+        const call = async (path, body) => {
+          const res = await rawHttp({
+            port: srv.port,
+            path,
+            method: "POST",
+            body: JSON.stringify(body),
+            headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+          });
+          return { status: res.status, body: JSON.parse(res.body) };
+        };
+
+        const saveRes = await call("/api/presets/save", { id: "lock-preset", title: "Lock Preset", skills: ["gh"] });
+        assert.equal(saveRes.status, 200, JSON.stringify(saveRes.body));
+        assert.equal(saveRes.body.historyEntry, null);
+        assert.match(saveRes.body.historyWarning, /操作历史记录失败/);
+
+        const dryRes = await call("/api/presets/apply", {
+          id: "lock-preset",
+          agentIds: ["codex"],
+          installMode: "copy",
+          dryRun: true,
+        });
+        assert.equal(dryRes.status, 200);
+
+        const applyRes = await call("/api/presets/apply", {
+          id: "lock-preset",
+          agentIds: ["codex"],
+          installMode: "copy",
+          dryRun: false,
+          preview: dryRes.body.preview,
+        });
+        assert.equal(applyRes.status, 200, `must NOT fail with 409 after writing disk: ${JSON.stringify(applyRes.body)}`);
+        assert.equal(applyRes.body.ok, true);
+        assert.equal(existsSync(join(home, ".agents", "skills", "gh", "SKILL.md")), true, "gh must be written to disk");
+        assert.equal(applyRes.body.historyEntry, null);
+        assert.match(applyRes.body.historyWarning, /操作历史记录失败/);
+
+        // Pre-write blocked external source add returns 409 with zeroWrite: true
+        const badExtDir = join(root, "bad-ext");
+        mkdirSync(badExtDir, { recursive: true });
+        writeFileSync(join(badExtDir, "SKILL.md"), "---\nname: gh\ndescription: collides with builtin\n---\n");
+        const badPrev = await call("/api/sources/preview", { source: badExtDir, agentIds: ["codex"] });
+        assert.equal(badPrev.status, 200);
+        const badAdd = await call("/api/sources/add", {
+          source: badExtDir,
+          agentIds: ["codex"],
+          preview: badPrev.body.preview,
+        });
+        assert.equal(badAdd.status, 409);
+        assert.equal(badAdd.body.zeroWrite, true);
+      } finally {
+        await new Promise((r) => srv.server.close(r));
+      }
+    });
+  } finally {
+    writeFileSync(releaseFile, "go", "utf8");
+    await new Promise((r) => holder.on("close", r));
+  }
+
+  // Also verify restoreHistoryEntry returns 200 + historyWarning when .history.lock is held during post-restore status update
+  const foreignRoot = join(home, ".agents", "skills");
+  const fDir = join(foreignRoot, "restore-warn-foreign");
+  mkdirSync(fDir, { recursive: true });
+  writeFileSync(join(fDir, "SKILL.md"), "---\nname: restore-warn-foreign\n---\n# keep\n");
+  const removed = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const info = inspectForeignEntry({ locationId: "shared", name: "restore-warn-foreign" });
+    return removeForeignEntry({ locationId: "shared", name: "restore-warn-foreign", preview: info.preview });
+  });
+  assert.ok(removed.historyEntry?.id);
+
+  const ready2 = join(root, "hist-lock-ready-2");
+  const release2 = join(root, "hist-lock-release-2");
+  const holder2 = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import fs from "node:fs";
+import { withDirLock, sleepSync } from ${JSON.stringify(fsPrimUrl)};
+withDirLock(${JSON.stringify(historyLockDir)}, { timeoutMs: 2000 }, () => {
+  fs.writeFileSync(${JSON.stringify(ready2)}, "1");
+  const until = Date.now() + 15000;
+  while (!fs.existsSync(${JSON.stringify(release2)}) && Date.now() < until) sleepSync(15);
+});`,
+    ],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  try {
+    const waitUntil = Date.now() + 5000;
+    while (!existsSync(ready2) && Date.now() < waitUntil) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(existsSync(ready2), true);
+    const restored = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () =>
+      restoreHistoryEntry({ historyId: removed.historyEntry.id }),
+    );
+    assert.equal(restored.ok, true);
+    assert.equal(existsSync(join(fDir, "SKILL.md")), true, "foreign dir must be restored on disk");
+    assert.match(restored.historyWarning, /更新历史状态失败/);
+  } finally {
+    writeFileSync(release2, "go", "utf8");
+    await new Promise((r) => holder2.on("close", r));
+  }
+});
+
+test("Baseline P1: restore-foreign-entry rejects symlink/junction-replaced or recreated parent dir with 409 restore_conflict and writes nothing to decoy target", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-baseline-p1-foreign-restore-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const sharedDir = join(home, ".agents", "skills");
+  const decoyDir = join(root, "decoy-target");
+  mkdirSync(join(sharedDir, "my-foreign"), { recursive: true });
+  mkdirSync(decoyDir, { recursive: true });
+  writeFileSync(join(sharedDir, "my-foreign", "SKILL.md"), "---\nname: my-foreign\ndescription: orig\n---\n# orig\n");
+
+  const removed = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const info = inspectForeignEntry({ locationId: "shared", name: "my-foreign" });
+    return removeForeignEntry({ locationId: "shared", name: "my-foreign", preview: info.preview });
+  });
+  assert.equal(removed.ok, true);
+  assert.ok(removed.backup && existsSync(join(removed.backup, "SKILL.md")));
+
+  // 1. Replace sharedDir with a junction/symlink pointing to decoyDir -> must reject 409 restore_conflict and leave decoyDir empty
+  rmSync(sharedDir, { recursive: true, force: true });
+  symlinkSync(decoyDir, sharedDir, process.platform === "win32" ? "junction" : "dir");
+  withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    assert.throws(
+      () => restoreHistoryEntry({ historyId: removed.historyEntry.id }),
+      (err) => err.status === 409 && err.code === "restore_conflict",
+    );
+  });
+  assert.equal(existsSync(join(decoyDir, "my-foreign")), false, "must NEVER move backup into junction target");
+  assert.equal(existsSync(join(removed.backup, "SKILL.md")), true, "backup must remain intact after rejection");
+
+  // 2. Replace symlink with a newly created real directory at the same path (different fileId) -> still rejects 409 restore_conflict
+  rmSync(sharedDir, { recursive: true, force: true });
+  mkdirSync(sharedDir, { recursive: true });
+  withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    assert.throws(
+      () => restoreHistoryEntry({ historyId: removed.historyEntry.id }),
+      (err) => err.status === 409 && err.code === "restore_conflict",
+    );
+  });
+  assert.equal(existsSync(join(sharedDir, "my-foreign")), false, "must reject recreated parent dir with changed fileId");
+  assert.equal(existsSync(join(removed.backup, "SKILL.md")), true, "backup must still remain intact");
+});
+
+test("Baseline P2: removeExternalSourceApi records partial history entry when copies are deleted despite .sources.lock registry_conflict", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-baseline-p2-remove-hist-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const extSrcDir = join(root, "ext-src");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(extSrcDir, { recursive: true });
+  writeFileSync(join(extSrcDir, "SKILL.md"), "---\nname: p2-ext-skill\ndescription: p2 test\n---\n# v1\n");
+
+  const { sourceId, preview } = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const prev = previewExternalSourceApi({ source: extSrcDir, agentIds: ["codex"] });
+    const added = addExternalSourceApi({ source: extSrcDir, agentIds: ["codex"], preview: prev.preview });
+    assert.equal(added.ok, true);
+    const rmDry = removeExternalSourceApi({ sourceId: added.source.id, uninstall: true, dryRun: true });
+    assert.equal(rmDry.ok, true);
+    return { sourceId: added.source.id, preview: rmDry.preview };
+  });
+
+  const beforeHistoryCount = loadHistoryRecords(bak).length;
+  const fsPrimUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "../../../scripts/skill-fs-primitives.mjs")).href;
+  const sourcesLockDir = join(home, ".parking-agents", ".sources.lock");
+  const readyFile = join(root, "src-lock-ready");
+  const releaseFile = join(root, "src-lock-release");
+  const holder = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import fs from "node:fs";
+import { withDirLock, sleepSync } from ${JSON.stringify(fsPrimUrl)};
+withDirLock(${JSON.stringify(sourcesLockDir)}, { timeoutMs: 2000 }, () => {
+  fs.writeFileSync(${JSON.stringify(readyFile)}, "1");
+  const until = Date.now() + 15000;
+  while (!fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < until) sleepSync(15);
+});`,
+    ],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  try {
+    const waitUntil = Date.now() + 5000;
+    while (!existsSync(readyFile) && Date.now() < waitUntil) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(existsSync(readyFile), true, "child process must hold .sources.lock");
+
+    const res = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () =>
+      removeExternalSourceApi({ sourceId, uninstall: true, dryRun: false, preview }),
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "registry_conflict");
+    assert.equal(existsSync(join(home, ".agents", "skills", "p2-ext-skill")), false, "installed copy was removed on disk");
+    assert.ok(res.historyEntry, "must record partial history entry when copies were deleted on disk");
+    assert.equal(res.historyEntry.verb, "external-remove");
+    assert.match(res.historyEntry.summary, /已清理 1 个未修改副本/);
+    assert.match(res.historyEntry.summary, /来源登记/);
+    assert.equal(loadHistoryRecords(bak).length, beforeHistoryCount + 1);
+  } finally {
+    writeFileSync(releaseFile, "go", "utf8");
+    await new Promise((r) => holder.on("close", r));
+  }
+});
+
+test("Codex R2 P1-2: restore-foreign-entry closes TOCTOU window when root is swapped to a junction during absBackup lstatSync", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-r2-p1-2-toctou-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const sharedDir = join(home, ".agents", "skills");
+  const decoyDir = join(root, "decoy-target");
+  const movedRealDir = join(root, "real-skills-moved");
+  mkdirSync(join(sharedDir, "toctou-foreign"), { recursive: true });
+  mkdirSync(decoyDir, { recursive: true });
+  writeFileSync(
+    join(sharedDir, "toctou-foreign", "SKILL.md"),
+    "---\nname: toctou-foreign\ndescription: orig\n---\n# orig\n",
+  );
+
+  const removed = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const info = inspectForeignEntry({ locationId: "shared", name: "toctou-foreign" });
+    return removeForeignEntry({ locationId: "shared", name: "toctou-foreign", preview: info.preview });
+  });
+  assert.equal(removed.ok, true);
+  assert.ok(removed.backup && existsSync(join(removed.backup, "SKILL.md")));
+
+  const apiUrl = new URL("../server/api.mjs", import.meta.url).href;
+  const preload = join(root, "swap-on-backup-lstat-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origLstat = fs.lstatSync;
+const absBackup = path.resolve(${JSON.stringify(removed.backup)}).toLowerCase();
+const sharedDir = path.resolve(${JSON.stringify(sharedDir)});
+const movedRealDir = path.resolve(${JSON.stringify(movedRealDir)});
+const decoyDir = path.resolve(${JSON.stringify(decoyDir)});
+let swapped = false;
+fs.lstatSync = (p, ...rest) => {
+  const res = origLstat(p, ...rest);
+  if (!swapped && path.resolve(String(p)).toLowerCase() === absBackup) {
+    swapped = true;
+    fs.renameSync(sharedDir, movedRealDir);
+    fs.symlinkSync(decoyDir, sharedDir, process.platform === "win32" ? "junction" : "dir");
+  }
+  return res;
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import { restoreHistoryEntry } from ${JSON.stringify(apiUrl)};
+try {
+  restoreHistoryEntry({ historyId: ${JSON.stringify(removed.historyEntry.id)} });
+  console.log(JSON.stringify({ threw: false }));
+} catch (err) {
+  console.log(JSON.stringify({ threw: true, status: err.status, code: err.code, message: err.message }));
+}`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak, HOME: home, USERPROFILE: home },
+    },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const outcome = JSON.parse(run.stdout);
+  assert.equal(outcome.threw, true, "TOCTOU swap during absBackup lstatSync MUST be rejected");
+  assert.equal(outcome.status, 409);
+  assert.equal(outcome.code, "restore_conflict");
+  assert.equal(existsSync(join(decoyDir, "toctou-foreign")), false, "ZERO files may be written to decoy target");
+  assert.equal(existsSync(join(removed.backup, "SKILL.md")), true, "original backup MUST remain intact");
+
+  // Also restore original sharedDir and verify that while pin file is held during renameSync(absBackup, destPath),
+  // Windows structurally blocks renaming root with EPERM so restore completes into the real directory only.
+  if (process.platform === "win32") {
+    rmSync(sharedDir, { recursive: true, force: true });
+    renameSync(movedRealDir, sharedDir);
+    const pinPreload = join(root, "swap-during-move-preload.mjs");
+    const pinOutcomeFile = join(root, "pin-outcome.json");
+    writeFileSync(
+      pinPreload,
+      `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origRename = fs.renameSync;
+const absBackup = path.resolve(${JSON.stringify(removed.backup)}).toLowerCase();
+const sharedDir = path.resolve(${JSON.stringify(sharedDir)});
+const movedRealDir = path.resolve(${JSON.stringify(movedRealDir)});
+let renameBlockedCode = null;
+fs.renameSync = (from, to) => {
+  if (path.resolve(String(from)).toLowerCase() === absBackup) {
+    try {
+      origRename(sharedDir, movedRealDir);
+    } catch (err) {
+      renameBlockedCode = err.code || "ERR";
+    }
+    fs.writeFileSync(${JSON.stringify(pinOutcomeFile)}, JSON.stringify({ renameBlockedCode }));
+  }
+  return origRename(from, to);
+};
+syncBuiltinESMExports();
+`,
+    );
+    const pinRun = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        pathToFileURL(pinPreload).href,
+        "--input-type=module",
+        "-e",
+        `import { restoreHistoryEntry } from ${JSON.stringify(apiUrl)};
+console.log(JSON.stringify(restoreHistoryEntry({ historyId: ${JSON.stringify(removed.historyEntry.id)} })));`,
+      ],
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak, HOME: home, USERPROFILE: home },
+      },
+    );
+    assert.equal(pinRun.status, 0, `${pinRun.stdout}\n${pinRun.stderr}`);
+    const pinCheck = JSON.parse(readFileSync(pinOutcomeFile, "utf8"));
+    assert.ok(
+      pinCheck.renameBlockedCode === "EPERM" || pinCheck.renameBlockedCode === "EBUSY",
+      `expected Windows pin handle to block root rename, got ${JSON.stringify(pinCheck)}`,
+    );
+    assert.equal(existsSync(join(sharedDir, "toctou-foreign", "SKILL.md")), true);
+    assert.equal(existsSync(join(decoyDir, "toctou-foreign")), false);
+  }
+});
+
+test("Codex R2 P2-4: ENOSPC on sources.json renameSync during removeExternalSourceApi preserves HTTP 500 ENOSPC and records partial external-remove history", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sm-r2-p2-4-enospc-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const bak = join(root, "backups");
+  const extSrcDir = join(root, "ext-src");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(extSrcDir, { recursive: true });
+  writeFileSync(join(extSrcDir, "SKILL.md"), "---\nname: enospc-ext-skill\ndescription: p2-4\n---\n# v1\n");
+
+  const { sourceId } = withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak }, () => {
+    const prev = previewExternalSourceApi({ source: extSrcDir, agentIds: ["codex"] });
+    const added = addExternalSourceApi({ source: extSrcDir, agentIds: ["codex"], preview: prev.preview });
+    assert.equal(added.ok, true);
+    return { sourceId: added.source.id };
+  });
+
+  const beforeHistoryCount = loadHistoryRecords(bak).length;
+  const serverUrl = new URL("../server/server.mjs", import.meta.url).href;
+  const sourcesJsonPath = join(home, ".parking-agents", "sources.json");
+  const preload = join(root, "enospc-sources-preload.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const origRename = fs.renameSync;
+const targetSources = path.resolve(${JSON.stringify(sourcesJsonPath)}).toLowerCase();
+fs.renameSync = (from, to) => {
+  if (path.resolve(String(to)).toLowerCase() === targetSources) {
+    throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  }
+  return origRename(from, to);
+};
+syncBuiltinESMExports();
+`,
+  );
+
+  const outFile = join(root, "http-result.json");
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `import fs from "node:fs";
+import http from "node:http";
+import { startServer } from ${JSON.stringify(serverUrl)};
+const post = (srv, path, payload) => new Promise((resolveReq, rejectReq) => {
+  const req = http.request({
+    hostname: "127.0.0.1",
+    port: srv.port,
+    path,
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:" + srv.port,
+      "x-session-token": srv.token,
+      "content-type": "application/json",
+    },
+  }, (r) => {
+    let body = "";
+    r.on("data", (c) => { body += c; });
+    r.on("end", () => resolveReq({ status: r.statusCode, body }));
+  });
+  req.on("error", rejectReq);
+  req.end(JSON.stringify(payload));
+});
+const srv = await startServer({ port: 0, open: false, trackRuntime: false });
+try {
+  const dry = await post(srv, "/api/sources/remove", { sourceId: ${JSON.stringify(sourceId)}, uninstall: true, dryRun: true });
+  const preview = JSON.parse(dry.body).preview;
+  const res = await post(srv, "/api/sources/remove", { sourceId: ${JSON.stringify(sourceId)}, uninstall: true, dryRun: false, preview });
+  fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(res));
+} finally {
+  await new Promise((r) => srv.server.close(r));
+}`,
+    ],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: { ...process.env, PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: bak, HOME: home, USERPROFILE: home },
+    },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const httpRes = JSON.parse(readFileSync(outFile, "utf8"));
+  assert.equal(httpRes.status, 500, `expected HTTP 500 on ENOSPC, got ${httpRes.status}: ${httpRes.body}`);
+  assert.match(httpRes.body, /ENOSPC/);
+  assert.equal(existsSync(join(home, ".agents", "skills", "enospc-ext-skill")), false, "installed copy was already removed on disk");
+
+  const recordsAfter = loadHistoryRecords(bak);
+  assert.equal(recordsAfter.length, beforeHistoryCount + 1, "partial external-remove history MUST be recorded despite ENOSPC");
+  assert.equal(recordsAfter[0].verb, "external-remove");
+  assert.match(recordsAfter[0].summary, /已清理 1 个未修改副本/);
+  assert.match(recordsAfter[0].summary, /ENOSPC/);
 });

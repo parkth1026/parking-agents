@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "nod
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveLocationInfo, userHome } from "./agent-registry.mjs";
-import { assertExpectedPreview } from "./skill-confirmation.mjs";
+import { assertExpectedPreview, pinTargetDirectories, pinnedSlotId } from "./skill-confirmation.mjs";
 import {
   backfillRecordedLinkPhysicalPath, changes, INSTALLER_ID, RECEIPT_FILE, createDirLink, forgetLink, hasJournal,
   installLink, installSkill, inspect, overlapsSource, recover, resolveSkillDir, retiredRecord,
@@ -11,7 +11,7 @@ import {
   DEFAULT_INSTALL_MODE, inspectManagedLink, linkMatchesStep, planSkillTopology, slotKey, slotReceipt,
 } from "./skill-install-mode.mjs";
 import { pinReaders, removeManagedEntry, verifier } from "./skill-removal.mjs";
-import { fileId, samePhysicalPath, slotId } from "./skill-paths.mjs";
+import { fileId, normalizePathForCompare, physicalPath, samePhysicalPath, slotId } from "./skill-paths.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const nameKey = (n, platform = process.platform) =>
@@ -125,8 +125,13 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
   };
   const allowRemoval = confirmed || verb === "uninstall" || !!expected;
 
-  const pin = pins.get(target) ?? { id: fileId(target) };
-  pin.absent ??= pin.id === null;
+  const pin = pins.get(target) ?? {
+    id: fileId(target),
+    absent: !existsSync(target),
+    physical: normalizePathForCompare(physicalPath(target)),
+  };
+  pin.absent ??= !existsSync(target);
+  pin.physical ??= normalizePathForCompare(physicalPath(target));
   pins.set(target, pin);
   /** Creating the target here, not inside a write, records which directory this batch made. */
   const claim = () => {
@@ -141,7 +146,7 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
     return pin.absent && [null, pin.id].includes(fileId(target)) ? slotId(path, null) : slotId(path);
   };
   /** The slot a write must still find under the lock. */
-  const lockSlot = name => slotId(join(target, name), pin.id);
+  const lockSlot = name => pinnedSlotId(join(target, name), pin);
 
   const seenReaders = new Map();
   const readers = name => isShared ? pinReaders(seenReaders, { name, home, released }) : [];
@@ -429,8 +434,14 @@ export const describeTopology = ({ installMode, targets }) =>
  * Returns one row set per target, including a shared store the plan had to add.
  */
 export function installBatch({ installMode = DEFAULT_INSTALL_MODE, targets, all, selected, verb = "install", dryRun = false, cache = new Map(),
-  root = repoRoot, home = userHome(), expected, onlyKeys = null, confirmed = false, fillMissing = false, platform, createLink, pins = new Map() }) {
-  const { topology, shared, names } = resolveTopology({ installMode, targets, all, selected, root, home, fillMissing });
+  root = repoRoot, home = userHome(), expected, onlyKeys = null, confirmed = false, fillMissing = false, platform, createLink, pins = new Map(),
+  topology: preResolvedTopology = null }) {
+  const { topology, shared, names } = preResolvedTopology
+    ? { topology: preResolvedTopology, shared: sharedTarget(home), names: new Set(selected) }
+    : resolveTopology({ installMode, targets, all, selected, root, home, fillMissing });
+  for (const [path, pin] of pinTargetDirectories(topology.targets)) {
+    if (!pins.has(path)) pins.set(path, pin);
+  }
   const ready = new Map();
   const released = new Set();
   const common = { all, dryRun, cache, root, home, confirmed, platform, createLink, released, ready, pins };
@@ -473,20 +484,24 @@ export function installBatch({ installMode = DEFAULT_INSTALL_MODE, targets, all,
  * difference refuses all of it (409) before the first write.
  */
 export function uninstallBatch(options) {
-  const { targets, all, selected, dryRun = false, cache = new Map(), root = repoRoot, home = userHome(), expected, sweepRetired, platform } = options;
-  if (!dryRun) {
-    if (expected) {
-      const current = uninstallBatch({ ...options, dryRun: true, cache: new Map(), expected: undefined });
-      assertExpectedPreview(Object.fromEntries(current.map(t => [t.key, t.previews])), expected);
-    } else settle(targets.map(t => t.path));
-  }
+  const { targets, all, selected, dryRun = false, cache = new Map(), root = repoRoot, home = userHome(), expected, sweepRetired, platform,
+    pins = new Map() } = options;
   const shared = sharedTarget(home);
   const distinct = distinctTargets(targets, shared);
+  for (const [path, pin] of pinTargetDirectories(distinct)) {
+    if (!pins.has(path)) pins.set(path, pin);
+  }
+  if (!dryRun) {
+    if (expected) {
+      const current = uninstallBatch({ ...options, dryRun: true, cache: new Map(), expected: undefined, pins });
+      assertExpectedPreview(Object.fromEntries(current.map(t => [t.key, t.previews])), expected);
+    } else settle(distinct.map(t => t.path));
+  }
   const released = new Set();
   const rowsByKey = new Map();
   for (const t of sharedLast(distinct, shared)) {
     rowsByKey.set(t.key, copyBatch({ target: t.path, all, selected, verb: "uninstall", dryRun, cache, root, home, released, sweepRetired, platform,
-      expected: expected ? expected[t.key] ?? {} : undefined }));
+      pins, expected: expected ? expected[t.key] ?? {} : undefined }));
   }
   return distinct.map(t => ({ ...t, ...rowsByKey.get(t.key) }));
 }

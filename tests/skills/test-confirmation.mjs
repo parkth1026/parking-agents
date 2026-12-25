@@ -13,9 +13,11 @@ import {
   isStalePreviewError,
   judgeMutationOutcome,
   pinTargetDirectories,
+  pinnedSlotId,
   stalePreviewError,
   summarizeTargetRows,
 } from "../../scripts/skill-confirmation.mjs";
+import { normalizePathForCompare, physicalPath, slotId } from "../../scripts/skill-paths.mjs";
 
 test("computePreviewDigest is deterministic and changes on payload mutation", () => {
   const a = computePreviewDigest(["op", { x: 1, y: [2, 3] }]);
@@ -82,8 +84,20 @@ test("computeTargetSlotDigest and pinTargetDirectories reflect on-disk directory
   const pins = pinTargetDirectories([{ path: presentDir }, { path: missingDir }]);
   assert.equal(pins.get(presentDir).absent, false);
   assert.ok(pins.get(presentDir).id);
+  assert.equal(pins.get(presentDir).physical, normalizePathForCompare(physicalPath(presentDir)));
   assert.equal(pins.get(missingDir).absent, true);
   assert.equal(pins.get(missingDir).id, null);
+  assert.equal(pins.get(missingDir).physical, normalizePathForCompare(physicalPath(missingDir)));
+
+  // pinnedSlotId matches slotId on both inode and no-inode (id === null) pins
+  const presentEntry = join(presentDir, "demo");
+  assert.equal(pinnedSlotId(presentEntry, pins.get(presentDir)), slotId(presentEntry));
+  assert.equal(
+    pinnedSlotId(presentEntry, { id: null, absent: false, physical: pins.get(presentDir).physical }),
+    slotId(presentEntry, null),
+  );
+  assert.equal(pinnedSlotId(presentEntry, null), null);
+  assert.equal(pinnedSlotId(presentEntry, undefined), null);
 
   const absentDigest = computeTargetSlotDigest(presentDir, "demo");
   assert.equal(absentDigest[3], "absent");
@@ -263,4 +277,46 @@ test("judgeMutationOutcome classifies preview, complete, partial, protected, fai
   assert.equal(regConflict.error, regConflictMsg);
   assert.equal(regConflict.details.completed.length, 1);
   assert.deepEqual(regConflict.details.failed, [{ path: "sources.json", reason: regConflictMsg }]);
+
+  // Live run with materialized promotions + protected blocker: disk was mutated -> partial, NOT protectedOnly
+  const materializedWithProtected = judgeMutationOutcome({
+    ok: true,
+    dryRun: false,
+    command: "remove",
+    targets: [
+      {
+        path: "/shared",
+        created: [],
+        repaired: [],
+        removed: [],
+        materialized: [{ name: "alpha", path: "/claude/alpha" }],
+        skipped: [{ name: "alpha", kind: "conflict", reason: "host B locked" }],
+      },
+    ],
+  });
+  assert.equal(materializedWithProtected.ok, true);
+  assert.equal(materializedWithProtected.outcome, "partial");
+  assert.equal(materializedWithProtected.code, "target_conflict");
+  assert.equal(materializedWithProtected.details.completed.length, 0);
+  assert.equal(materializedWithProtected.details.materialized.length, 1);
+  assert.equal(materializedWithProtected.details.protected.length, 1);
+
+  // Dry-run with materialized + protected stays preview
+  const dryMaterialized = judgeMutationOutcome({
+    ok: true,
+    dryRun: true,
+    command: "remove",
+    targets: [
+      {
+        path: "/shared",
+        created: [],
+        repaired: [],
+        removed: [],
+        materialized: [{ name: "alpha", path: "/claude/alpha" }],
+        skipped: [{ name: "alpha", kind: "conflict", reason: "host B locked" }],
+      },
+    ],
+  });
+  assert.equal(dryMaterialized.ok, true);
+  assert.equal(dryMaterialized.outcome, "preview");
 });

@@ -11,20 +11,16 @@
  * Pure Node built-in modules only — zero external dependencies.
  */
 
-import { randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   recordCliLocator,
@@ -38,6 +34,7 @@ import {
   computePreviewDigest,
   computeTargetSlotDigest,
   pinTargetDirectories,
+  projectDoctorPreview,
   summarizeTargetRows,
 } from "./skill-confirmation.mjs";
 import {
@@ -47,6 +44,7 @@ import {
   resolveVerifiedExternalSkillCommit,
   upsertExternalSourcesRegistry,
 } from "./skill-external-sources.mjs";
+import { writeFileAtomic } from "./skill-fs-primitives.mjs";
 import { describeTopology, installBatch, projectRowSet, resolveTopology } from "./skill-install-batch.mjs";
 import { describeReaders, findSharedReaders } from "./skill-removal.mjs";
 import { DEFAULT_INSTALL_MODE, INSTALL_MODES, assertInstallMode, inspectManagedLink } from "./skill-install-mode.mjs";
@@ -54,13 +52,13 @@ import { normalizePathForCompare, samePhysicalPath } from "./skill-paths.mjs";
 import { inspect, readReceipt } from "./skill-install-copy.mjs";
 import { SETS, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
+  findPresetById,
   isSafePresetSlug,
   isSafeSkillSlug,
   installedMode,
-  listPresets,
   loadBuiltInPresets,
   loadCustomPresetsStore,
-  saveCustomPreset,
+  saveCustomPresetsBatch,
 } from "./skill-presets.mjs";
 import {
   discoverAvailableRepoSkills,
@@ -85,18 +83,8 @@ const OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/i;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
-const randomToken = () => `${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
-
 function profileError(status, message, code = "bad_request", extra = {}) {
   return Object.assign(new Error(message), { status, code, ...extra });
-}
-
-function writeTextAtomic(filePath, text) {
-  const abs = resolve(filePath);
-  mkdirSync(dirname(abs), { recursive: true });
-  const tmpPath = `${abs}.${randomToken()}.tmp`;
-  writeFileSync(tmpPath, text, "utf8");
-  renameSync(tmpPath, abs);
 }
 
 const CREDENTIAL_PARAM_RE =
@@ -335,10 +323,8 @@ export function exportProfile({
       if (!Array.isArray(presetIds)) {
         throw profileError(400, "presetIds 必须是字符串数组", "bad_request");
       }
-      const availablePresets = listPresets({ home, repoRoot: wsRoot });
-      const presetById = new Map(availablePresets.map((p) => [p.id, p]));
       for (const pid of presetIds) {
-        const hit = presetById.get(String(pid ?? "").trim());
+        const hit = findPresetById(String(pid ?? "").trim(), { home, repoRoot: wsRoot });
         if (!hit) {
           throw profileError(404, `未找到预设: ${String(pid)}`, "not_found");
         }
@@ -596,7 +582,7 @@ export function exportProfile({
   let resolvedOut = null;
   if (outputPath !== null && outputPath !== undefined && String(outputPath).trim() !== "") {
     resolvedOut = resolve(String(outputPath));
-    writeTextAtomic(resolvedOut, json);
+    writeFileAtomic(resolvedOut, json);
   }
 
   return {
@@ -1333,14 +1319,7 @@ export function importProfile({
       existingTouchedPresetDigests,
       builtinDigests,
       externalDigests,
-      [
-        doctor.blocked,
-        doctor.status,
-        doctor.summary,
-        doctor.executables ?? [],
-        doctor.toolNameWarnings ?? [],
-        (doctor.collisions ?? []).map((c) => [c.kind, c.name, c.target ?? null, c.existingSource ?? null]),
-      ],
+      projectDoctorPreview(doctor),
       targetDigests,
       describeTopology(topology),
     ]);
@@ -1375,13 +1354,14 @@ export function importProfile({
           blocked: true,
           doctor,
           targets: [],
+          zeroWrite: true,
         },
       );
     }
 
     // Step 5: dryRun preview — zero writes to ~/.parking-agents or host target directories
     if (dryRun) {
-      const rowSets = installBatch({ ...batch, all: stagedAll, root: wsRoot, dryRun: true, pins });
+      const rowSets = installBatch({ ...batch, all: stagedAll, root: wsRoot, dryRun: true, pins, topology });
       const targetResults = rowSets.map(projectRowSet);
       const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
@@ -1426,7 +1406,7 @@ export function importProfile({
     }
 
     const batchAll = [...selectedBuiltinEntries, ...materializedExternalSkills];
-    const rowSets = installBatch({ ...batch, all: batchAll, root: wsRoot, dryRun: false, pins });
+    const rowSets = installBatch({ ...batch, all: batchAll, root: wsRoot, dryRun: false, pins, topology });
     const targetResults = rowSets.map(projectRowSet);
     const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
@@ -1451,19 +1431,10 @@ export function importProfile({
       );
     }
 
-    const presetsImported = [];
-    for (const preset of effectivePresets) {
-      const saved = saveCustomPreset({
-        id: preset.id,
-        title: preset.title,
-        blurb: preset.blurb,
-        skills: preset.skills,
-        installMode: preset.installMode,
-        home,
-        repoRoot: wsRoot,
-      });
-      presetsImported.push(saved);
-    }
+    const presetsImported = saveCustomPresetsBatch(effectivePresets, {
+      home,
+      repoRoot: wsRoot,
+    });
 
     if (!anyFailure) {
       recordCliLocator({ repoRoot: wsRoot, home });

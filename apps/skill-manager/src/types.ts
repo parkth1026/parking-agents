@@ -78,6 +78,8 @@ export interface SkillLocation {
   cliTarget: string | null;
   exists: boolean;
   entries: SkillEntry[];
+  linkIndexCorrupt?: boolean;
+  linkIndexError?: string | null;
 }
 
 export interface FileEncoding {
@@ -306,6 +308,7 @@ export interface PlanResponse {
   duplicateRisks: { agentId: string; locationIds: string[] }[];
   cliEquivalent: { exact: boolean; command: string };
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export type IssueFixKind = "broken-link" | "duplicate-remove" | "conflict-takeover";
@@ -317,19 +320,22 @@ export interface FixIssueResponse {
   skillName: string;
   backupPath: string | null;
   linkedTarget: string | null;
-  historyEntry: HistoryRecord;
+  historyEntry: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface RestoreHistoryResponse {
   ok: boolean;
   restoredHistoryId: string;
   detail: string;
+  historyWarning?: string;
 }
 
 export interface PromptContent extends Omit<InstructionFile, "id" | "label" | "role" | "note"> {
   content: string;
   backup?: string | null;
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface SkillDocResponse {
@@ -404,7 +410,8 @@ export interface ForeignAdoptResponse {
   source: string;
   artifact: string;
   backup: string;
-  historyEntry: HistoryRecord;
+  historyEntry: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface ForeignRemoveResponse {
@@ -414,7 +421,8 @@ export interface ForeignRemoveResponse {
   action: "unlinked" | "backed-up";
   backup: string | null;
   linkTarget: string | null;
-  historyEntry: HistoryRecord;
+  historyEntry: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface ExternalDoctorToolWarning {
@@ -551,6 +559,7 @@ export interface ExternalSourcePreviewResponse {
 export interface ExternalSourceAddResponse extends ExternalSourcePreviewResponse {
   installedSkills: string[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface ExternalSourceUpdateResponse {
@@ -582,10 +591,14 @@ export interface ExternalSourceUpdateResponse {
     targets: ExternalTargetMutation[];
   }[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface ExternalSourceRemoveResponse {
   ok: boolean;
+  code?: string;
+  error?: string;
+  registryConflict?: string;
   command?: "source-remove";
   dryRun: boolean;
   preview?: string;
@@ -598,6 +611,7 @@ export interface ExternalSourceRemoveResponse {
   };
   targets: ExternalTargetMutation[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface PresetSaveResponse {
@@ -605,6 +619,7 @@ export interface PresetSaveResponse {
   preset: SkillPreset;
   presets: SkillPreset[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface PresetDeleteResponse {
@@ -612,6 +627,7 @@ export interface PresetDeleteResponse {
   deletedId: string;
   presets: SkillPreset[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export type InstallationResponse = PresetApplyResponse | ProfileImportResponse;
@@ -635,6 +651,7 @@ export interface PresetApplyResponse {
   skills: string[];
   targets: ExternalTargetMutation[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }
 
 export interface ExcludedLocalItem {
@@ -700,4 +717,5 @@ export interface ProfileImportResponse {
   doctor: ExternalDoctorReport;
   targets: ExternalTargetMutation[];
   historyEntry?: HistoryRecord | null;
+  historyWarning?: string;
 }

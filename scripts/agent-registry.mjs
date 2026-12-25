@@ -1078,10 +1078,14 @@ function upsertUniqueLocation(byKey, info, demandedByAgentId = null, byPhysKey =
   return entry;
 }
 
-export function resolveLocationReaders(targetKey, homeOrOptions, maybeOptions) {
+export function buildLocationReadersIndex(homeOrOptions, maybeOptions) {
   const ctx = resolveContext(homeOrOptions, maybeOptions);
   const locById = resolveAllLocationsMap(ctx.home, ctx);
-  return buildReadersIndex(locById).get(targetKey) ?? [];
+  return buildReadersIndex(locById);
+}
+
+export function resolveLocationReaders(targetKey, homeOrOptions, maybeOptions) {
+  return buildLocationReadersIndex(homeOrOptions, maybeOptions).get(targetKey) ?? [];
 }
 
 /**

@@ -58,6 +58,7 @@ export function summarizeInstallation(response) {
     ...counts, completed, heldBack: summary?.heldBack ?? 0, directories: directories.size,
     failed, status, skipped, builtins, presets, blockers, targets, dryRun,
     sourceCount: profile?.externalSources?.length ?? 0,
+    historyWarning: response.historyWarning ?? null,
     canSubmit: Boolean(response.preview && dryRun && !failed && (profile || completed > 0)),
   };
 }

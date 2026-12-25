@@ -4,15 +4,14 @@
  */
 
 import { assertExpectedPreview } from "./skill-confirmation.mjs";
-import { installBatch, uninstallBatch } from "./skill-install-batch.mjs";
+import { installBatch, resolveTopology, uninstallBatch } from "./skill-install-batch.mjs";
 import { DEFAULT_INSTALL_MODE, assertInstallMode } from "./skill-install-mode.mjs";
-import { normalizePathForCompare } from "./skill-paths.mjs";
+import { isSafeDirEntryName, normalizePathForCompare } from "./skill-paths.mjs";
 import { resolveSkillDir } from "./skill-install-copy.mjs";
 import {
   existsSync,
   lstatSync,
   readFileSync,
-  statSync,
 } from "node:fs";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import {
@@ -24,6 +23,7 @@ import {
 } from "./skill-links.mjs";
 import { discoverTier1RepoSpecs, resolveTier1RepoSkills } from "./skill-tier1-fetch.mjs";
 import {
+  buildLocationReadersIndex,
   deriveWriteTargets,
   detectDuplicateReadRisks,
   displayHomePath,
@@ -31,7 +31,6 @@ import {
   normalizeLocationKey,
   recordCliLocator,
   resolveAllUniqueLocations,
-  resolveLocationReaders,
   userHome,
 } from "./agent-registry.mjs";
 
@@ -116,14 +115,7 @@ export function isPathUnderRepoSources(absPath, sources = repoSources, platform 
 export const isHostMetadata = (name) => name.startsWith(".") || name.startsWith("_");
 
 export function isValidSkillEntryName(name) {
-  return (
-    typeof name === "string" &&
-    Boolean(name.trim()) &&
-    name === name.trim() &&
-    !/[\\/]/.test(name) &&
-    name !== "." &&
-    name !== ".."
-  );
+  return isSafeDirEntryName(name) && Boolean(name.trim()) && name === name.trim();
 }
 
 export function assertValidSkillEntryNames(names) {
@@ -188,9 +180,7 @@ function resolveSafeSkillIconFile(skillDir, iconRelPath) {
   if (!candidate.startsWith(base + sep)) return null;
   try {
     const lst = lstatSync(candidate);
-    if (lst.isSymbolicLink()) return null;
-    const st = statSync(candidate);
-    if (!st.isFile() || st.size <= 0 || st.size > 1024 * 1024) return null;
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size <= 0 || lst.size > 1024 * 1024) return null;
     return { path: candidate, mime };
   } catch {
     return null;
@@ -422,6 +412,7 @@ export function executeRoutedSkillPlan({
   dryRun = false,
   onlyKeys = null,
   previews,
+  pins = new Map(),
   home = userHome(),
   repoRoot: explicitRepoRoot = null,
 } = {}) {
@@ -496,17 +487,51 @@ export function executeRoutedSkillPlan({
   const derived = agents?.length ? deriveWriteTargets(agents, home) : [];
   const byKey = new Map(derived.map(t => [t.key, t]));
   const locations = verb === "uninstall" ? resolveAllUniqueLocations(home) : derived;
-  if (!dryRun && previews !== undefined && verb !== "uninstall") {
-    const current = executeRoutedSkillPlan({ verb, agents, skills, set, installMode, onlyKeys, dryRun: true, home, repoRoot: wsRoot });
-    assertExpectedPreview(current.previews, previews);
-  }
   const batch = {
-    all: allRepoSkills, selected: selectedSkillNames, dryRun, root: wsRoot, home,
+    all: allRepoSkills, selected: selectedSkillNames, dryRun, root: wsRoot, home, pins,
     expected: !dryRun && previews !== undefined ? previews ?? {} : undefined,
   };
-  const rowSets = verb === "uninstall"
-    ? uninstallBatch({ ...batch, targets: locations.filter(t => (!onlyKeySet || onlyKeySet.has(t.key)) && existsSync(t.path)), sweepRetired: false })
-    : installBatch({ ...batch, targets: locations, installMode, verb, onlyKeys: onlyKeySet });
+  let rowSets;
+  if (verb === "uninstall") {
+    rowSets = uninstallBatch({
+      ...batch,
+      targets: locations.filter(t => (!onlyKeySet || onlyKeySet.has(t.key)) && existsSync(t.path)),
+      sweepRetired: false,
+    });
+  } else {
+    const { topology } = resolveTopology({
+      installMode,
+      targets: locations,
+      all: allRepoSkills,
+      selected: selectedSkillNames,
+      root: wsRoot,
+      home,
+    });
+    if (!dryRun && previews !== undefined) {
+      const currentRows = installBatch({
+        ...batch,
+        dryRun: true,
+        expected: undefined,
+        cache: new Map(),
+        targets: locations,
+        installMode,
+        verb,
+        onlyKeys: onlyKeySet,
+        topology,
+      });
+      assertExpectedPreview(Object.fromEntries(currentRows.map(t => [t.key, t.previews])), previews);
+    }
+    rowSets = installBatch({
+      ...batch,
+      cache: new Map(),
+      targets: locations,
+      installMode,
+      verb,
+      onlyKeys: onlyKeySet,
+      topology,
+    });
+  }
+  const readersByKey = buildLocationReadersIndex(home);
   const targets = [], restore = [];
   for (const { restore: items, ...t } of rowSets) {
     if (verb === "uninstall" && !t.removed.length && !t.failures.length && !t.skipped.length) continue;
@@ -514,7 +539,7 @@ export function executeRoutedSkillPlan({
     restore.push(...items.map(item => ({ ...item, locationId: t.locationIds[0] })));
     targets.push({
       ...t, outsideSelected: !demand, demandedBy: demand?.demandedBy ?? [],
-      readers: projectReaders(demand?.readers ?? resolveLocationReaders(t.key, home)),
+      readers: projectReaders(demand?.readers ?? readersByKey.get(t.key) ?? []),
       ok: !t.failures.length, error: t.failures.join(", ") || null,
     });
   }

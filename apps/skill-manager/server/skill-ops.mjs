@@ -16,12 +16,11 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { expectedRepoInstallName, normalizePathForCompare, realOrNull, resolveStoredLinkTarget } from "../../../scripts/skill-paths.mjs";
+import { expectedRepoInstallName, isSafeDirEntryName, normalizePathForCompare, realOrNull, resolveStoredLinkTarget } from "../../../scripts/skill-paths.mjs";
 import { declaredName, repoSources } from "../../../scripts/skill-links.mjs";
 import {
   isHostMetadata,
   isPathUnderRepoSources,
-  isValidSkillEntryName,
   parseSkillFrontmatterDescription,
 } from "../../../scripts/skill-routing.mjs";
 
@@ -38,13 +37,14 @@ export function uniqueBackupPath(dir, baseName) {
 }
 
 /** 跨盘符（Windows C:/D: EXDEV）安全的目录/文件移动原语。 */
-export function movePathSafe(src, dest) {
-  mkdirSync(dirname(dest), { recursive: true });
+export function movePathSafe(src, dest, { skipMkdir = false, beforeDeleteSource = null } = {}) {
+  if (!skipMkdir) mkdirSync(dirname(dest), { recursive: true });
   try {
     renameSync(src, dest);
   } catch (err) {
     if (err.code !== "EXDEV") throw err;
     cpSync(src, dest, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    if (typeof beforeDeleteSource === "function") beforeDeleteSource();
     rmSync(src, { recursive: true, force: true });
   }
 }
@@ -82,6 +82,9 @@ export function scanSkillDir(target, { sources = repoSources, metaCache = null }
     }
   };
 
+  let realSources = null;
+  const getRealSources = () => (realSources ??= sources.map((s) => realOrNull(s) ?? s));
+
   const entries = [];
   for (const entry of readdirSync(target, { withFileTypes: true })) {
     if (isHostMetadata(entry.name)) continue;
@@ -104,7 +107,7 @@ export function scanSkillDir(target, { sources = repoSources, metaCache = null }
         row.target = abs;
         // A junction below skills/ may lead out of the repository, so an existing target is judged by its real path.
         const real = realOrNull(abs);
-        const isRepo = isPathUnderRepoSources(abs, sources) && (!real || isPathUnderRepoSources(real, sources.map((s) => realOrNull(s) ?? s)));
+        const isRepo = isPathUnderRepoSources(abs, sources) && (!real || isPathUnderRepoSources(real, getRealSources()));
         row.isRepoTarget = isRepo;
         const targetStat = statSync(abs, { throwIfNoEntry: false });
         if (!targetStat) {
@@ -167,7 +170,7 @@ export function removeSkillEntries({ target, names, dryRun = false }) {
   const failures = [];
   let backupDir = null;
   for (const name of names) {
-    if (!isValidSkillEntryName(name)) {
+    if (!isSafeDirEntryName(name)) {
       failures.push(`${name}: 非法条目名`);
       continue;
     }

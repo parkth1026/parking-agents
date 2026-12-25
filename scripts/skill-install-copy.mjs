@@ -38,6 +38,7 @@
  */
 
 import { publication, safePath } from "./skill-install-publication.mjs";
+import { pidAlive, renameWithRetry, sleepSync, writeJsonAtomic } from "./skill-fs-primitives.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -63,8 +64,8 @@ import {
 } from "node:fs";
 import { displayHomePath, resolveAllUniqueLocations, userHome } from "./agent-registry.mjs";
 import {
-  expectedRepoInstallName, fileId, isInside, isReadableRegularFile, normalizePathForCompare, physicalPath, readLinkDestination, realOrNull,
-  resolveStoredLinkTarget, sameEntry, samePhysicalPath, slotId,
+  expectedRepoInstallName, fileId, isInside, isReadableRegularFile, isSafeDirEntryName, isValidManagedSkillName,
+  normalizePathForCompare, physicalPath, readLinkDestination, realOrNull, resolveStoredLinkTarget, sameEntry, samePhysicalPath, slotId,
 } from "./skill-paths.mjs";
 import { deriveView } from "./skill-install-state.mjs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
@@ -82,13 +83,12 @@ export const DRIFT = Object.freeze({
   SOURCE_UNREACHABLE: "source-unreachable",
 });
 const BUSY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
-const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const SOURCE_RE = /^[a-z0-9][a-z0-9-]*:./i;
 const HASH_RE = /^sha256:[a-f0-9]{64}$/;
 
 function validateName(name) {
-  if (typeof name !== "string" || !NAME_RE.test(name) || name.endsWith(".")) {
-    throw new Error(`invalid install name: ${name}`);
+  if (!isValidManagedSkillName(name)) {
+    throw Object.assign(new Error(`invalid install name: ${name}`), { status: 400, code: "bad_request" });
   }
 }
 
@@ -533,7 +533,13 @@ const destroysLocalBytes = (st) => st.modified.length > 0 || st.unknown.length >
 
 /** Read-only inspection of a foreign link/directory candidate for adoption (#269). */
 export function inspectForeign(targetRoot, name) {
-  validateName(name);
+  if (!isSafeDirEntryName(name)) {
+    throw Object.assign(new Error(`invalid directory entry name: ${String(name)}`), { status: 400, code: "bad_request" });
+  }
+  const validManagedName = isValidManagedSkillName(name);
+  const invalidManagedReason = validManagedName
+    ? null
+    : `非法受管技能名 (${name})：仅允许字母、数字、点、下划线与连字符，且不能以点结尾`;
   const root = resolve(targetRoot);
   const installDir = join(root, name);
   const res = {
@@ -541,6 +547,7 @@ export function inspectForeign(targetRoot, name) {
     installDir,
     kind: "absent",
     adoptable: false,
+    ...(invalidManagedReason ? { adoptReason: invalidManagedReason } : {}),
     reasons: [],
     linkTarget: null,
     resolvedTarget: null,
@@ -555,6 +562,13 @@ export function inspectForeign(targetRoot, name) {
     preview: "",
   };
   const finalize = () => {
+    if (!validManagedName) {
+      res.adoptable = false;
+      if (!res.adoptReason) res.adoptReason = invalidManagedReason;
+      if (res.kind !== "absent" && !res.reasons.includes(invalidManagedReason)) {
+        res.reasons.push(invalidManagedReason);
+      }
+    }
     res.preview =
       "sha256:" +
       sha256(
@@ -699,7 +713,7 @@ export function status({ targetRoot, hosts, host, skills = [], names = [], cache
   const all = new Set([...byName.keys(), ...names]);
   if (discover && existsSync(targetRoot)) {
     for (const e of readdirSync(targetRoot, { withFileTypes: true })) {
-      if (e.isDirectory() && NAME_RE.test(e.name) && !e.name.endsWith(".") &&
+      if (e.isDirectory() && isValidManagedSkillName(e.name) &&
           existsSync(join(targetRoot, e.name, RECEIPT_FILE))) all.add(e.name);
     }
   }
@@ -797,31 +811,14 @@ export function resolveTarget({ targetRoot, hosts, host }) {
 const stateDir = (root, ...p) => join(root, STATE_DIR, ...p);
 const token = () => `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
 
-function writeJsonAtomic(path, data) {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${token()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  renameSync(tmp, path);
-}
-
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === "EPERM";
-  }
-}
-
 function checkState(root) {
   for (const sub of ["", "journal", "staging", "backup", "trash"]) {
     const path = stateDir(root, sub);
     if (!["absent", "dir"].includes(entryKind(path)))
-      throw Object.assign(new Error(`invalid installer state directory: ${path}`), { code: "installer_state_invalid" });
+      throw Object.assign(new Error(`invalid installer state directory: ${path}`), { status: 409, code: "installer_state_invalid" });
   }
   if (!["absent", "file"].includes(entryKind(stateDir(root, "log.jsonl"))))
-    throw Object.assign(new Error("invalid installer state log"), { code: "installer_state_invalid" });
+    throw Object.assign(new Error("invalid installer state log"), { status: 409, code: "installer_state_invalid" });
 }
 
 // Publish the owner and lock together. A stale reader may only unlink the
@@ -834,13 +831,13 @@ function acquireLock(root) {
     const owners = readdirSync(lock);
     if (owners.length) {
       const pid = Number(/^(\d+)-[a-z0-9]+-[a-f0-9]{8}$/.exec(owners[0])?.[1]);
-      if (owners.length !== 1 || !pid) throw Object.assign(new Error("unrecognized installer lock"), { code: "installer_lock" });
-      if (pidAlive(pid)) throw Object.assign(new Error(`another installer process (PID ${pid}) holds ${STATE_DIR}/lock`), { code: "installer_lock" });
+      if (owners.length !== 1 || !pid) throw Object.assign(new Error("unrecognized installer lock"), { status: 409, code: "installer_lock" });
+      if (pidAlive(pid)) throw Object.assign(new Error(`another installer process (PID ${pid}) holds ${STATE_DIR}/lock`), { status: 409, code: "installer_lock" });
       unlinkSync(join(lock, owners[0]));
     }
     rmdirSync(lock);
   } else if (kind !== "absent") {
-    throw Object.assign(new Error("unrecognized installer lock"), { code: "installer_lock" });
+    throw Object.assign(new Error("unrecognized installer lock"), { status: 409, code: "installer_lock" });
   }
   const owner = `${process.pid}-${token()}`;
   const temp = stateDir(root, `lock-${owner}`);
@@ -851,7 +848,7 @@ function acquireLock(root) {
     if (process.platform === "win32") {
       for (const ms of [20, 40, 80, 160, 320]) {
         if (!err || !BUSY_CODES.has(err.code) || entryKind(lock) !== "absent") break;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+        sleepSync(ms);
         if (entryKind(lock) !== "absent") break;
         err = tryRename(temp, lock);
       }
@@ -859,7 +856,7 @@ function acquireLock(root) {
     if (err) throw err;
   } catch (err) {
     rmSync(temp, { recursive: true, force: true });
-    if (entryKind(lock) !== "absent") throw Object.assign(new Error("another installer process holds the lock"), { code: "installer_lock" });
+    if (entryKind(lock) !== "absent") throw Object.assign(new Error("another installer process holds the lock"), { status: 409, code: "installer_lock" });
     throw err;
   }
   return () => {
@@ -896,7 +893,7 @@ function withLock(root, name, fn) {
  */
 export function holdLock({ targetRoot, name }, fn) {
   const held = withLock(targetRoot, name, () => ({ value: fn() }));
-  if (held.action === "blocked") throw Object.assign(new Error(held.reasons.join(", ")), { code: held.code ?? "recovery_pending" });
+  if (held.action === "blocked") throw Object.assign(new Error(held.reasons.join(", ")), { status: 409, code: held.code ?? "recovery_pending" });
   return held.value;
 }
 
@@ -929,14 +926,12 @@ function tryRename(from, to) {
 }
 
 function trySwapStaged(staged, target) {
-  let err = tryRename(staged, target);
-  if (process.platform !== "win32" || !err || !BUSY_CODES.has(err.code)) return err;
-  for (const ms of [20, 40, 80, 160, 320]) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    err = tryRename(staged, target);
-    if (!err || !BUSY_CODES.has(err.code)) return err;
+  try {
+    renameWithRetry(staged, target, { delaysMs: [20, 40, 80, 160, 320] });
+    return null;
+  } catch (err) {
+    return err;
   }
-  return err;
 }
 
 function writeJournal(path, transaction) {
@@ -1413,7 +1408,7 @@ function readLinkIndex(root) {
   if (!Array.isArray(links) || !links.every(l => isAbsolutePath(l?.linkPath) && l.skillName === basename(l.linkPath) &&
       typeof l.targetPath === "string" &&
       (l.physicalLinkPath === undefined || (isAbsolutePath(l.physicalLinkPath) && basename(l.physicalLinkPath) === l.skillName))))
-    throw Object.assign(new Error(`联接登记文件损坏，无法确认哪些宿主仍在使用共享副本: ${path}`), { code: "corrupt_link_index" });
+    throw Object.assign(new Error(`联接登记文件损坏，无法确认哪些宿主仍在使用共享副本: ${path}`), { status: 409, code: "corrupt_link_index" });
   return links;
 }
 
@@ -1527,12 +1522,14 @@ const PENDING_LINK = "存在未完成的联接切换事务，先对该目录运�
  * the records. One row per physical slot, in a fixed order.
  * `unreachable` lists slots that cannot be read now, so nobody can say whether they still depend on it.
  */
-export function findDependentLinks({ targetRoot, name, home = userHome() }) {
+export function findDependentLinks({ targetRoot, name, home = userHome(), locations = null, linkIndex = null }) {
   const entry = join(resolve(targetRoot), name);
+  const uniqueLocations = locations ?? resolveAllUniqueLocations(home);
+  const recordedList = linkIndex ?? readLinkIndex(targetRoot);
   const candidates = [
-    ...resolveAllUniqueLocations(home).map(loc => ({ linkPath: join(loc.path, name), display: loc.display, recorded: false })),
+    ...uniqueLocations.map(loc => ({ linkPath: join(loc.path, name), display: loc.display, recorded: false })),
     // A record names both the logical path and where it physically was, which differ after a retarget.
-    ...readLinkIndex(targetRoot).filter(l => l.skillName === name)
+    ...recordedList.filter(l => l.skillName === name)
       .flatMap(l => [l.linkPath, l.physicalLinkPath].filter(Boolean))
       .map(linkPath => ({ linkPath, display: displayHomePath(dirname(linkPath), home), recorded: true })),
   ];
@@ -1691,7 +1688,10 @@ export function installSkill({ targetRoot, hosts, skill, force = false, mode = "
       copyTree(skill.dir, staged, src.files);
       for (const p of carryPaths) {
         const srcUser = join(target, ...p.split("/"));
-        if (entryKind(srcUser) !== "file") return stale(skill.name);
+        if (entryKind(srcUser) !== "file") {
+          rmSync(staged, { recursive: true, force: true });
+          return stale(skill.name);
+        }
         const destUser = join(staged, ...p.split("/"));
         mkdirSync(dirname(destUser), { recursive: true });
         copyFileSync(srcUser, destUser);

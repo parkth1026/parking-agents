@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readReceipt, scanTree } from "./skill-install-copy.mjs";
-import { fileId, slotId } from "./skill-paths.mjs";
+import { fileId, normalizePathForCompare, physicalPath, slotId } from "./skill-paths.mjs";
 
 export const STALE_PREVIEW_CODE = "preview_changed";
 export const STALE_PREVIEW_MESSAGE = "预览已变化，请重新预览后再确认";
@@ -18,6 +18,17 @@ export function isStalePreviewError(err) {
 
 export function computePreviewDigest(payload) {
   return `sha256:${createHash("sha256").update(JSON.stringify(payload)).digest("hex")}`;
+}
+
+export function projectDoctorPreview(doctor) {
+  return [
+    doctor.blocked,
+    doctor.status,
+    doctor.summary,
+    doctor.executables ?? [],
+    doctor.toolNameWarnings ?? [],
+    (doctor.collisions ?? []).map((c) => [c.kind, c.name, c.target ?? null, c.existingSource ?? null]),
+  ];
 }
 
 export function computeTargetSlotDigest(targetRoot, skillName) {
@@ -46,9 +57,21 @@ export function pinTargetDirectories(targets) {
   return new Map(
     targets.map((t) => {
       const id = fileId(t.path);
-      return [t.path, { id, absent: id === null }];
+      return [
+        t.path,
+        {
+          id,
+          absent: !existsSync(t.path),
+          physical: normalizePathForCompare(physicalPath(t.path)),
+        },
+      ];
     }),
   );
+}
+
+export function pinnedSlotId(entryPath, pin) {
+  if (!pin) return null;
+  return slotId(entryPath, pin.id ?? pin.physical);
 }
 
 export function assertExpectedPreview(current, expected, { message = STALE_PREVIEW_MESSAGE, extra = {} } = {}) {
@@ -110,17 +133,19 @@ export function judgeMutationOutcome(report) {
   }
   const failed = !report.ok || report.blocked === true;
   const sourceUnregistered = report.command === "source-remove" && !report.dryRun && report.ok && Boolean(report.removedSource);
-  const protectedOnly = !report.dryRun && !sourceUnregistered && !details.completed.length && details.protected.length > 0;
+  const wroteDisk = details.completed.length > 0 || details.materialized.length > 0;
+  const protectedOnly = !report.dryRun && !sourceUnregistered && !wroteDisk && details.protected.length > 0;
   const ok = !failed && !protectedOnly;
-  const outcome = failed
-    ? "failed"
-    : report.dryRun
-      ? "preview"
-      : protectedOnly
-        ? "protected"
-        : details.protected.length || details.failed.length
-          ? "partial"
-          : "complete";
+  let outcome = "complete";
+  if (failed) {
+    outcome = "failed";
+  } else if (report.dryRun) {
+    outcome = "preview";
+  } else if (protectedOnly) {
+    outcome = "protected";
+  } else if (details.protected.length || details.failed.length) {
+    outcome = "partial";
+  }
   const extra = {};
   if (report.registryConflict) {
     extra.code = report.code ?? "registry_conflict";
