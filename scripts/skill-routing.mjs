@@ -3,7 +3,8 @@
  * 与 scripts/skill-links.mjs 保持独立，确保 upstream-sync 的 generatorHash 零漂移。
  */
 
-import { assertSamePreviews, installBatch, uninstallBatch } from "./skill-install-batch.mjs";
+import { assertExpectedPreview } from "./skill-confirmation.mjs";
+import { installBatch, uninstallBatch } from "./skill-install-batch.mjs";
 import { DEFAULT_INSTALL_MODE, assertInstallMode } from "./skill-install-mode.mjs";
 import { normalizePathForCompare } from "./skill-paths.mjs";
 import { resolveSkillDir } from "./skill-install-copy.mjs";
@@ -488,19 +489,16 @@ export function executeRoutedSkillPlan({
     onlyNames: selectedSkillNames,
   });
 
-  const onlyKeySet = Array.isArray(onlyKeys) && onlyKeys.length > 0
-    ? new Set(onlyKeys.map((k) => normalizeLocationKey(k)))
-    : null;
-
   if (verb !== "uninstall" && !agents?.length) throw badRequest("agents 必须是非空数组");
   if (onlyKeys != null && (!Array.isArray(onlyKeys) || !onlyKeys.length || onlyKeys.some(k => typeof k !== "string")))
     throw badRequest("onlyKeys 必须包含所选目录");
+  const onlyKeySet = onlyKeys ? new Set(onlyKeys.map((k) => normalizeLocationKey(k))) : null;
   const derived = agents?.length ? deriveWriteTargets(agents, home) : [];
   const byKey = new Map(derived.map(t => [t.key, t]));
   const locations = verb === "uninstall" ? resolveAllUniqueLocations(home) : derived;
   if (!dryRun && previews !== undefined && verb !== "uninstall") {
     const current = executeRoutedSkillPlan({ verb, agents, skills, set, installMode, onlyKeys, dryRun: true, home, repoRoot: wsRoot });
-    assertSamePreviews(current.previews, previews);
+    assertExpectedPreview(current.previews, previews);
   }
   const batch = {
     all: allRepoSkills, selected: selectedSkillNames, dryRun, root: wsRoot, home,

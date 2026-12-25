@@ -10,20 +10,24 @@ import {
   userHome,
 } from "../../../scripts/agent-registry.mjs";
 import { discoverAvailableRepoSkills, effectiveRepoRoot, toResolvedRepoSkill } from "../../../scripts/skill-routing.mjs";
-import { describeReaders, detachFanoutLinks, findSharedReaders, withSharedEntry } from "../../../scripts/skill-install-batch.mjs";
+import {
+  archiveManagedEntry,
+  describeReaders,
+  findSharedReaders,
+  isRemovalStateConflictError,
+  removeManagedEntry,
+} from "../../../scripts/skill-removal.mjs";
 import { inspectManagedLink } from "../../../scripts/skill-install-mode.mjs";
 import { fileId, samePhysicalPath, slotId } from "../../../scripts/skill-paths.mjs";
 import { resolveRegisteredExternalSkill } from "../../../scripts/skill-external-sources.mjs";
 import {
   RECEIPT_FILE,
   STATE_DIR,
-  archiveSkill,
   inspect,
   installSkill,
   readReceipt,
   relocateBackupDir,
   retiredRecord,
-  uninstallSkill,
 } from "../../../scripts/skill-install-copy.mjs";
 import { regular } from "../../../scripts/skill-install-publication.mjs";
 import { appendHistoryEntry, backupRoot } from "./history.mjs";
@@ -267,24 +271,32 @@ export function applyCopyAction(input) {
     if ((!st.retired && !st.localAdopted && !isExternalCopy) || !st.allowedActions.includes("uninstall")) {
       throw conflict("当前状态不允许此操作");
     }
-    const uninstall = () => {
-      if (confirmedReaders) {
-        // The preview was checked before the lock, so check again before any host changes.
-        if (inspect(targetRoot, st.name, skill).preview !== st.preview) throw conflict("预览已变化，请刷新后重试");
-        const { blocked } = detachFanoutLinks({ name: st.name, expected: new Set(confirmedReaders.links.map((l) => l.slot)) });
-        if (blocked) throw conflict(blocked);
-      }
-      return uninstallSkill({ targetRoot, skill, name: st.name, expectedPreview: st.preview, expectedSlot: slot });
-    };
-    const result = confirmedReaders ? withSharedEntry({ name: st.name }, uninstall) : uninstall();
-    if (["blocked", "deferred"].includes(result.action)) throw conflict(result.reasons.join(", "));
+    let removed;
+    try {
+      removed = removeManagedEntry({
+        targetRoot,
+        name: st.name,
+        skill,
+        root: effectiveRepoRoot(),
+        home: userHome(),
+        expectedSlot: slot,
+        expectedReaders: confirmedReaders ? new Set(confirmedReaders.links.map((l) => l.slot)) : null,
+        checkPreview: ({ kind, status }) => kind === "copy" && status.preview === st.preview,
+      });
+    } catch (err) {
+      if (isRemovalStateConflictError(err)) throw conflict(err.message);
+      throw err;
+    }
+    if (removed.outcome !== "removed") {
+      throw conflict(removed.reason || "预览已变化，请刷新后重试");
+    }
     const kindTag = isExternalCopy ? "外部源" : st.localAdopted ? "本地接管" : "已退役";
     const historyEntry = appendHistoryEntry({
       verb: "uninstall",
       summary: `卸载${kindTag}技能 ${st.name} · ${locDisplay}`,
       restorable: false,
     });
-    return { ...result, historyEntry };
+    return { ...removed.result, historyEntry };
   }
 
   if (action === "archive") {
@@ -297,26 +309,23 @@ export function applyCopyAction(input) {
       throw conflict("当前状态不允许此操作");
     }
     // The archive keeps local edits, which the linked hosts read too; copying them around would fork the edits.
-    const linked = confirmedReaders ? [...confirmedReaders.links, ...confirmedReaders.unreachable] : [];
-    if (linked.length) {
-      throw conflict(`${linked.map((l) => l.display).join("、")} 仍联接此共享副本，请先移除这些联接`);
-    }
-    let desiredDest = null;
-    try {
-      desiredDest = uniqueBackupPath(join(backupRoot(), "skills", location.id), `${timestamp()}-${st.name}`);
-    } catch {
-      desiredDest = null;
-    }
-    const archived = archiveSkill({
+    const archived = archiveManagedEntry({
       targetRoot,
-      skill,
       name: st.name,
-      backupDest: desiredDest,
+      skill,
       expectedPreview: st.preview,
+      expectedSlot: slot,
+      confirmedReaders,
+      backupDest: () => {
+        try {
+          return uniqueBackupPath(join(backupRoot(), "skills", location.id), `${timestamp()}-${st.name}`);
+        } catch {
+          return null;
+        }
+      },
+      root: effectiveRepoRoot(),
+      home: userHome(),
     });
-    if (archived.action !== "archived") {
-      throw conflict(archived.reasons?.join(", ") || "预览已变化，请刷新后重试");
-    }
     const copyKindLabel = isExternalCopy ? "外部源副本" : st.localAdopted ? "本地接管副本" : "已退役副本";
     const archiveVerb = isExternalCopy ? "archive-external" : st.localAdopted ? "archive-adopted" : "archive-retired";
     const historyEntry = appendHistoryEntry({

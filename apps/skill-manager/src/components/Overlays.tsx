@@ -13,7 +13,7 @@ import {
   Trash2Icon,
   UploadIcon,
 } from "lucide-react";
-import { ApiError, api } from "~/api";
+import { ApiError, STALE_PREVIEW_NOTICE, api, isStalePreviewApiError } from "~/api";
 import { summarizeInstallation } from "~/catalog.mjs";
 import { confirmationError, InstallationResult } from "./InstallationResult";
 import { InstallModeField, TopologyNotes, useInstallMode } from "~/components/InstallMode";
@@ -357,6 +357,17 @@ type TargetExecOutcome =
   | { ok: true; wrote: boolean; skippedCount: number }
   | { ok: false; error: string };
 
+function StalePreviewAlert({ notice }: { notice: string | null }) {
+  if (!notice) return null;
+  return (
+    <Alert variant="warning">
+      <AlertTriangleIcon className="size-4" />
+      <AlertTitle>预览已变化，未写入磁盘</AlertTitle>
+      <AlertDescription>{notice}</AlertDescription>
+    </Alert>
+  );
+}
+
 export function PlanSheet({
   planReq,
   selectedAgents,
@@ -647,7 +658,7 @@ export function PlanSheet({
       });
       await onApplied();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.code === "preview_changed") {
+      if (isStalePreviewApiError(err)) {
         setFrozenTargets(null);
         setFrozenApplyParams(null);
         setExecByKey(null);
@@ -770,13 +781,7 @@ export function PlanSheet({
             </div>
           )}
 
-          {staleNotice && (
-            <Alert variant="warning">
-              <AlertTriangleIcon className="size-4" />
-              <AlertTitle>预览已变化，未写入磁盘</AlertTitle>
-              <AlertDescription>{staleNotice}</AlertDescription>
-            </Alert>
-          )}
+          <StalePreviewAlert notice={staleNotice} />
 
           {errorMsg && (
             <Alert variant="error">
@@ -1864,6 +1869,7 @@ export function ExternalSourceSheet({
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   const buildPayload = () => {
@@ -1885,9 +1891,10 @@ export function ExternalSourceSheet({
     setPreview(null);
     setInstalledRes(null);
     setErrorMsg(null);
+    setStaleNotice(null);
   };
 
-  const handleRunPreview = async () => {
+  const handleRunPreview = async (keepStaleNotice = false) => {
     if (!sourceInput.trim()) {
       setErrorMsg("请输入外部技能源（owner/repo、Git URL、本地文件夹路径或 .zip/.skill 文件路径）");
       return;
@@ -1902,6 +1909,7 @@ export function ExternalSourceSheet({
     }
     setLoadingPreview(true);
     setErrorMsg(null);
+    if (!keepStaleNotice) setStaleNotice(null);
     setInstalledRes(null);
     try {
       const res = await api.previewExternalSource(buildPayload());
@@ -1918,6 +1926,7 @@ export function ExternalSourceSheet({
     if (!preview || preview.doctor.blocked) return;
     setInstalling(true);
     setErrorMsg(null);
+    setStaleNotice(null);
     try {
       const res = await api.addExternalSource({
         ...buildPayload(),
@@ -1926,6 +1935,11 @@ export function ExternalSourceSheet({
       setInstalledRes(res);
       await onApplied();
     } catch (err) {
+      if (isStalePreviewApiError(err)) {
+        setStaleNotice(STALE_PREVIEW_NOTICE);
+        await handleRunPreview(true);
+        return;
+      }
       if (err instanceof ApiError && err.doctor && preview) {
         setPreview({ ...preview, ok: false, blocked: err.doctor.blocked, doctor: err.doctor });
       }
@@ -2061,6 +2075,8 @@ export function ExternalSourceSheet({
               </div>
             )}
           </div>
+
+          <StalePreviewAlert notice={staleNotice} />
 
           {errorMsg && (
             <Alert variant="error">
@@ -2406,6 +2422,7 @@ export function PresetApplySheet({
   const [loading, setLoading] = useState(true);
   const [installing, setInstalling] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
@@ -2444,6 +2461,7 @@ export function PresetApplySheet({
     if (!preview?.preview || !summary?.canSubmit) return;
     setInstalling(true);
     setErrorMsg(null);
+    setStaleNotice(null);
     setPreview(null);
     try {
       const res = await api.applyPreset({
@@ -2458,6 +2476,11 @@ export function PresetApplySheet({
       await onApplied();
       setAppliedRes(res);
     } catch (err) {
+      if (isStalePreviewApiError(err)) {
+        setStaleNotice(STALE_PREVIEW_NOTICE);
+        setRetry((n) => n + 1);
+        return;
+      }
       setErrorMsg(confirmationError(err));
       await onApplied();
     } finally {
@@ -2504,7 +2527,15 @@ export function PresetApplySheet({
                 ["sync", "整组对齐", "同时移除预设以外、没有本地改动的受管副本。"],
               ] as const).map(([value, label, description]) => (
                 <label key={value} className="flex items-start gap-2 cursor-pointer">
-                  <input type="radio" name="preset-mode" checked={mode === value} onChange={() => setMode(value)} />
+                  <input
+                    type="radio"
+                    name="preset-mode"
+                    checked={mode === value}
+                    onChange={() => {
+                      setStaleNotice(null);
+                      setMode(value);
+                    }}
+                  />
                   <span>
                     <span className="font-medium">{label}</span>
                     <span className="block text-muted-foreground mt-0.5">{description}</span>
@@ -2514,7 +2545,16 @@ export function PresetApplySheet({
             </fieldset>
           )}
 
-          {!appliedRes && <InstallModeField value={installMode} onChange={setInstallMode} disabled={installing} />}
+          {!appliedRes && (
+            <InstallModeField
+              value={installMode}
+              onChange={(next) => {
+                setStaleNotice(null);
+                setInstallMode(next);
+              }}
+              disabled={installing}
+            />
+          )}
 
           <div className="rounded-xl border border-[#eae8e2] bg-white p-3 flex flex-col gap-1.5">
             <div className="sec-title">预设成员技能 ({preset.skills.length})</div>
@@ -2533,12 +2573,22 @@ export function PresetApplySheet({
             </div>
           )}
 
+          <StalePreviewAlert notice={staleNotice} />
+
           {errorMsg && (
             <Alert variant="error">
               <AlertTriangleIcon className="size-4" />
               <AlertTitle>预设操作异常</AlertTitle>
               <AlertDescription>{errorMsg}</AlertDescription>
-              <Button disabled={installing} onClick={() => setRetry(n => n + 1)}>重新预览</Button>
+              <Button
+                disabled={installing}
+                onClick={() => {
+                  setStaleNotice(null);
+                  setRetry((n) => n + 1);
+                }}
+              >
+                重新预览
+              </Button>
             </Alert>
           )}
 
@@ -2615,6 +2665,7 @@ export function ProfileSheet({
   const [loadingImportPreview, setLoadingImportPreview] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState<string | null>(null);
+  const [importStaleNotice, setImportStaleNotice] = useState<string | null>(null);
 
   const { copied, copy } = useCopyFeedback();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
@@ -2655,14 +2706,19 @@ export function ProfileSheet({
     URL.revokeObjectURL(url);
   };
 
+  const resetImportPreview = () => {
+    setImportPreview(null);
+    setImportedRes(null);
+    setImportErr(null);
+    setImportStaleNotice(null);
+  };
+
   const handleFileUpload = async (file: File | undefined) => {
     if (!file) return;
     try {
       const text = await file.text();
       setImportText(text);
-      setImportPreview(null);
-      setImportedRes(null);
-      setImportErr(null);
+      resetImportPreview();
     } catch (err) {
       setImportErr(`读取文件失败: ${(err as Error).message}`);
     }
@@ -2677,7 +2733,7 @@ export function ProfileSheet({
       : { agentIds: selectedAgents }),
   });
 
-  const handleRunImportPreview = async () => {
+  const handleRunImportPreview = async (keepStaleNotice = false) => {
     if (!importText.trim()) {
       setImportErr("请先上传或粘贴 skills-profile.json / skills-lock.json 内容");
       return;
@@ -2692,6 +2748,7 @@ export function ProfileSheet({
     }
     setLoadingImportPreview(true);
     setImportErr(null);
+    if (!keepStaleNotice) setImportStaleNotice(null);
     setImportedRes(null);
     try {
       const res = await api.importProfile(buildImportPayload(true));
@@ -2712,6 +2769,7 @@ export function ProfileSheet({
     setImportPreview(null);
     setImporting(true);
     setImportErr(null);
+    setImportStaleNotice(null);
     try {
       const res = await api.importProfile({
         ...buildImportPayload(false),
@@ -2720,6 +2778,11 @@ export function ProfileSheet({
       await onApplied();
       setImportedRes(res);
     } catch (err) {
+      if (isStalePreviewApiError(err)) {
+        setImportStaleNotice(STALE_PREVIEW_NOTICE);
+        await handleRunImportPreview(true);
+        return;
+      }
       setImportErr(confirmationError(err));
       await onApplied();
     } finally {
@@ -2890,9 +2953,7 @@ export function ProfileSheet({
                   disabled={busy || Boolean(importedRes)}
                   onChange={(e) => {
                     setImportText(e.target.value);
-                    setImportPreview(null);
-                    setImportedRes(null);
-                    setImportErr(null);
+                    resetImportPreview();
                   }}
                   rows={7}
                   placeholder='粘贴 skills-profile.json 或 skills-lock.json 内容…'
@@ -2906,7 +2967,7 @@ export function ProfileSheet({
                     onValueChange={(v) => {
                       if (!busy && !importedRes) {
                         setScopeMode(v as "global" | "project");
-                        setImportPreview(null);
+                        resetImportPreview();
                       }
                     }}
                   >
@@ -2925,7 +2986,7 @@ export function ProfileSheet({
                       disabled={busy || Boolean(importedRes)}
                       onChange={(e) => {
                         setProjectDirInput(e.target.value);
-                        setImportPreview(null);
+                        resetImportPreview();
                       }}
                       placeholder="输入目标项目根目录绝对路径"
                       className="h-8 bg-white mt-1"
@@ -2943,7 +3004,7 @@ export function ProfileSheet({
                     disabled={busy}
                     onChange={(next) => {
                       setInstallMode(next);
-                      setImportPreview(null);
+                      resetImportPreview();
                     }}
                   />
                 )}
@@ -2963,6 +3024,8 @@ export function ProfileSheet({
                   </div>
                 )}
               </div>
+
+              <StalePreviewAlert notice={importStaleNotice} />
 
               {importErr && (
                 <Alert variant="error">

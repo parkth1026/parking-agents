@@ -37,7 +37,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { SETS, discoverRepoSkills, repoRoot, repoSources } from "../../../scripts/skill-links.mjs";
-import { detachFanoutLinks, installBatch, uninstallBatch, verifier, withSharedEntry } from "../../../scripts/skill-install-batch.mjs";
+import { installBatch, uninstallBatch } from "../../../scripts/skill-install-batch.mjs";
+import { removeLocationEntries, verifier } from "../../../scripts/skill-removal.mjs";
 import { inspectManagedLink, slotReceipt } from "../../../scripts/skill-install-mode.mjs";
 import { fileId, normalizePathForCompare, resolveStoredLinkTarget, slotId } from "../../../scripts/skill-paths.mjs";
 import {
@@ -90,6 +91,13 @@ const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
 const httpError = (status, message, code, extra = {}) =>
   Object.assign(new Error(message), { status, code, ...extra });
+
+function requirePreview(preview, message) {
+  if (!preview || typeof preview !== "string" || !preview.trim()) {
+    throw httpError(400, message, "bad_request");
+  }
+  return preview.trim();
+}
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
 let cachedSkillDirByName = null;
@@ -563,12 +571,10 @@ export function removeForeignEntry({ locationId, name, preview } = {}) {
     throw httpError(400, "缺少目录标识 locationId", "bad_request");
   }
   validateSkillEntryName(name);
-  if (!preview || typeof preview !== "string" || !preview.trim()) {
-    throw httpError(400, "缺少预览摘要 preview，请先检查外来条目", "bad_request");
-  }
+  const expectedPreview = requirePreview(preview, "缺少预览摘要 preview，请先检查外来条目");
   const loc = resolveLocationInfo(locationById(locationId), userHome());
   const info = describeForeign(loc, name);
-  if (info.preview !== preview.trim()) {
+  if (info.preview !== expectedPreview) {
     throw httpError(409, "预览已变化，请刷新后重试", "conflict");
   }
   if (info.kind === "absent") {
@@ -892,24 +898,18 @@ const locationResult = ({ location, locationIds, ...rows }) => ({ location: loca
 export function removeFromLocation({ location, names, dryRun = false } = {}) {
   if (!Array.isArray(names) || names.length === 0) throw httpError(400, "names 不能为空", "bad_request");
   const loc = locationById(location);
-  const target = resolveLocationPath(loc);
-  const remove = () => ({ location, ...removeSkillEntries({ target, names, dryRun }) });
-  const links = !loc.shared || dryRun ? [] : names.filter(
-    (name) => isValidSkillEntryName(name) && lstatSync(join(target, name), { throwIfNoEntry: false })?.isSymbolicLink());
-  if (!links.length) return remove();
-  try {
-    // One lock on the shared directory covers converting the linked hosts and removing the entries.
-    return withSharedEntry({ name: links[0] }, () => {
-      for (const name of links) {
-        const { blocked } = detachFanoutLinks({ name });
-        if (blocked) throw httpError(409, blocked, "conflict");
-      }
-      return remove();
-    });
-  } catch (err) {
-    if (/installer (process|lock)|recovery pending/.test(err.message)) throw httpError(409, err.message, "conflict");
-    throw err;
-  }
+  const targetRoot = resolveLocationPath(loc);
+  return {
+    location,
+    ...removeLocationEntries({
+      targetRoot,
+      names,
+      dryRun,
+      root: effectiveRepoRoot(),
+      home: userHome(),
+      removeUnmanaged: removeSkillEntries,
+    }),
+  };
 }
 
 export function uninstallRepoFromLocations({ locations, dryRun = false } = {}) {
@@ -1251,9 +1251,7 @@ export function addExternalSourceApi(payload = {}) {
   if (!payload || typeof payload.source !== "string" || !payload.source.trim()) {
     throw httpError(400, "缺少外部技能源地址或路径 source", "bad_request");
   }
-  if (!payload.preview || typeof payload.preview !== "string" || !payload.preview.trim()) {
-    throw httpError(400, "缺少预览摘要 preview，请先执行体检预览", "bad_request");
-  }
+  const expectedPreview = requirePreview(payload.preview, "缺少预览摘要 preview，请先执行体检预览");
   const { agents, skills, projectDir, ref } = normalizeExternalApiScope(payload);
   let res;
   try {
@@ -1264,7 +1262,7 @@ export function addExternalSourceApi(payload = {}) {
       agents,
       projectDir,
       dryRun: false,
-      expectedPreview: payload.preview.trim(),
+      expectedPreview,
       home: userHome(),
     });
   } catch (err) {
@@ -1362,6 +1360,7 @@ export function removeExternalSourceApi(payload = {}) {
   const { agents, projectDir } = normalizeExternalApiScope(payload);
   const dryRun = Boolean(payload.dryRun);
   const uninstall = Boolean(payload.uninstall);
+  const expectedPreview = dryRun ? null : requirePreview(payload.preview, "缺少预览摘要 preview，请先预览移除结果");
 
   let res;
   try {
@@ -1371,6 +1370,7 @@ export function removeExternalSourceApi(payload = {}) {
       agents,
       projectDir,
       dryRun,
+      expectedPreview,
       home: userHome(),
     });
   } catch (err) {
@@ -1378,7 +1378,7 @@ export function removeExternalSourceApi(payload = {}) {
   }
 
   let historyEntry = null;
-  if (!dryRun) {
+  if (!dryRun && res.ok) {
     const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
     historyEntry = appendHistoryEntry({
       verb: "external-remove",
@@ -1459,9 +1459,7 @@ export function applyPresetApi(payload = {}) {
   const { agents, projectDir } = normalizeExternalApiScope(payload ?? {});
   const dryRun = Boolean(payload?.dryRun);
   const sync = Boolean(payload?.sync);
-  if (!dryRun && (!payload?.preview || typeof payload.preview !== "string" || !payload.preview.trim())) {
-    throw httpError(400, "缺少预览摘要 preview，请先生成预设安装预览", "bad_request");
-  }
+  const expectedPreview = dryRun ? null : requirePreview(payload?.preview, "缺少预览摘要 preview，请先生成预设安装预览");
   const home = userHome();
 
   let res;
@@ -1474,7 +1472,7 @@ export function applyPresetApi(payload = {}) {
       projectDir,
       sync,
       dryRun,
-      expectedPreview: !dryRun ? payload.preview.trim() : null,
+      expectedPreview,
       home,
     });
   } catch (err) {
@@ -1555,9 +1553,7 @@ export function importProfileApi(payload = {}) {
   const { agents, projectDir } = normalizeExternalApiScope(payload ?? {});
   const dryRun = Boolean(payload?.dryRun);
   const strict = Boolean(payload?.strict);
-  if (!dryRun && (!payload?.preview || typeof payload.preview !== "string" || !payload.preview.trim())) {
-    throw httpError(400, "缺少预览摘要 preview，请先执行清单预检预览", "bad_request");
-  }
+  const expectedPreview = dryRun ? null : requirePreview(payload?.preview, "缺少预览摘要 preview，请先执行清单预检预览");
   const home = userHome();
 
   let res;
@@ -1569,7 +1565,7 @@ export function importProfileApi(payload = {}) {
       installMode: payload?.installMode,
       dryRun,
       strict,
-      expectedPreview: !dryRun ? payload.preview.trim() : null,
+      expectedPreview,
       home,
     });
   } catch (err) {

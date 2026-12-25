@@ -53,3 +53,25 @@ _Avoid_: 界面反馈（可能是假成功）
 **golden 确认（Golden Confirmation）**:
 golden 基准的合法性来源：首跑输出须经用户确认才成为后续回归基准，「金」来自点头而非首跑本身。
 _Avoid_: 首跑即基准
+
+### 技能安装器与工作台
+
+**目标范围（Target Scope）**:
+安装或卸载操作解析后得到的物理去重目标目录集合，由 `scripts/agent-registry.mjs` 的 `resolveTargetScope` 统一计算，覆盖 `--agents`、`--target`（含 `both`、`all`、历史别名与自定义路径）与 `--project`。
+_Avoid_: 目标列表、安装路径集
+
+**受管条目（Managed Entry）**:
+由本安装器持有归属权的宿主技能条目，包括指向仓库 `skills/` 或共享副本的受管联接（`linked-repo`、`linked-canonical`、`broken-managed-link`），以及带有效 `.skill-receipt.json` 回执的副本。安全移除与归档由 `scripts/skill-removal.mjs` 统一编排。
+_Avoid_: 已装技能（含外来未接管目录，边界不清）
+
+**联接读者（Fan-out Reader / Fan-out Link）**:
+指向共享目录 `~/.agents/skills/<技能>` 的宿主目录联接。移除共享副本前，安装器在共享目录锁内将联接读者提升为独立副本或仓库联接；归档共享副本时拒绝操作以避免分叉本地编辑。
+_Avoid_: 子链接、软链副本
+
+**预览摘要（Preview Digest）**:
+提交前对目标目录物理身份、槽位状态、联接读者与待写入内容计算的确定性摘要，由 `scripts/skill-confirmation.mjs` 统一生成与核验。提交前失配返回 HTTP 409 与统一错误码 `preview_changed` 且零写入。
+_Avoid_: 确认 token、conflict（仅用于体检阻断或锁冲突，不用于预览过期）
+
+**外部技能源（External Skill Source）**:
+独立于本仓 `skills/` 的第三方技能来源（Git 远端、本机目录、`.zip`/`.skill` 归档），登记于 `~/.parking-agents/sources.json`。其已解析技能构造、已登记物化与登记合并由 `scripts/skill-external-sources.mjs` 统一负责。
+_Avoid_: 外部包、第三方仓库（与 `skills/third-party/` 仓内二开目录混淆）

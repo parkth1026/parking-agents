@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
+import { fileId, normalizePathForCompare, physicalPath } from "./skill-paths.mjs";
 
 export function userHome(env = process.env, platform = process.platform) {
   if (env === process.env) return process.env.PARKING_AGENTS_HOME || homedir();
@@ -199,6 +200,7 @@ export const SKILL_LOCATIONS = [
   },
   {
     id: "antigravity",
+    aliases: ["gemini"],
     label: "~/.gemini/config/skills",
     shortLabel: "Antigravity",
     defaultSegments: [".gemini", "config", "skills"],
@@ -1031,8 +1033,14 @@ function buildReadersIndex(locById) {
   return byKey;
 }
 
-function upsertUniqueLocation(byKey, info, demandedByAgentId = null) {
-  let entry = byKey.get(info.normalizedKey);
+function physicalLocationKey(path) {
+  const id = fileId(path);
+  return id ? `id:${id}` : `path:${normalizePathForCompare(physicalPath(path))}`;
+}
+
+function upsertUniqueLocation(byKey, info, demandedByAgentId = null, byPhysKey = null) {
+  const physKey = byPhysKey ? physicalLocationKey(info.path) : null;
+  let entry = byKey.get(info.normalizedKey) ?? (physKey ? byPhysKey.get(physKey) : undefined);
   if (!entry) {
     entry = {
       key: info.normalizedKey,
@@ -1044,13 +1052,28 @@ function upsertUniqueLocation(byKey, info, demandedByAgentId = null) {
       ...(demandedByAgentId !== null ? { demandedBy: [], readers: [] } : {}),
     };
     byKey.set(info.normalizedKey, entry);
+    if (physKey) byPhysKey.set(physKey, entry);
   } else {
-    if (!entry.locationIds.includes(info.id)) entry.locationIds.push(info.id);
+    if (info.shared && !entry.shared) {
+      byKey.delete(entry.key);
+      entry.key = info.normalizedKey;
+      entry.path = info.path;
+      entry.display = info.display;
+      entry.shared = true;
+      if (!entry.locationIds.includes(info.id)) entry.locationIds.unshift(info.id);
+      byKey.set(entry.key, entry);
+    } else {
+      if (!entry.locationIds.includes(info.id)) entry.locationIds.push(info.id);
+      if (info.shared) entry.shared = true;
+    }
     if (!entry.viaEnv && info.viaEnv) entry.viaEnv = info.viaEnv;
-    if (info.shared) entry.shared = true;
+    if (physKey && !byPhysKey.has(physKey)) byPhysKey.set(physKey, entry);
   }
-  if (demandedByAgentId && !entry.demandedBy.includes(demandedByAgentId)) {
-    entry.demandedBy.push(demandedByAgentId);
+  if (demandedByAgentId) {
+    if (!entry.demandedBy) entry.demandedBy = [];
+    if (!entry.demandedBy.includes(demandedByAgentId)) {
+      entry.demandedBy.push(demandedByAgentId);
+    }
   }
   return entry;
 }
@@ -1075,6 +1098,7 @@ export function deriveWriteTargets(agentIds, homeOrOptions, maybeOptions) {
   const locById = resolveAllLocationsMap(ctx.home, ctx);
   const readersByKey = buildReadersIndex(locById);
   const byKey = new Map();
+  const byPhysKey = ctx.platform === process.platform ? new Map() : null;
 
   for (const rawId of agentIds) {
     if (typeof rawId !== "string" || !rawId.trim()) {
@@ -1087,7 +1111,7 @@ export function deriveWriteTargets(agentIds, homeOrOptions, maybeOptions) {
     const targetLocId = agent.writeMode === "shared" ? "shared" : agent.ownLocationId;
     const info = locById.get(targetLocId);
     if (!info) continue;
-    upsertUniqueLocation(byKey, info, agent.id);
+    upsertUniqueLocation(byKey, info, agent.id, byPhysKey);
   }
 
   const targets = [...byKey.values()];
@@ -1129,10 +1153,221 @@ export function detectDuplicateReadRisks(targets, agentIds, homeOrOptions, maybe
 export function resolveAllUniqueLocations(homeOrOptions, maybeOptions) {
   const ctx = resolveContext(homeOrOptions, maybeOptions);
   const byKey = new Map();
+  const byPhysKey = ctx.platform === process.platform ? new Map() : null;
   for (const loc of SKILL_LOCATIONS) {
-    upsertUniqueLocation(byKey, resolveLocationInfo(loc, ctx.home, ctx));
+    upsertUniqueLocation(byKey, resolveLocationInfo(loc, ctx.home, ctx), null, byPhysKey);
   }
   return [...byKey.values()];
+}
+
+const LEGACY_ALL_INSTALL_IDS = ["shared", "claude", "workbuddy", "antigravity"];
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400, code: "bad_request", scopeError: true });
+}
+
+function projectScopeTarget({ key, locationIds, path, display, viaEnv, shared }) {
+  return { key, locationIds, path, display, viaEnv, shared };
+}
+
+function dedupeLocationIds(ids, home, ctx) {
+  const byKey = new Map();
+  const byPhysKey = ctx.platform === process.platform ? new Map() : null;
+  for (const id of ids) {
+    upsertUniqueLocation(byKey, resolveLocationInfo(id, home, ctx), null, byPhysKey);
+  }
+  return [...byKey.values()].map(projectScopeTarget);
+}
+
+export function isCustomPathTarget(val) {
+  if (typeof val !== "string" || !val) return false;
+  return isAnyAbsolute(stripWinDevicePrefix(val)) || val.includes("/") || val.includes("\\") || val.startsWith(".");
+}
+
+export function formatLegacyTargetLabel(loc, requested = null) {
+  if (requested && requested !== "both" && requested !== "all" && findSkillLocation(requested)) {
+    return requested;
+  }
+  const primaryId = loc?.locationIds?.[0];
+  if (!primaryId) return loc?.path ?? "";
+  return findSkillLocation(primaryId)?.cliTarget ?? primaryId;
+}
+
+export function resolveTargetScope({
+  agents = null,
+  target = null,
+  projectDir = null,
+  mode = "install",
+  defaultStrategy = "agents",
+  home = undefined,
+  cwd = process.cwd(),
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  const scopeFlags = [agents !== null, target !== null, projectDir !== null].filter(Boolean).length;
+  if (scopeFlags > 1) {
+    throw badRequest("--agents、--target 与 --project 不能同时使用");
+  }
+
+  const ctx = resolveContext({ home, platform, env });
+
+  if (projectDir !== null) {
+    const projectOps = pathOpsFor(ctx.platform, isWinStylePath(projectDir) ? projectDir : cwd);
+    const absProject = projectOps.resolve(cwd, projectDir);
+    const skillsPath = pathOpsFor(ctx.platform, absProject).join(absProject, ".agents", "skills");
+    return {
+      scope: "project",
+      projectDir: absProject,
+      agents: null,
+      targets: [
+        {
+          key: normalizeLocationKey(skillsPath, ctx.platform),
+          locationIds: ["project"],
+          path: skillsPath,
+          display: `${displayHomePath(absProject, ctx.home)}/.agents/skills`,
+          viaEnv: null,
+          shared: false,
+        },
+      ],
+    };
+  }
+
+  if (target !== null) {
+    if (target === "both") {
+      return {
+        scope: "global",
+        projectDir: null,
+        agents: null,
+        targets: dedupeLocationIds(["shared", "claude"], ctx.home, ctx),
+      };
+    }
+
+    if (target === "all") {
+      if (mode === "install") {
+        return {
+          scope: "global",
+          projectDir: null,
+          agents: null,
+          targets: dedupeLocationIds(LEGACY_ALL_INSTALL_IDS, ctx.home, ctx),
+        };
+      }
+      if (mode === "uninstall") {
+        const baseKeys = new Set([
+          resolveLocationInfo("shared", ctx.home, ctx).normalizedKey,
+          resolveLocationInfo("claude", ctx.home, ctx).normalizedKey,
+        ]);
+        const targets = resolveAllUniqueLocations(ctx.home, ctx)
+          .filter((loc) => baseKeys.has(loc.key) || existsSync(loc.path))
+          .map(projectScopeTarget);
+        return { scope: "global", projectDir: null, agents: null, targets };
+      }
+      throw badRequest(`非法 mode '${mode}'（可选: install, uninstall）`);
+    }
+
+    const loc = findSkillLocation(target);
+    if (loc) {
+      const info = resolveLocationInfo(loc, ctx.home, ctx);
+      return {
+        scope: "global",
+        projectDir: null,
+        agents: null,
+        targets: [
+          {
+            key: info.normalizedKey,
+            locationIds: [info.id],
+            path: info.path,
+            display: info.display,
+            viaEnv: info.viaEnv,
+            shared: info.shared,
+          },
+        ],
+      };
+    }
+
+    if (isCustomPathTarget(target)) {
+      const ops = pathOpsFor(ctx.platform, isWinStylePath(target) ? target : cwd);
+      const abs = ops.resolve(cwd, target);
+      return {
+        scope: "global",
+        projectDir: null,
+        agents: null,
+        targets: [
+          {
+            key: normalizeLocationKey(abs, ctx.platform),
+            locationIds: [],
+            path: abs,
+            display: displayHomePath(abs, ctx.home),
+            viaEnv: null,
+            shared: false,
+          },
+        ],
+      };
+    }
+
+    const validIds = [
+      "agents",
+      "claude",
+      "workbuddy",
+      "gemini",
+      "both",
+      "all",
+      ...SKILL_LOCATIONS.map((l) => l.id),
+    ];
+    throw badRequest(`非法 --target '${target}'（可选: ${[...new Set(validIds)].join(", ")} 或目录路径）`);
+  }
+
+  if (agents !== null) {
+    if (!Array.isArray(agents)) {
+      throw badRequest("agents 必须是数组");
+    }
+    for (const id of agents) {
+      if (typeof id !== "string" || !findAgent(id)) {
+        throw badRequest(`未知 Agent '${id}'`);
+      }
+    }
+    const derived = deriveWriteTargets(agents, ctx.home, ctx);
+    return {
+      scope: "global",
+      projectDir: null,
+      agents: [...agents],
+      targets: derived.map(projectScopeTarget),
+    };
+  }
+
+  if (defaultStrategy === "legacy-install") {
+    const ids = ["shared", "claude"];
+    if (existsSync(resolveLocationPath("workbuddy", ctx.home, ctx))) ids.push("workbuddy");
+    return {
+      scope: "global",
+      projectDir: null,
+      agents: null,
+      targets: dedupeLocationIds(ids, ctx.home, ctx),
+    };
+  }
+
+  if (defaultStrategy === "uninstall-all") {
+    return resolveTargetScope({
+      target: "all",
+      mode: "uninstall",
+      home: ctx.home,
+      cwd,
+      platform: ctx.platform,
+      env: ctx.env,
+    });
+  }
+
+  if (defaultStrategy === "agents") {
+    const effectiveAgents = resolveDefaultAgentIds(ctx.home, ctx);
+    const derived = deriveWriteTargets(effectiveAgents, ctx.home, ctx);
+    return {
+      scope: "global",
+      projectDir: null,
+      agents: effectiveAgents,
+      targets: derived.map(projectScopeTarget),
+    };
+  }
+
+  throw badRequest(`非法 defaultStrategy '${defaultStrategy}'`);
 }
 
 export function cliLocatorPath(home = userHome(), platform = process.platform) {

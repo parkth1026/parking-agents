@@ -1361,13 +1361,47 @@ test("Issue #272 Web API: /api/sources preview, add (409 collision block), updat
         assert.match(readFileSync(sharedSkillMd, "utf8"), /v2 COMMIT2/);
         assert.match(readFileSync(claudeSkillMd, "utf8"), /CLAUDE LOCAL EDIT/);
 
-        // 5. POST /api/sources/remove with uninstall=true cleans shared copy, protects claude copy, removes source
-        const remRes = await rawHttp({
+        // 5. POST /api/sources/remove requires preview (400 if omitted, 409 preview_changed on drift), then dryRun -> confirm cleans shared copy, protects claude copy, removes source
+        const noPrevRemRes = await rawHttp({
           port,
           method: "POST",
           path: "/api/sources/remove",
           headers: jsonHeaders,
           body: JSON.stringify({ sourceId, uninstall: true }),
+        });
+        assert.equal(noPrevRemRes.status, 400, noPrevRemRes.body);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-web-skill")), true);
+
+        const dryRemRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/remove",
+          headers: jsonHeaders,
+          body: JSON.stringify({ sourceId, uninstall: true, dryRun: true }),
+        });
+        assert.equal(dryRemRes.status, 200, dryRemRes.body);
+        const dryRemJson = JSON.parse(dryRemRes.body);
+        assert.equal(dryRemJson.dryRun, true);
+        assert.match(String(dryRemJson.preview ?? ""), /^sha256:[0-9a-f]{64}$/);
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-web-skill")), true, "dryRun remove must not delete copies");
+
+        const staleRemRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/remove",
+          headers: jsonHeaders,
+          body: JSON.stringify({ sourceId, uninstall: true, dryRun: false, preview: `sha256:${"0".repeat(64)}` }),
+        });
+        assert.equal(staleRemRes.status, 409, staleRemRes.body);
+        assert.equal(JSON.parse(staleRemRes.body).code, "preview_changed");
+        assert.equal(existsSync(join(home, ".agents", "skills", "ext-web-skill")), true, "stale remove preview must perform 0 writes");
+
+        const remRes = await rawHttp({
+          port,
+          method: "POST",
+          path: "/api/sources/remove",
+          headers: jsonHeaders,
+          body: JSON.stringify({ sourceId, uninstall: true, dryRun: false, preview: dryRemJson.preview }),
         });
         assert.equal(remRes.status, 200, remRes.body);
         assert.equal(existsSync(join(home, ".agents", "skills", "ext-web-skill")), false);
@@ -1721,6 +1755,7 @@ test("Codex #4 regression: Web API mutations (/api/sources/add, /api/foreign/rem
           }),
         });
         assert.equal(staleSrcAdd.status, 409, staleSrcAdd.body);
+        assert.equal(JSON.parse(staleSrcAdd.body).code, "preview_changed");
         assert.equal(existsSync(join(home, ".agents", "skills", "ext-toctou")), false, "409 TOCTOU block must perform 0 target writes");
         assert.equal(existsSync(join(home, ".parking-agents", "sources.json")), false, "409 TOCTOU block must not register source");
 
@@ -1836,6 +1871,7 @@ test("Codex #4 regression: Web API mutations (/api/sources/add, /api/foreign/rem
           }),
         });
         assert.equal(stalePreset.status, 409, stalePreset.body);
+        assert.equal(JSON.parse(stalePreset.body).code, "preview_changed");
         rmSync(join(home, ".agents", "skills", "gh"), { recursive: true, force: true });
 
         // 4. POST /api/profile/import (dryRun: false): requires preview (400 if omitted, 409 on target drift)
@@ -1884,6 +1920,7 @@ test("Codex #4 regression: Web API mutations (/api/sources/add, /api/foreign/rem
           }),
         });
         assert.equal(staleImp.status, 409, staleImp.body);
+        assert.equal(JSON.parse(staleImp.body).code, "preview_changed");
       },
     );
   } finally {
@@ -2258,4 +2295,141 @@ test("install modes over HTTP: plan, stale mode 409, link rows, duplicate links,
       await new Promise((r) => srv.server.close(r));
     }
   });
+});
+
+test("copy actions over HTTP: archive rejects fan-out readers with 409, uninstall maps live lock to 409 and promotes fan-out readers", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sm-copy-removal-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await withEnv({ PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(home, "backups"), CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined }, async () => {
+    const srv = await startServer({ port: 0, open: false });
+    try {
+      const call = async (path, body) => {
+        const res = await rawHttp({
+          port: srv.port, path, method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+          headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+        });
+        return { status: res.status, body: JSON.parse(res.body) };
+      };
+
+      const name = "local-fanout";
+      const shared = join(home, ".agents/skills");
+      const claude = join(home, ".claude/skills");
+      mkdirSync(join(shared, name), { recursive: true });
+      mkdirSync(claude, { recursive: true });
+      const origSkillMd = `---\nname: ${name}\ndescription: local adopted skill\n---\n# ${name}\n`;
+      writeFileSync(join(shared, name, "SKILL.md"), origSkillMd);
+
+      const inspected = await call(`/api/foreign/inspect?locationId=shared&name=${name}`);
+      assert.equal(inspected.status, 200);
+      const adopted = await call("/api/foreign/adopt", { locationId: "shared", name, preview: inspected.body.preview });
+      assert.equal(adopted.status, 200);
+
+      symlinkSync(join(shared, name), join(claude, name), process.platform === "win32" ? "junction" : "dir");
+      const copyRow = async (id) => (await call("/api/state")).body.locations.find((l) => l.id === id).copies.find((c) => c.name === name);
+
+      // Local edit on shared copy with fan-out reader: archive must reject with 409 and keep both entries intact.
+      writeFileSync(join(shared, name, "SKILL.md"), origSkillMd + "\n<!-- local edit -->\n");
+      const editedRow = await copyRow("shared");
+      const archived = await call("/api/copy/action", {
+        locationId: "shared", name, action: "archive", confirm: name, preview: editedRow.preview,
+      });
+      assert.deepEqual([archived.status, archived.body.code], [409, "conflict"]);
+      assert.match(archived.body.error ?? archived.body.message ?? "", /仍联接此共享副本，请先移除这些联接/);
+      assert.ok(existsSync(join(shared, name, "SKILL.md")));
+      assert.ok(lstatSync(join(claude, name)).isSymbolicLink());
+
+      // Revert edit so copy is clean and uninstallable; live lock on shared must return 409 (not 500).
+      writeFileSync(join(shared, name, "SKILL.md"), origSkillMd);
+      const cleanRow = await copyRow("shared");
+      const lockDir = join(shared, ".skill-install", "lock");
+      mkdirSync(lockDir, { recursive: true });
+      writeFileSync(join(lockDir, `${process.pid}-http-12345678`), "");
+      try {
+        const locked = await call("/api/copy/action", {
+          locationId: "shared", name, action: "uninstall", preview: cleanRow.preview,
+        });
+        assert.deepEqual([locked.status, locked.body.code], [409, "conflict"]);
+        assert.ok(existsSync(join(shared, name, ".skill-receipt.json")));
+        assert.ok(lstatSync(join(claude, name)).isSymbolicLink());
+      } finally {
+        rmSync(lockDir, { recursive: true, force: true });
+      }
+
+      // Without lock, uninstall succeeds and promotes claude's fan-out link to an independent copy.
+      const uninstalled = await call("/api/copy/action", {
+        locationId: "shared", name, action: "uninstall", preview: cleanRow.preview,
+      });
+      assert.equal(uninstalled.status, 200, JSON.stringify(uninstalled.body));
+      assert.equal(existsSync(join(shared, name)), false);
+      assert.equal(lstatSync(join(claude, name)).isSymbolicLink(), false);
+      assert.ok(existsSync(join(claude, name, ".skill-receipt.json")));
+    } finally {
+      await new Promise((r) => srv.server.close(r));
+    }
+  });
+});
+
+test("POST /api/sources/remove: live lock failure keeps source registered and skips external-remove history entry", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sm-src-remove-lock-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await withEnv(
+    { PARKING_AGENTS_HOME: home, PARKING_AGENTS_BACKUP_DIR: join(home, "backups"), CODEX_HOME: undefined, CLAUDE_CONFIG_DIR: undefined },
+    async () => {
+      const srv = await startServer({ port: 0, open: false });
+      try {
+        const call = async (path, body) => {
+          const res = await rawHttp({
+            port: srv.port, path, method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+            headers: { host: `127.0.0.1:${srv.port}`, "x-session-token": srv.token, "content-type": "application/json" },
+          });
+          return { status: res.status, body: JSON.parse(res.body) };
+        };
+
+        const srcDir = join(home, "ext-src");
+        mkdirSync(srcDir, { recursive: true });
+        writeFileSync(join(srcDir, "SKILL.md"), "---\nname: lock-ext\ndescription: lock test skill\n---\n# lock-ext\n");
+
+        const prevAdd = await call("/api/sources/preview", { source: srcDir, agentIds: ["codex"] });
+        assert.equal(prevAdd.status, 200, JSON.stringify(prevAdd.body));
+        const added = await call("/api/sources/add", { source: srcDir, agentIds: ["codex"], preview: prevAdd.body.preview });
+        assert.equal(added.status, 200, JSON.stringify(added.body));
+        const sourceId = added.body.source.id;
+
+        const prevRm = await call("/api/sources/remove", { sourceId, uninstall: true, dryRun: true });
+        assert.equal(prevRm.status, 200, JSON.stringify(prevRm.body));
+
+        const shared = join(home, ".agents", "skills");
+        const lockDir = join(shared, ".skill-install", "lock");
+        mkdirSync(lockDir, { recursive: true });
+        writeFileSync(join(lockDir, `${process.pid}-src-rm-lock`), "");
+        try {
+          const failedRm = await call("/api/sources/remove", {
+            sourceId,
+            uninstall: true,
+            dryRun: false,
+            preview: prevRm.body.preview,
+          });
+          assert.equal(failedRm.status, 200, JSON.stringify(failedRm.body));
+          assert.equal(failedRm.body.ok, false);
+          assert.equal(failedRm.body.historyEntry, null, "failed source removal must not append history");
+        } finally {
+          rmSync(lockDir, { recursive: true, force: true });
+        }
+
+        const state = await call("/api/state");
+        assert.equal(state.status, 200);
+        assert.ok(
+          state.body.externalSources.some((s) => s.id === sourceId),
+          "source must stay registered when removal failed",
+        );
+        assert.equal(
+          state.body.history.some((h) => h.verb === "external-remove"),
+          false,
+          "history must not record external-remove when res.ok is false",
+        );
+      } finally {
+        await new Promise((r) => srv.server.close(r));
+      }
+    },
+  );
 });

@@ -424,6 +424,11 @@ test("Issue #272: 添加外部技能抽屉执行安装前静态体检预览、�
     expect(existsSync(helper)).toBe(false);
     expect(readFileSync(join(installed, "v3.txt"), "utf8")).toBe("v3");
     await extSection.getByRole("button", { name: "移除" }).click();
+    const removePreview = extSection.getByRole("region", { name: "移除预览" });
+    await expect(removePreview).toBeVisible();
+    await expect(removePreview).toContainText("ext-e2e-demo");
+    expect(existsSync(join(home, ".agents", "skills", "ext-e2e-demo"))).toBe(true);
+    await removePreview.getByRole("button", { name: "确认移除" }).click();
     await expect(page.getByText(/已移除外部源登记/)).toBeVisible();
     expect(existsSync(join(home, ".agents", "skills", "ext-e2e-demo"))).toBe(false);
   } finally {

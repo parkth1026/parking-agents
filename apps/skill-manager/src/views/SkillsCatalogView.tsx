@@ -19,7 +19,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { api } from "~/api";
+import { STALE_PREVIEW_NOTICE, api, isStalePreviewApiError } from "~/api";
 import { LocalPath, joinNativePath } from "~/components/LocalPath";
 import { SkillIcon, SkillStatusBadges, SuiteIcon, ToneBadge } from "~/components/SkillIcons";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
@@ -61,6 +61,7 @@ import type {
   CatalogDelegatedItem,
   CatalogSuite,
   ExternalSourceRecord,
+  ExternalSourceRemoveResponse,
   ExternalSourceUpdateResponse,
   PlanRequestState,
   PlanVerb,
@@ -878,6 +879,7 @@ export function SkillsCatalogView({
   const [expandedCatIds, setExpandedCatIds] = useState<Set<string>>(() => new Set());
   const [busySourceKey, setBusySourceKey] = useState<string | null>(null);
   const [updatePlan, setUpdatePlan] = useState<ExternalSourceUpdateResponse | null>(null);
+  const [removePlan, setRemovePlan] = useState<ExternalSourceRemoveResponse | null>(null);
   const [sourceNotice, setSourceNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
   const [presetNotice, setPresetNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
@@ -1107,6 +1109,7 @@ export function SkillsCatalogView({
     setBusySourceKey("update:" + sourceId);
     setSourceNotice(null);
     setUpdatePlan(null);
+    setRemovePlan(null);
     try {
       const res = await api.updateExternalSources({ sourceId, dryRun: !preview, preview });
       if (res.dryRun) {
@@ -1114,13 +1117,25 @@ export function SkillsCatalogView({
         return;
       }
       const protectedCount = res.sources.flatMap(s => s.targets).reduce((n, t) => n + t.skippedConflict.length, 0);
-      setSourceNotice({
-        tone: res.ok ? "info" : "error",
-        text: (res.ok ? "" : "部分检查失败。") + "已更新 " + res.summary.completed + " 处，暂缓 " + res.summary.heldBack + " 处，保护跳过 " + protectedCount + " 处。",
-      });
+      if (res.registryConflict) {
+        setSourceNotice({
+          tone: "error",
+          text: `${res.registryConflict}（已更新 ${res.summary.completed} 处，暂缓 ${res.summary.heldBack} 处，保护跳过 ${protectedCount} 处。）`,
+        });
+      } else {
+        setSourceNotice({
+          tone: res.ok ? "info" : "error",
+          text: (res.ok ? "" : "部分检查失败。") + "已更新 " + res.summary.completed + " 处，暂缓 " + res.summary.heldBack + " 处，保护跳过 " + protectedCount + " 处。",
+        });
+      }
       await onRefresh();
     } catch (err) {
-      setSourceNotice({ tone: "error", text: (err as Error).message });
+      if (isStalePreviewApiError(err)) {
+        setUpdatePlan(null);
+        setSourceNotice({ tone: "error", text: STALE_PREVIEW_NOTICE });
+      } else {
+        setSourceNotice({ tone: "error", text: (err as Error).message });
+      }
     } finally {
       setBusySourceKey(null);
     }
@@ -1129,17 +1144,56 @@ export function SkillsCatalogView({
   const handleRemoveExternalSource = async (src: ExternalSourceRecord, uninstall: boolean) => {
     setBusySourceKey(`remove:${src.id}`);
     setSourceNotice(null);
+    setUpdatePlan(null);
+    setRemovePlan(null);
     try {
-      const res = await api.removeExternalSource({ sourceId: src.id, uninstall });
+      const res = await api.removeExternalSource({ sourceId: src.id, uninstall, dryRun: true });
+      setRemovePlan(res);
+    } catch (err) {
+      setSourceNotice({ tone: "error", text: (err as Error).message });
+    } finally {
+      setBusySourceKey(null);
+    }
+  };
+
+  const handleConfirmRemoveExternalSource = async () => {
+    if (!removePlan?.preview) return;
+    const plan = removePlan;
+    setBusySourceKey(`remove:${plan.removedSource.id}`);
+    setSourceNotice(null);
+    try {
+      const res = await api.removeExternalSource({
+        sourceId: plan.removedSource.id,
+        uninstall: plan.uninstall,
+        dryRun: false,
+        preview: plan.preview,
+      });
+      setRemovePlan(null);
+      if (!res.ok) {
+        const errors = res.targets
+          .filter((t) => !t.ok && t.error)
+          .map((t) => `${t.display}: ${t.error}`);
+        setSourceNotice({
+          tone: "error",
+          text: `外部源 ${res.removedSource.label} 移除未完成，登记已保留${errors.length > 0 ? `：${errors.join("；")}` : "。"}`,
+        });
+        await onRefresh();
+        return;
+      }
       const removedCount = res.targets.reduce((acc, t) => acc + t.removed.length, 0);
       const protectedCount = res.targets.reduce((acc, t) => acc + t.skippedConflict.length, 0);
       setSourceNotice({
         tone: "info",
-        text: `已移除外部源登记 ${src.label}${uninstall ? `（卸载 ${removedCount} 处未修改副本${protectedCount > 0 ? `，保留 ${protectedCount} 处含本地修改副本` : ""}）` : ""}。`,
+        text: `已移除外部源登记 ${res.removedSource.label}${res.uninstall ? `（卸载 ${removedCount} 处未修改副本${protectedCount > 0 ? `，保留 ${protectedCount} 处含本地修改副本` : ""}）` : ""}。`,
       });
       await onRefresh();
     } catch (err) {
-      setSourceNotice({ tone: "error", text: (err as Error).message });
+      if (isStalePreviewApiError(err)) {
+        setRemovePlan(null);
+        setSourceNotice({ tone: "error", text: STALE_PREVIEW_NOTICE });
+      } else {
+        setSourceNotice({ tone: "error", text: (err as Error).message });
+      }
     } finally {
       setBusySourceKey(null);
     }
@@ -1907,6 +1961,55 @@ export function SkillsCatalogView({
                 </div>
               </section>
             ))}
+
+            {removePlan && (
+              <section aria-label="移除预览" className="mb-3 rounded-xl border border-[#e5a4a0] bg-white p-4 text-sm space-y-2">
+                <h3 className="font-semibold text-[#1a1918]">
+                  {removePlan.removedSource.label} · 确认解绑外部技能源
+                </h3>
+                <p className="text-xs text-[#57544f] break-all">
+                  将解绑来源 <code className="path">{removePlan.removedSource.id}</code>
+                  {removePlan.removedSource.skills.length > 0 && (
+                    <>（包含技能：{removePlan.removedSource.skills.join("、")}）</>
+                  )}
+                  {removePlan.uninstall ? "，并清理未修改的受管副本；含本地修改的副本将受保护保留。" : "，不删除已有安装副本。"}
+                </p>
+                {removePlan.targets.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">当前没有需要变更的受管副本，确认后仅解绑来源登记。</p>
+                ) : (
+                  removePlan.targets.map((t) => (
+                    <div key={t.key} className="text-xs space-y-1">
+                      <code className="path font-medium">{t.display}</code>
+                      {t.removed.length > 0 && <p>将移除：{t.removed.join("、")}</p>}
+                      {(t.materialized ?? []).map((m) => (
+                        <p key={`${m.path}:${m.name}`} className="text-[#57544f]">
+                          {m.display}/{m.name} 原联接到此共享副本，将转为独立安装
+                        </p>
+                      ))}
+                      {t.skipped.map((s) => (
+                        <p key={s.name} className="text-amber-800">
+                          {s.name} · 保护跳过 · {copyLabels[s.reason] ?? s.reason}
+                        </p>
+                      ))}
+                    </div>
+                  ))
+                )}
+                <div className="flex gap-2">
+                  <Button size="xs" variant="outline" disabled={!!busySourceKey} onClick={() => setRemovePlan(null)}>
+                    取消
+                  </Button>
+                  <Button
+                    size="xs"
+                    className="bg-[#b42318] hover:bg-[#912018] text-white"
+                    disabled={!!busySourceKey || !removePlan.preview}
+                    onClick={() => void handleConfirmRemoveExternalSource()}
+                  >
+                    {busySourceKey === `remove:${removePlan.removedSource.id}` ? <Spinner className="size-3" /> : null}
+                    确认移除
+                  </Button>
+                </div>
+              </section>
+            )}
 
             {sourceNotice && (
               <Alert variant={sourceNotice.tone} className="mb-3">

@@ -30,21 +30,28 @@ import {
   recordCliLocator,
   resolveAllUniqueLocations,
   resolveLocationPath,
+  resolveTargetScope,
   userHome,
 } from "./agent-registry.mjs";
 import {
-  classifyExternalSourceInput,
-  computeOperationPreviewDigest,
+  assertExpectedPreview,
+  computePreviewDigest,
   computeTargetSlotDigest,
+  pinTargetDirectories,
+  summarizeTargetRows,
+} from "./skill-confirmation.mjs";
+import {
+  buildExternalResolvedSkill,
+  classifyExternalSourceInput,
   loadExternalSourcesRegistry,
-  resolveExternalWriteTargets,
   resolveVerifiedExternalSkillCommit,
-  saveExternalSourcesRegistry,
+  upsertExternalSourcesRegistry,
 } from "./skill-external-sources.mjs";
-import { describeReaders, describeTopology, findSharedReaders, installBatch, projectRowSet, resolveTopology, summarizeTargets } from "./skill-install-batch.mjs";
+import { describeTopology, installBatch, projectRowSet, resolveTopology } from "./skill-install-batch.mjs";
+import { describeReaders, findSharedReaders } from "./skill-removal.mjs";
 import { DEFAULT_INSTALL_MODE, INSTALL_MODES, assertInstallMode, inspectManagedLink } from "./skill-install-mode.mjs";
 import { normalizePathForCompare, samePhysicalPath } from "./skill-paths.mjs";
-import { inspect, readReceipt, scanTree } from "./skill-install-copy.mjs";
+import { inspect, readReceipt } from "./skill-install-copy.mjs";
 import { SETS, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
   isSafePresetSlug,
@@ -67,8 +74,6 @@ import { inspectExternalCandidates } from "./skill-static-doctor.mjs";
 import {
   Tier1IntegrityError,
   assertSafeRelPath,
-  computeCommitTreeDigests,
-  ensureBareRepo,
   extractTreeAtCommit,
   fetchCommit,
   fetchRef,
@@ -1070,7 +1075,7 @@ export function importProfile({
   // Step 1 & 2: Parse JSON + validate schema & path traversal BEFORE any fetch or disk write
   const parsed = parseAndValidateProfileDocument(rawInput, { repoRoot: wsRoot });
   const installMode = requestedMode ?? parsed.installMode ?? DEFAULT_INSTALL_MODE;
-  const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
+  const targetScope = resolveTargetScope({ agents, target, projectDir, mode: "install", home, cwd, platform });
 
   // Step 3: Validate built-in skills against repository & delegated list BEFORE any fetch or disk write
   const allRepoMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
@@ -1219,7 +1224,6 @@ export function importProfile({
         }
 
         const lockedFiles = Object.fromEntries(verified.files.map((f) => [f.path, f.sha256]));
-        const extSourceTag = `external:${classified.sourceId}/${sk.name}`;
 
         sourceCandidates.push({
           name: sk.name,
@@ -1236,18 +1240,17 @@ export function importProfile({
           files: lockedFiles,
         });
 
-        stagedExternalResolvedSkills.push({
-          name: sk.name,
-          tier: 1,
-          source: extSourceTag,
-          sourceRef: fetched.commit,
-          upstreamHash: fetched.commit,
-          rulesHash: null,
-          dir: candDir,
-          manifest: verified.files.map((f) => f.path),
-          expectedFiles: lockedFiles,
-          expectedArtifact: verified.artifact,
-        });
+        stagedExternalResolvedSkills.push(
+          buildExternalResolvedSkill({
+            name: sk.name,
+            sourceId: classified.sourceId,
+            dir: candDir,
+            sourceRef: fetched.commit,
+            files: lockedFiles,
+            artifact: verified.artifact,
+            manifest: verified.files.map((f) => f.path),
+          }),
+        );
       }
 
       const docReport = inspectExternalCandidates({
@@ -1305,6 +1308,7 @@ export function importProfile({
     };
     const stagedAll = [...selectedBuiltinEntries, ...stagedExternalResolvedSkills];
     const { topology } = resolveTopology({ ...batch, all: stagedAll, root: wsRoot });
+    const pins = pinTargetDirectories(topology.targets);
     const sharedPath = resolveLocationPath("shared", home);
     const targetDigests = [...topology.targets]
       .sort((a, b) => a.key.localeCompare(b.key))
@@ -1320,7 +1324,7 @@ export function importProfile({
     const existingTouchedPresetDigests = [...effectivePresets]
       .map((p) => [p.id, existingCustomPresetById.get(p.id) ?? null])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    const preview = computeOperationPreviewDigest([
+    const preview = computePreviewDigest([
       "profile-import",
       parsed.format,
       activeBuiltinSkills,
@@ -1341,9 +1345,7 @@ export function importProfile({
       describeTopology(topology),
     ]);
 
-    if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
-      throw profileError(409, "预览已变化，请重新预检后再确认", "conflict", { preview });
-    }
+    assertExpectedPreview(preview, expectedPreview, { extra: { preview } });
 
     if (doctor.blocked) {
       if (dryRun) {
@@ -1379,7 +1381,7 @@ export function importProfile({
 
     // Step 5: dryRun preview — zero writes to ~/.parking-agents or host target directories
     if (dryRun) {
-      const rowSets = installBatch({ ...batch, all: stagedAll, root: wsRoot, dryRun: true });
+      const rowSets = installBatch({ ...batch, all: stagedAll, root: wsRoot, dryRun: true, pins });
       const targetResults = rowSets.map(projectRowSet);
       const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
@@ -1397,7 +1399,7 @@ export function importProfile({
         externalSources: previewSources,
         presetsToImport: effectivePresets,
         doctor,
-        summary: summarizeTargets(targetResults),
+        summary: summarizeTargetRows(targetResults),
         targets: targetResults,
       };
     }
@@ -1424,33 +1426,14 @@ export function importProfile({
     }
 
     const batchAll = [...selectedBuiltinEntries, ...materializedExternalSkills];
-    const rowSets = installBatch({ ...batch, all: batchAll, root: wsRoot, dryRun: false });
+    const rowSets = installBatch({ ...batch, all: batchAll, root: wsRoot, dryRun: false, pins });
     const targetResults = rowSets.map(projectRowSet);
     const anyFailure = rowSets.some((rows) => rows.failures.length > 0 || rows.skippedSource.length > 0);
 
-    const held = new Set(targetResults.flatMap(row => row.heldBack));
+    const held = new Set(targetResults.flatMap((row) => row.heldBack));
     if (stagedSources.length > 0) {
-      const now = new Date().toISOString();
-      const reg = loadExternalSourcesRegistry({ home });
-      for (const s of stagedSources) {
-        const existingIdx = reg.sources.findIndex((r) => r.id === s.classified.sourceId);
-        const prev = existingIdx >= 0 ? reg.sources[existingIdx] : null;
-        const mergedSkillsMap = new Map((prev?.skills ?? []).map((k) => [k.name, k]));
-        const applied = s.skills.filter(sk => !held.has(sk.name));
-        if (!applied.length) continue;
-        for (const sk of applied) mergedSkillsMap.set(sk.name, sk);
-
-        const mergedTargetsMap = new Map((prev?.targets ?? []).map((t) => [t.key, t]));
-        for (const t of targetScope.targets) {
-          mergedTargetsMap.set(t.key, {
-            key: t.key,
-            path: t.path,
-            display: t.display,
-            locationIds: t.locationIds ?? [],
-          });
-        }
-
-        const record = {
+      upsertExternalSourcesRegistry(
+        stagedSources.map((s) => ({
           id: s.classified.sourceId,
           kind: "git",
           label: s.classified.label,
@@ -1458,17 +1441,14 @@ export function importProfile({
           url: s.url,
           ref: s.ref,
           commit: s.commit,
-          skills: [...mergedSkillsMap.values()],
+          skills: s.skills,
           scope: targetScope.scope,
-          projectDir: targetScope.projectDir ?? prev?.projectDir ?? null,
-          targets: [...mergedTargetsMap.values()],
-          addedAt: prev?.addedAt ?? now,
-          updatedAt: now,
-        };
-        if (existingIdx >= 0) reg.sources[existingIdx] = record;
-        else reg.sources.push(record);
-      }
-      saveExternalSourcesRegistry(reg, { home });
+          projectDir: targetScope.projectDir ?? null,
+          targets: targetScope.targets,
+          held,
+        })),
+        { home },
+      );
     }
 
     const presetsImported = [];
@@ -1501,7 +1481,7 @@ export function importProfile({
       builtinSkills: activeBuiltinSkills,
       skippedBuiltins,
       externalSources: previewSources,
-      summary: summarizeTargets(targetResults),
+      summary: summarizeTargetRows(targetResults),
       installedSkills: allSelectedNames.filter(name => !held.has(name)),
       presetsToImport: effectivePresets,
       presetsImported,

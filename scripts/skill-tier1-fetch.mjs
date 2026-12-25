@@ -647,6 +647,84 @@ function buildSourceKey({ sourceKey, sourceId, normalizedUrl, subdir, paths, ext
   return scopeDigest;
 }
 
+function toResolvedTier1Skill({
+  name,
+  category,
+  source,
+  sha,
+  tag,
+  rulesHash,
+  dir,
+  verified,
+  authoritativeFiles,
+  authoritativeArtifact,
+}) {
+  return {
+    name,
+    ...(category ? { category } : {}),
+    tier: 1,
+    source,
+    sourceRef: sha,
+    ...(tag ? { tag } : {}),
+    upstreamHash: sha,
+    rulesHash,
+    dir,
+    manifest: verified.files.map((f) => f.path),
+    expectedFiles: authoritativeFiles ?? Object.fromEntries(verified.files.map((f) => [f.path, f.sha256])),
+    expectedArtifact: authoritativeArtifact ?? verified.artifact,
+  };
+}
+
+function stageAndVerifyTree({
+  bareDir,
+  sha,
+  targetParent,
+  targetTreeDir,
+  subdir,
+  paths,
+  exclude,
+  extraFiles,
+  normalizeOpenaiYaml,
+  expectedFiles,
+  expectedArtifact,
+  requireSkillMd,
+}) {
+  mkdirSync(targetParent, { recursive: true });
+  const stagingDir = join(targetParent, `.staging-${sha.slice(0, 12)}-${randomToken()}`);
+  try {
+    const extractedDigests = extractTreeAtCommit({
+      bareDir,
+      commit: sha,
+      destDir: stagingDir,
+      subdir,
+      paths,
+      exclude,
+      extraFiles,
+      normalizeOpenaiYaml,
+    });
+    const authoritativeFiles = expectedFiles ?? extractedDigests.files;
+    const authoritativeArtifact = expectedArtifact ?? extractedDigests.artifact;
+    let verified = verifyCachedSkillTree(stagingDir, {
+      files: authoritativeFiles,
+      artifact: authoritativeArtifact,
+      requireSkillMd,
+    });
+    try {
+      renameSync(stagingDir, targetTreeDir);
+    } catch (err) {
+      if (!existsSync(targetTreeDir)) throw err;
+      verified = verifyCachedSkillTree(targetTreeDir, {
+        files: authoritativeFiles,
+        artifact: authoritativeArtifact,
+        requireSkillMd,
+      });
+    }
+    return { verified, authoritativeFiles, authoritativeArtifact };
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Pull commit SHA into bare cache, extract atomically into `<cacheRoot>/trees/<sourceKey>/<commit>`,
  * verify SHA-256 (both on fresh extraction AND when reusing an existing cached directory),
@@ -723,66 +801,44 @@ export function materializeTier1Skill(spec, { cacheRoot, home } = {}) {
     });
   } else {
     const { bareDir } = fetchCommit({ url: normalizedUrl, commit: sha, cacheRoot: root });
-    mkdirSync(sourceParent, { recursive: true });
-    const stagingDir = join(sourceParent, `.staging-${sha.slice(0, 12)}-${randomToken()}`);
-    try {
-      const extractedDigests = extractTreeAtCommit({
-        bareDir,
-        commit: sha,
-        destDir: stagingDir,
-        subdir,
-        paths,
-        exclude,
-        extraFiles,
-        normalizeOpenaiYaml,
-      });
-      authoritativeFiles = authoritativeFiles ?? extractedDigests.files;
-      authoritativeArtifact = authoritativeArtifact ?? extractedDigests.artifact;
-      verified = verifyCachedSkillTree(stagingDir, {
-        files: authoritativeFiles,
-        artifact: authoritativeArtifact,
-        requireSkillMd,
-      });
-      try {
-        renameSync(stagingDir, cachedTreeDir);
-      } catch (err) {
-        if (!existsSync(cachedTreeDir)) throw err;
-        verified = verifyCachedSkillTree(cachedTreeDir, {
-          files: authoritativeFiles,
-          artifact: authoritativeArtifact,
-          requireSkillMd,
-        });
-      }
-    } finally {
-      rmSync(stagingDir, { recursive: true, force: true });
-    }
+    ({ verified, authoritativeFiles, authoritativeArtifact } = stageAndVerifyTree({
+      bareDir,
+      sha,
+      targetParent: sourceParent,
+      targetTreeDir: cachedTreeDir,
+      subdir,
+      paths,
+      exclude,
+      extraFiles,
+      normalizeOpenaiYaml,
+      expectedFiles: authoritativeFiles,
+      expectedArtifact: authoritativeArtifact,
+      requireSkillMd,
+    }));
   }
 
-  const resolvedSource = source ?? `parking-agents:tier1/${sourceId}/${name}`;
-  const lockedFileMap =
-    authoritativeFiles ?? Object.fromEntries(verified.files.map((f) => [f.path, f.sha256]));
-
-  return {
+  return toResolvedTier1Skill({
     name,
-    ...(spec.category ? { category: spec.category } : {}),
-    tier: 1,
-    source: resolvedSource,
-    sourceRef: sha,
-    ...(tag ? { tag } : {}),
-    upstreamHash: sha,
+    category: spec.category,
+    source: source ?? `parking-agents:tier1/${sourceId}/${name}`,
+    sha,
+    tag,
     rulesHash,
     dir: cachedTreeDir,
-    manifest: verified.files.map((f) => f.path),
-    expectedFiles: lockedFileMap,
-    expectedArtifact: authoritativeArtifact ?? verified.artifact,
-  };
+    verified,
+    authoritativeFiles,
+    authoritativeArtifact,
+  });
 }
 
 /**
  * Resolve a Tier-1 skill strictly from existing local disk cache (`trees/` or local `bareDir` objects),
  * performing ZERO network fetches. Returns `null` if unavailable locally or corrupt.
  */
-export function resolveLocalCachedTier1Skill(spec, { cacheRoot, home } = {}) {
+export function resolveLocalCachedTier1Skill(
+  spec,
+  { cacheRoot, home, readOnly = false, extractCacheRoot = null } = {},
+) {
   try {
     if (!spec || typeof spec !== "object") return null;
     const {
@@ -817,60 +873,82 @@ export function resolveLocalCachedTier1Skill(spec, { cacheRoot, home } = {}) {
       paths,
       extraFiles,
     });
-    const cachedTreeDir = join(root, "trees", sourceKey, sha);
-    if (!existsSync(cachedTreeDir)) {
-      const bareDir = join(root, "git", `${sha256Hex(trimmedUrl)}.git`);
-      if (!existsSync(join(bareDir, "HEAD")) || !hasCommitLocally(bareDir, sha)) {
-        return null;
-      }
-      return materializeTier1Skill(
-        {
-          ...spec,
-          allowUnlocked: !expectedFiles && !expectedArtifact,
-        },
-        { cacheRoot: root, home },
-      );
-    }
-
-    let authoritativeFiles = expectedFiles;
-    let authoritativeArtifact = expectedArtifact;
-    if (!authoritativeFiles || authoritativeArtifact === null || authoritativeArtifact === undefined) {
-      const bareDir = join(root, "git", `${sha256Hex(trimmedUrl)}.git`);
-      if (!existsSync(join(bareDir, "HEAD")) || !hasCommitLocally(bareDir, sha)) {
-        return null;
-      }
-      const gitDigests = computeCommitTreeDigests({
-        bareDir,
-        commit: sha,
-        subdir,
-        paths,
-        exclude,
-        extraFiles,
-        normalizeOpenaiYaml,
+    const bareDir = join(root, "git", `${sha256Hex(trimmedUrl)}.git`);
+    const resolvedSource = source ?? `parking-agents:tier1/${sourceId}/${name}`;
+    const finish = (dir, verified, authoritativeFiles, authoritativeArtifact) =>
+      toResolvedTier1Skill({
+        name,
+        category: spec.category,
+        source: resolvedSource,
+        sha,
+        tag,
+        rulesHash,
+        dir,
+        verified,
+        authoritativeFiles,
+        authoritativeArtifact,
       });
-      authoritativeFiles = authoritativeFiles ?? gitDigests.files;
-      authoritativeArtifact = authoritativeArtifact ?? gitDigests.artifact;
+
+    const verifyExistingTree = (treeDir) => {
+      let authoritativeFiles = expectedFiles;
+      let authoritativeArtifact = expectedArtifact;
+      if (!authoritativeFiles || authoritativeArtifact === null || authoritativeArtifact === undefined) {
+        if (!existsSync(join(bareDir, "HEAD")) || !hasCommitLocally(bareDir, sha)) {
+          return null;
+        }
+        const gitDigests = computeCommitTreeDigests({
+          bareDir,
+          commit: sha,
+          subdir,
+          paths,
+          exclude,
+          extraFiles,
+          normalizeOpenaiYaml,
+        });
+        authoritativeFiles = authoritativeFiles ?? gitDigests.files;
+        authoritativeArtifact = authoritativeArtifact ?? gitDigests.artifact;
+      }
+
+      const verified = verifyCachedSkillTree(treeDir, {
+        files: authoritativeFiles,
+        artifact: authoritativeArtifact,
+        requireSkillMd,
+      });
+      return finish(treeDir, verified, authoritativeFiles, authoritativeArtifact);
+    };
+
+    const cachedTreeDir = join(root, "trees", sourceKey, sha);
+    if (existsSync(cachedTreeDir)) {
+      return verifyExistingTree(cachedTreeDir);
     }
 
-    const verified = verifyCachedSkillTree(cachedTreeDir, {
-      files: authoritativeFiles,
-      artifact: authoritativeArtifact,
+    if (readOnly && !extractCacheRoot) return null;
+    if (!existsSync(join(bareDir, "HEAD")) || !hasCommitLocally(bareDir, sha)) {
+      return null;
+    }
+
+    const targetRoot = extractCacheRoot ? resolveTier1CacheRoot({ cacheRoot: extractCacheRoot, home }) : root;
+    const targetSourceParent = join(targetRoot, "trees", sourceKey);
+    const targetTreeDir = join(targetSourceParent, sha);
+    if (existsSync(targetTreeDir)) {
+      return verifyExistingTree(targetTreeDir);
+    }
+
+    const { verified, authoritativeFiles, authoritativeArtifact } = stageAndVerifyTree({
+      bareDir,
+      sha,
+      targetParent: targetSourceParent,
+      targetTreeDir,
+      subdir,
+      paths,
+      exclude,
+      extraFiles,
+      normalizeOpenaiYaml,
+      expectedFiles,
+      expectedArtifact,
       requireSkillMd,
     });
-    return {
-      name,
-      ...(spec.category ? { category: spec.category } : {}),
-      tier: 1,
-      source: source ?? `parking-agents:tier1/${sourceId}/${name}`,
-      sourceRef: sha,
-      ...(tag ? { tag } : {}),
-      upstreamHash: sha,
-      rulesHash,
-      dir: cachedTreeDir,
-      manifest: verified.files.map((f) => f.path),
-      expectedFiles: authoritativeFiles,
-      expectedArtifact: authoritativeArtifact ?? verified.artifact,
-    };
+    return finish(targetTreeDir, verified, authoritativeFiles, authoritativeArtifact);
   } catch {
     return null;
   }

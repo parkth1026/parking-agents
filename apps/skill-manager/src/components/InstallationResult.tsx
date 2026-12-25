@@ -1,4 +1,4 @@
-import { ApiError } from "~/api";
+import { ApiError, STALE_PREVIEW_NOTICE, isStalePreviewApiError } from "~/api";
 import type { summarizeInstallation } from "~/catalog.mjs";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { copyLabels } from "~/model";
@@ -6,6 +6,9 @@ import { copyLabels } from "~/model";
 export type InstallationSummary = ReturnType<typeof summarizeInstallation>;
 
 export function confirmationError(error: unknown) {
+  if (isStalePreviewApiError(error)) {
+    return STALE_PREVIEW_NOTICE;
+  }
   const doctor = error instanceof ApiError ? error.doctor : undefined;
   const details = [
     (error as Error).message,

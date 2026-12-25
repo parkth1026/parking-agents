@@ -316,7 +316,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, platform
     return 0;
   }
   if (confirm !== confirmation) return fail("preview_changed", json);
-  if (report.preview && ["install", "add", "update", "preset.apply", "import"].includes(op)) {
+  if (report.preview && previewOperations.has(op) && op !== "adopt") {
     args.push("--expected-preview", report.preview);
   }
   const planned = report.details?.planned;

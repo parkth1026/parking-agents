@@ -1319,3 +1319,30 @@ test("#288 a missing publication file is a failure alongside a completed and a p
   assert.equal(readFileSync(join(foreign, "SKILL.md"), "utf8"), "keep");
   assert.ok(existsSync(join(home, ".agents/skills/ready/.skill-receipt.json")));
 });
+
+test("invalid --target / scope combinations exit with code 2 consistently across add, update, preset apply, import, and source remove", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pskills-bad-scope-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = makeIsolatedEnv(home);
+  const dummySrc = join(home, "local-src");
+  mkdirSync(dummySrc, { recursive: true });
+  writeFileSync(join(dummySrc, "SKILL.md"), "---\nname: dummy\ndescription: dummy\n---\n");
+  const dummyProfile = join(home, "profile.json");
+  writeFileSync(dummyProfile, JSON.stringify({ kind: "parking-skills-profile", schemaVersion: 1, builtinSkills: [], externalSources: [], presets: [] }));
+
+  for (const args of [
+    ["install", "--skills", "mindmap", "--target", "bogus"],
+    ["add", dummySrc, "--target", "bogus"],
+    ["add", dummySrc, "--agents", "codex", "--target", "claude"],
+    ["update", "--target", "bogus"],
+    ["preset", "apply", "friends-starter", "--target", "bogus"],
+    ["import", dummyProfile, "--target", "bogus"],
+    ["source", "remove", "nonexistent-id", "--target", "bogus"],
+  ]) {
+    const res = runPskills([...args, "--json"], { env });
+    assert.equal(res.status, 2, `expected exit 2 for ${args.join(" ")}, got ${res.status}: ${res.stdout}\n${res.stderr}`);
+    const body = JSON.parse(res.stdout);
+    assert.equal(body.ok, false);
+    assert.equal(body.code, "invalid_arguments");
+  }
+});

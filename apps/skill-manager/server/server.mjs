@@ -4,8 +4,7 @@
  *
  * 安全边界（可观察）：
  *   - 只绑定 127.0.0.1；Host 头必须是 127.0.0.1:<port> 或 localhost:<port>，否则 421。
- *   - 每次启动生成随机会话令牌；所有 /api/* 请求须携带 X-Session-Token（仅静态图标 GET /api/skill-icon
- *     额外允许由首页下发的同端口 HttpOnly; SameSite=Strict 会话 Cookie 以便原生 <img> 加载）。
+ *   - 每次启动生成随机会话令牌；所有 /api/* 请求须携带 X-Session-Token。
  */
 
 import { spawn } from "node:child_process";
@@ -280,7 +279,7 @@ export function createApp({ token, getPort }) {
       if (route === "POST /api/skills/plan") return sendJson(res, 200, planAgentSkills(await readBody(req)));
       if (route === "POST /api/skills/apply") {
         const body = await readBody(req);
-        if (body.dryRun !== true && !body.previews) return sendJson(res, 409, { error: "请先预览安装计划" });
+        if (body.dryRun !== true && !body.previews) return sendJson(res, 409, { error: "请先预览安装计划", code: "preview_changed" });
         return sendJson(res, 200, applyAgentSkills(body));
       }
       if (route === "POST /api/issues/fix") return sendJson(res, 200, fixDirectoryIssue(await readBody(req)));

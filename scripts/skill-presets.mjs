@@ -27,23 +27,27 @@ import {
   recordCliLocator,
   resolveAllUniqueLocations,
   resolveLocationInfo,
+  resolveTargetScope,
   userHome,
 } from "./agent-registry.mjs";
 import {
-  computeOperationPreviewDigest,
+  assertExpectedPreview,
+  computePreviewDigest,
   computeTargetSlotDigest,
-  externalLibraryRoot,
+  pinTargetDirectories,
+  summarizeTargetRows,
+} from "./skill-confirmation.mjs";
+import {
   loadExternalSourcesRegistry,
-  resolveExternalWriteTargets,
-  resolveVerifiedExternalSkillCommit,
+  materializeRegisteredExternalSkill,
 } from "./skill-external-sources.mjs";
 import {
-  describeTopology, detachFanoutLinks, installBatch, pinReaders, projectRowSet, recordChanges, removeOwnedLink, resolveTopology, skipRow, summarizeTargets,
-  withSharedEntry,
+  describeTopology, installBatch, projectRowSet, recordChanges, resolveTopology, skipRow,
 } from "./skill-install-batch.mjs";
+import { pinReaders, removeManagedEntry } from "./skill-removal.mjs";
 import { DEFAULT_INSTALL_MODE, INSTALL_MODES, assertInstallMode, detectInstallMode, inspectManagedLink } from "./skill-install-mode.mjs";
-import { inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
-import { fileId, samePhysicalPath, slotId } from "./skill-paths.mjs";
+import { inspect, readReceipt } from "./skill-install-copy.mjs";
+import { samePhysicalPath, slotId } from "./skill-paths.mjs";
 import { discoverSkills, repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import {
   discoverAvailableRepoSkills,
@@ -51,9 +55,9 @@ import {
   isHostMetadata,
   isValidSkillEntryName,
   listAvailableRepoSkillMeta,
+  loadCatalog,
   toResolvedRepoSkill,
 } from "./skill-routing.mjs";
-import { materializeTier1Skill, resolveTier1CacheRoot } from "./skill-tier1-fetch.mjs";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -97,20 +101,8 @@ export function customPresetsPath(home = userHome()) {
   return join(resolve(home), ".parking-agents", "presets.json");
 }
 
-function readCatalogForRepo(repoRoot = defaultRepoRoot) {
-  const catalogPath = join(resolve(repoRoot), "config", "catalog.json");
-  if (!existsSync(catalogPath)) {
-    return { presets: [], delegated: [] };
-  }
-  const raw = JSON.parse(readFileSync(catalogPath, "utf8"));
-  return {
-    presets: Array.isArray(raw.presets) ? raw.presets : [],
-    delegated: Array.isArray(raw.delegated) ? raw.delegated : [],
-  };
-}
-
 export function loadBuiltInPresets({ repoRoot = defaultRepoRoot } = {}) {
-  const { presets } = readCatalogForRepo(repoRoot);
+  const { presets } = loadCatalog({ repoRoot });
   return presets.map((p) => {
     const skills = Array.isArray(p.skills)
       ? [...new Set(p.skills.map((s) => String(s).trim()).filter(Boolean))]
@@ -152,7 +144,7 @@ function collectKnownSkillUniverse({ home = userHome(), repoRoot = defaultRepoRo
   const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   const repoSkills = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
   const repoSet = new Set(repoSkills.map((s) => s.name));
-  const { delegated } = readCatalogForRepo(wsRoot);
+  const { delegated } = loadCatalog({ repoRoot: wsRoot });
   const delegatedByName = new Map(delegated.map((d) => [d.name, d]));
 
   const extReg = loadExternalSourcesRegistry({ home });
@@ -372,61 +364,6 @@ export function deleteCustomPreset({ id, home = userHome(), repoRoot = defaultRe
   };
 }
 
-function materializeRegisteredExternalSkill({ record, sk, home, dryRun, tempCacheRoot }) {
-  const extSourceTag = `external:${record.id}/${sk.name}`;
-  if (record.kind === "git") {
-    const realCacheRoot = resolveTier1CacheRoot({ home });
-    const cacheRootToUse = dryRun && !existsSync(realCacheRoot) ? tempCacheRoot : realCacheRoot;
-    const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, {
-      home,
-      cacheRoot: cacheRootToUse,
-      allowFetch: true,
-    });
-    if (!verifiedCommit) {
-      throw new Error(
-        `SHA-256 mismatch for external skill '${sk.name}': no candidate commit matches locked artifact ${sk.artifact}`,
-      );
-    }
-    return materializeTier1Skill(
-      {
-        name: sk.name,
-        sourceId: record.id,
-        source: extSourceTag,
-        url: record.url,
-        commit: verifiedCommit,
-        subdir: sk.subdir ?? ".",
-        files: sk.files ?? null,
-        artifact: sk.artifact ?? null,
-        allowUnlocked: !sk.files && !sk.artifact,
-      },
-      { cacheRoot: cacheRootToUse, home },
-    );
-  }
-
-  const snapDir = join(externalLibraryRoot(home), record.id, sk.name);
-  if (!existsSync(snapDir)) {
-    throw presetError(
-      400,
-      `外部本地技能源 '${record.label}' 的缓存副本已缺失: ${sk.name}`,
-      "bad_request",
-    );
-  }
-  const scanned = scanTree(snapDir, { strict: true });
-  const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
-  return {
-    name: sk.name,
-    tier: 1,
-    source: extSourceTag,
-    sourceRef: scanned.artifact,
-    upstreamHash: scanned.artifact,
-    rulesHash: null,
-    dir: snapDir,
-    manifest: scanned.files.map((f) => f.path),
-    expectedFiles: fileMap,
-    expectedArtifact: scanned.artifact,
-  };
-}
-
 export function applyPreset({
   id,
   agents = null,
@@ -465,7 +402,7 @@ export function applyPreset({
   }
   const installMode = requestedMode ?? preset.installMode ?? DEFAULT_INSTALL_MODE;
 
-  const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
+  const targetScope = resolveTargetScope({ agents, target, projectDir, mode: "install", home, cwd, platform });
   const allRepoMeta = listAvailableRepoSkillMeta({ repoRoot: wsRoot });
   const repoMetaSet = new Set(allRepoMeta.map((s) => s.name));
   const extReg = loadExternalSourcesRegistry({ home });
@@ -513,6 +450,13 @@ export function applyPreset({
             home,
             dryRun,
             tempCacheRoot: tempWorkRoot ? join(tempWorkRoot, "tier1-cache") : undefined,
+            onMissingSnapshot: () => {
+              throw presetError(
+                400,
+                `外部本地技能源 '${record.label}' 的缓存副本已缺失: ${sk.name}`,
+                "bad_request",
+              );
+            },
           }),
         );
       }
@@ -544,7 +488,7 @@ export function applyPreset({
     const { topology } = resolveTopology(batch);
     const sharedPath = resolveLocationInfo("shared", home).path;
     // What the confirmation saw; the writes and the sweep must still find these directories and reader slots.
-    const pins = new Map(topology.targets.map((t) => [t.path, { id: fileId(t.path) }]));
+    const pins = pinTargetDirectories(topology.targets);
     const readerPins = new Map();
     const targetDigests = [...topology.targets]
       .sort((a, b) => a.key.localeCompare(b.key))
@@ -559,7 +503,7 @@ export function applyPreset({
         const readers = samePhysicalPath(loc.path, sharedPath) ? (n) => pinReaders(readerPins, { name: n, home }) : () => [];
         return [loc.key, [...slotNames].sort().map((n) => [computeTargetSlotDigest(loc.path, n), readers(n)])];
       });
-    const preview = computeOperationPreviewDigest([
+    const preview = computePreviewDigest([
       "preset-apply",
       preset.id,
       sync,
@@ -570,9 +514,7 @@ export function applyPreset({
       targetDigests,
     ]);
 
-    if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
-      throw presetError(409, "预览已变化，请重新预检后再确认", "conflict");
-    }
+    assertExpectedPreview(preview, expectedPreview);
 
     const rowSets = installBatch({
       ...batch, verb: sync ? "sync-set" : "install", confirmed: expectedPreview != null, dryRun, cache, platform, pins,
@@ -589,51 +531,25 @@ export function applyPreset({
         if (isHostMetadata(entry.name) || presetNameSet.has(entry.name)) continue;
         const fullDir = join(rows.path, entry.name);
         const slot = slotId(fullDir, pins.get(rows.path)?.id);
-        const lst = lstatSync(fullDir, { throwIfNoEntry: false });
-        if (lst?.isSymbolicLink()) {
-          const link = inspectManagedLink({ targetRoot: rows.path, name: entry.name, repoRoot: wsRoot, sharedPath });
-          if (!link.canonicalSource?.startsWith("external:")) continue;
-          if (!dryRun) {
-            const row = removeOwnedLink({ targetRoot: rows.path, name: entry.name, link, root: wsRoot, home, slot });
-            if (row.action !== "removed") {
-              skip(entry.name, row.reasons.join(", "));
-              continue;
-            }
-          }
-          released.add(slotId(fullDir));
-          rows.removed.push(entry.name);
-          continue;
-        }
-        if (!lst?.isDirectory()) continue;
-        const receipt = readReceipt(fullDir, rows.path, entry.name);
-        if (!receipt || typeof receipt.source !== "string" || !receipt.source.startsWith("external:")) continue;
-
-        const shared = samePhysicalPath(rows.path, sharedPath);
-        const sweepCopy = () => {
-          const st = inspect(rows.path, entry.name, null, cache, { root: repoRoot });
-          if (!st.allowedActions.includes("uninstall")) return skip(entry.name, st.state);
-          if (!recordChanges(rows, st, true, dryRun, expectedPreview != null)) return;
-          if (shared) {
-            const { materialized, blocked } = detachFanoutLinks({ name: entry.name, home, root: wsRoot, dryRun, released, expected: readerPins.get(entry.name) ?? new Set() });
-            rows.materialized.push(...materialized);
-            if (blocked) return skip(entry.name, blocked);
-          }
-          if (!dryRun) {
-            const un = uninstallSkill({
-              targetRoot: rows.path,
-              name: entry.name,
-              expectedPreview: st.preview,
-              expectedSlot: slot,
-              root: repoRoot,
-              home,
-            });
-            if (un.action !== "uninstalled" && un.action !== "absent") return skip(entry.name, un.reasons?.join(", ") || un.action);
-          }
-          rows.removed.push(entry.name);
-        };
         try {
-          if (shared) withSharedEntry({ name: entry.name, home, dryRun }, sweepCopy);
-          else sweepCopy();
+          const res = removeManagedEntry({
+            targetRoot: rows.path,
+            name: entry.name,
+            root: wsRoot,
+            home,
+            dryRun,
+            cache,
+            released,
+            expectedSlot: slot,
+            expectedSource: (src) => typeof src === "string" && src.startsWith("external:"),
+            expectedReaders: readerPins.get(entry.name) ?? new Set(),
+            checkChanges: (st) => recordChanges(rows, st, true, dryRun, expectedPreview != null),
+          });
+          rows.materialized.push(...res.materialized);
+          if (res.outcome === "removed") rows.removed.push(entry.name);
+          else if ((res.outcome === "skipped" && res.reason) || res.outcome === "stale") {
+            skip(entry.name, res.reason || "预览已变化，请刷新后重试");
+          }
         } catch (err) {
           rows.failures.push(`${entry.name}: ${err.message}`);
         }
@@ -666,7 +582,7 @@ export function applyPreset({
       agents: targetScope.agents,
       projectDir: targetScope.projectDir,
       skills: preset.skills,
-      summary: summarizeTargets(targetResults),
+      summary: summarizeTargetRows(targetResults),
       targets: targetResults,
     };
   } finally {

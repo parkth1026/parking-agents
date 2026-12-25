@@ -16,40 +16,42 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { inflateRawSync, crc32 as zlibCrc32 } from "node:zlib";
 import {
-  SKILL_LOCATIONS,
-  deriveWriteTargets,
   displayHomePath,
-  findAgent,
-  findSkillLocation,
   normalizeLocationKey,
   resolveAllUniqueLocations,
-  resolveDefaultAgentIds,
   resolveLocationInfo,
+  resolveTargetScope,
   userHome,
 } from "./agent-registry.mjs";
 import { fetchUpdate, prefetchUpdates, remoteKey, updateJobs } from "./skill-update-prefetch.mjs";
 import {
-  copyBatch, detachFanoutLinks, pinReaders, removeOwnedLink, skipRow, summarizeTargets, withSharedEntry,
-} from "./skill-install-batch.mjs";
+  assertExpectedPreview,
+  computePreviewDigest,
+  computeTargetSlotDigest,
+  pinTargetDirectories,
+  stalePreviewError,
+  summarizeTargetRows,
+} from "./skill-confirmation.mjs";
+import { copyBatch, skipRow } from "./skill-install-batch.mjs";
+import { pinReaders, removeManagedEntry } from "./skill-removal.mjs";
 import { inspectManagedLink } from "./skill-install-mode.mjs";
-import { fileId, samePhysicalPath, slotId } from "./skill-paths.mjs";
-import { RECEIPT_FILE, inspect, readReceipt, scanTree, uninstallSkill } from "./skill-install-copy.mjs";
+import { normalizePathForCompare, physicalPath, samePhysicalPath, slotId } from "./skill-paths.mjs";
+import { RECEIPT_FILE, inspect, readReceipt, scanTree } from "./skill-install-copy.mjs";
 import { repoRoot as defaultRepoRoot } from "./skill-links.mjs";
 import { effectiveRepoRoot, listAvailableRepoSkillMeta, loadCatalog } from "./skill-routing.mjs";
 import { inspectExternalCandidates } from "./skill-static-doctor.mjs";
 import {
   computeCommitTreeDigests,
-  diffTier1Commits,
   extractTreeAtCommit,
   fetchCommit,
   fetchRef,
@@ -67,11 +69,6 @@ const OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 4000;
-
-const LEGACY_LOCATION_ALIASES = {
-  agents: "shared",
-  gemini: "antigravity",
-};
 
 const sha256Hex = (bufOrStr) => createHash("sha256").update(bufOrStr).digest("hex");
 const randomToken = () => `${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
@@ -97,11 +94,124 @@ function computeCrc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+const heldExternalSourcesLocks = new Set();
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  if (ms > 0) Atomics.wait(LOCK_SLEEP_BUF, 0, 0, ms);
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+function readLockEntryPid(lockDir, entryName) {
+  const m = /^(\d+)-/.exec(entryName);
+  if (m) return Number(m[1]);
+  try {
+    const raw = readFileSync(join(lockDir, entryName), "utf8").trim();
+    if (/^\d+$/.test(raw)) return Number(raw);
+    const parsed = JSON.parse(raw);
+    if (Number.isInteger(parsed?.pid) && parsed.pid > 0) return parsed.pid;
+  } catch {
+  }
+  return null;
+}
+
+function externalSourcesLockError(message) {
+  return Object.assign(new Error(message), { status: 409, code: "registry_lock" });
+}
+
+function inspectAndReclaimStaleLock(lockDir) {
+  let lst;
+  try {
+    lst = lstatSync(lockDir);
+  } catch (err) {
+    if (err.code === "ENOENT") return "retry";
+    throw err;
+  }
+  if (!lst.isDirectory()) {
+    throw externalSourcesLockError("外部来源登记锁路径异常，请检查 ~/.parking-agents/.sources.lock");
+  }
+  let entries;
+  try {
+    entries = readdirSync(lockDir);
+  } catch (err) {
+    if (err.code === "ENOENT") return "retry";
+    throw err;
+  }
+  if (entries.length === 0) {
+    if (Date.now() - lst.mtimeMs > 1000) {
+      try {
+        rmdirSync(lockDir);
+      } catch {
+        // Peer may have populated or removed it concurrently
+      }
+      return "retry";
+    }
+    return "busy";
+  }
+  const deadEntries = [];
+  let hasLiveOrUnknown = false;
+  for (const name of entries) {
+    const pid = readLockEntryPid(lockDir, name);
+    if (pid !== null && !pidAlive(pid)) {
+      deadEntries.push(name);
+    } else {
+      hasLiveOrUnknown = true;
+    }
+  }
+  if (!hasLiveOrUnknown && deadEntries.length > 0) {
+    for (const name of deadEntries) {
+      rmSync(join(lockDir, name), { force: true });
+    }
+    try {
+      rmdirSync(lockDir);
+    } catch {
+      // Peer may have acquired a fresh lock concurrently
+    }
+    return "retry";
+  }
+  return "busy";
+}
+
 function writeJsonAtomic(filePath, data) {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${randomToken()}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, filePath);
+  let moved = false;
+  try {
+    try {
+      renameSync(tmpPath, filePath);
+      moved = true;
+    } catch (err) {
+      if (process.platform !== "win32" || !["EBUSY", "EPERM", "EACCES"].includes(err.code)) {
+        throw err;
+      }
+      let lastErr = err;
+      for (const ms of [20, 40, 80, 160]) {
+        sleepSync(ms);
+        try {
+          renameSync(tmpPath, filePath);
+          moved = true;
+          lastErr = null;
+          break;
+        } catch (retryErr) {
+          lastErr = retryErr;
+          if (!["EBUSY", "EPERM", "EACCES"].includes(retryErr.code)) break;
+        }
+      }
+      if (lastErr) throw lastErr;
+    }
+  } finally {
+    if (!moved) rmSync(tmpPath, { force: true });
+  }
 }
 
 function hasExecutableSignature(bytes) {
@@ -546,11 +656,151 @@ export function loadExternalSourcesRegistry({ home = userHome() } = {}) {
   return { schemaVersion: 1, sources: [] };
 }
 
+export function withExternalSourcesRegistryLock({ home = userHome(), timeoutMs = 2000 } = {}, fn) {
+  const regPath = externalSourcesRegistryPath(home);
+  const regDir = dirname(regPath);
+  mkdirSync(regDir, { recursive: true });
+  const lockDir = join(regDir, ".sources.lock");
+  const lockKey = normalizePathForCompare(physicalPath(lockDir));
+  if (heldExternalSourcesLocks.has(lockKey)) {
+    return fn();
+  }
+
+  const owner = `${process.pid}-${randomToken()}`;
+  const tempDir = join(regDir, `.sources.lock-${owner}`);
+  let acquired = false;
+  let retryCount = 0;
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  try {
+    mkdirSync(tempDir, { recursive: true });
+    writeFileSync(
+      join(tempDir, owner),
+      JSON.stringify({ pid: process.pid, owner, createdAt: Date.now() }),
+      { flag: "wx" },
+    );
+    while (true) {
+      try {
+        renameSync(tempDir, lockDir);
+        acquired = true;
+        break;
+      } catch (err) {
+        if (err.code === "ENOENT") {
+          mkdirSync(regDir, { recursive: true });
+          retryCount += 1;
+          if (retryCount > 3 && Date.now() >= deadline) {
+            throw externalSourcesLockError("外部来源登记锁正被其他进程占用，请稍后重试");
+          }
+          continue;
+        }
+        const state = inspectAndReclaimStaleLock(lockDir);
+        if (state === "retry") {
+          retryCount += 1;
+          if (retryCount <= 2) continue;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            throw externalSourcesLockError("外部来源登记锁正被其他进程占用，请稍后重试");
+          }
+          sleepSync(Math.min(10, remaining));
+          continue;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw externalSourcesLockError("外部来源登记锁正被其他进程占用，请稍后重试");
+        }
+        sleepSync(Math.min(25, remaining));
+      }
+    }
+  } finally {
+    if (!acquired) {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  heldExternalSourcesLocks.add(lockKey);
+  try {
+    return fn();
+  } finally {
+    heldExternalSourcesLocks.delete(lockKey);
+    try {
+      rmSync(join(lockDir, owner), { force: true });
+    } catch {
+    }
+    try {
+      rmdirSync(lockDir);
+    } catch {
+    }
+  }
+}
+
 export function saveExternalSourcesRegistry(registry, { home = userHome() } = {}) {
-  const filePath = externalSourcesRegistryPath(home);
-  writeJsonAtomic(filePath, {
-    schemaVersion: 1,
-    sources: Array.isArray(registry?.sources) ? registry.sources : [],
+  return withExternalSourcesRegistryLock({ home }, () => {
+    const filePath = externalSourcesRegistryPath(home);
+    writeJsonAtomic(filePath, {
+      schemaVersion: 1,
+      sources: Array.isArray(registry?.sources) ? registry.sources : [],
+    });
+  });
+}
+
+export function upsertExternalSourcesRegistry(
+  entries,
+  { home = userHome(), now = new Date().toISOString() } = {},
+) {
+  const list = Array.isArray(entries) ? entries : [entries];
+  const hasApplied = list.some((entry) => entry && (entry.skills ?? []).some((sk) => !entry.held?.has(sk.name)));
+  if (!hasApplied) {
+    return { changed: false, registry: loadExternalSourcesRegistry({ home }) };
+  }
+
+  return withExternalSourcesRegistryLock({ home }, () => {
+    const reg = loadExternalSourcesRegistry({ home });
+    let changed = false;
+
+    for (const entry of list) {
+      if (!entry) continue;
+      const applied = (entry.skills ?? []).filter((sk) => !entry.held?.has(sk.name));
+      if (!applied.length) continue;
+
+      const existingIdx = reg.sources.findIndex((r) => r.id === entry.id);
+      const prev = existingIdx >= 0 ? reg.sources[existingIdx] : null;
+      const mergedSkillsMap = new Map((prev?.skills ?? []).map((sk) => [sk.name, sk]));
+      for (const sk of applied) mergedSkillsMap.set(sk.name, sk);
+
+      const mergedTargetsMap = new Map((prev?.targets ?? []).map((t) => [t.key, t]));
+      for (const t of entry.targets ?? []) {
+        mergedTargetsMap.set(t.key, {
+          key: t.key,
+          path: t.path,
+          display: t.display,
+          locationIds: t.locationIds ?? [],
+        });
+      }
+
+      const record = {
+        id: entry.id,
+        kind: entry.kind,
+        label: entry.label,
+        input: entry.input,
+        dirPath: entry.dirPath ?? prev?.dirPath ?? null,
+        url: entry.url ?? null,
+        ref: entry.ref ?? null,
+        commit: entry.commit ?? null,
+        skills: [...mergedSkillsMap.values()],
+        scope: entry.scope,
+        projectDir: entry.projectDir ?? prev?.projectDir ?? null,
+        targets: [...mergedTargetsMap.values()],
+        addedAt: prev?.addedAt ?? now,
+        updatedAt: now,
+      };
+      if (existingIdx >= 0) reg.sources[existingIdx] = record;
+      else reg.sources.push(record);
+      changed = true;
+    }
+
+    if (changed) {
+      saveExternalSourcesRegistry(reg, { home });
+    }
+    return { changed, registry: reg };
   });
 }
 
@@ -690,165 +940,125 @@ function discoverExternalCandidates(rootDir, { defaultName, requestedSkills = nu
   return candidates;
 }
 
-function isCustomPathTarget(val) {
-  return isAbsolute(val) || val.includes("/") || val.includes("\\") || val.startsWith(".");
-}
-
-export function resolveExternalWriteTargets({
-  agents = null,
-  target = null,
-  projectDir = null,
-  home = userHome(),
-  cwd = process.cwd(),
-} = {}) {
-  const scopeFlags = [agents !== null, target !== null, projectDir !== null].filter(Boolean).length;
-  if (scopeFlags > 1) {
-    throw new Error("--agents、--target 与 --project 不能同时使用");
-  }
-
-  if (projectDir !== null) {
-    const absProject = resolve(cwd, projectDir);
-    const skillsPath = join(absProject, ".agents", "skills");
-    return {
-      scope: "project",
-      projectDir: absProject,
-      agents: null,
-      targets: [
-        {
-          key: normalizeLocationKey(skillsPath),
-          locationIds: ["project"],
-          path: skillsPath,
-          display: `${displayHomePath(absProject, home)}/.agents/skills`,
-          viaEnv: null,
-          shared: false,
-        },
-      ],
-    };
-  }
-
-  if (target !== null) {
-    if (target === "both") {
-      const seen = new Set();
-      const targets = [];
-      for (const id of ["shared", "claude"]) {
-        const info = resolveLocationInfo(id, home);
-        if (seen.has(info.normalizedKey)) continue;
-        seen.add(info.normalizedKey);
-        targets.push({
-          key: info.normalizedKey,
-          locationIds: [info.id],
-          path: info.path,
-          display: info.display,
-          viaEnv: info.viaEnv,
-          shared: info.shared,
-        });
-      }
-      return { scope: "global", projectDir: null, agents: null, targets };
-    }
-    if (target === "all") {
-      const seen = new Set();
-      const targets = [];
-      for (const id of ["shared", "claude", "workbuddy", "antigravity"]) {
-        const info = resolveLocationInfo(id, home);
-        if (seen.has(info.normalizedKey)) continue;
-        seen.add(info.normalizedKey);
-        targets.push({
-          key: info.normalizedKey,
-          locationIds: [info.id],
-          path: info.path,
-          display: info.display,
-          viaEnv: info.viaEnv,
-          shared: info.shared,
-        });
-      }
-      return { scope: "global", projectDir: null, agents: null, targets };
-    }
-    const mapped = LEGACY_LOCATION_ALIASES[target] ?? target;
-    const loc = findSkillLocation(mapped);
-    if (loc) {
-      const info = resolveLocationInfo(loc, home);
-      return {
-        scope: "global",
-        projectDir: null,
-        agents: null,
-        targets: [
-          {
-            key: info.normalizedKey,
-            locationIds: [info.id],
-            path: info.path,
-            display: info.display,
-            viaEnv: info.viaEnv,
-            shared: info.shared,
-          },
-        ],
-      };
-    }
-    if (isCustomPathTarget(target)) {
-      const abs = resolve(cwd, target);
-      return {
-        scope: "global",
-        projectDir: null,
-        agents: null,
-        targets: [
-          {
-            key: normalizeLocationKey(abs),
-            locationIds: [],
-            path: abs,
-            display: displayHomePath(abs, home),
-            viaEnv: null,
-            shared: false,
-          },
-        ],
-      };
-    }
-    const validIds = ["agents", "claude", "workbuddy", "gemini", "both", "all", ...SKILL_LOCATIONS.map((l) => l.id)];
-    throw new Error(`非法 --target '${target}'（可选: ${[...new Set(validIds)].join(", ")} 或目录路径）`);
-  }
-
-  const effectiveAgents = agents ?? resolveDefaultAgentIds(home);
-  for (const id of effectiveAgents) {
-    if (!findAgent(id)) throw new Error(`未知 Agent '${id}'`);
-  }
-  const derived = deriveWriteTargets(effectiveAgents, home);
+export function buildExternalResolvedSkill({
+  name,
+  sourceId,
+  dir,
+  sourceRef,
+  files,
+  artifact,
+  manifest = null,
+  subdir = undefined,
+}) {
   return {
-    scope: "global",
-    projectDir: null,
-    agents: effectiveAgents,
-    targets: derived.map((t) => ({
-      key: t.key,
-      locationIds: t.locationIds,
-      path: t.path,
-      display: t.display,
-      viaEnv: t.viaEnv,
-      shared: t.shared,
-    })),
+    name,
+    tier: 1,
+    source: `external:${sourceId}/${name}`,
+    sourceRef,
+    upstreamHash: sourceRef,
+    rulesHash: null,
+    dir,
+    manifest: manifest ?? Object.keys(files),
+    expectedFiles: files,
+    expectedArtifact: artifact,
+    ...(subdir !== undefined ? { subdir } : {}),
   };
 }
 
-export function computeTargetSlotDigest(targetRoot, skillName) {
-  const absRoot = resolve(targetRoot);
-  const entryPath = join(absRoot, skillName);
-  // The logical path stays the same when a junction above it is retargeted; the physical slot does not.
-  const at = [absRoot, skillName, slotId(entryPath)];
-  const lst = lstatSync(entryPath, { throwIfNoEntry: false });
-  if (!lst) return [...at, "absent"];
-  if (lst.isSymbolicLink()) {
-    let linkTarget = null;
+export function materializeRegisteredExternalSkill({
+  record,
+  sk,
+  home = userHome(),
+  dryRun = false,
+  tempCacheRoot = undefined,
+  allowFetch = true,
+  onMissingSnapshot = null,
+}) {
+  const extSourceTag = `external:${record.id}/${sk.name}`;
+  if (record.kind === "git") {
+    const buildSpec = (commit, extra = {}) => ({
+      name: sk.name,
+      sourceId: record.id,
+      source: extSourceTag,
+      url: record.url,
+      commit,
+      subdir: sk.subdir ?? ".",
+      files: sk.files ?? null,
+      artifact: sk.artifact ?? null,
+      ...extra,
+    });
+    let ownedDryCacheRoot = null;
+    const ensureDryCacheRoot = () => {
+      if (tempCacheRoot) return tempCacheRoot;
+      ownedDryCacheRoot ??= mkdtempSync(join(tmpdir(), "pskills-ext-dry-cache-"));
+      return ownedDryCacheRoot;
+    };
+    const cleanupOwnedDryCache = () => {
+      if (ownedDryCacheRoot) {
+        rmSync(ownedDryCacheRoot, { recursive: true, force: true });
+        ownedDryCacheRoot = null;
+      }
+    };
+    const resolveLocal = (commit) => {
+      if (!dryRun) return resolveLocalCachedTier1Skill(buildSpec(commit), { home, readOnly: false });
+      return (
+        resolveLocalCachedTier1Skill(buildSpec(commit), { home, readOnly: true }) ??
+        resolveLocalCachedTier1Skill(buildSpec(commit), {
+          home,
+          readOnly: true,
+          extractCacheRoot: ensureDryCacheRoot(),
+        })
+      );
+    };
     try {
-      linkTarget = readlinkSync(entryPath);
-    } catch {
-      linkTarget = "symlink";
+      if (allowFetch) {
+        if (dryRun) {
+          const localCommit =
+            resolveVerifiedExternalSkillCommit(record, sk, { home, allowFetch: false }) ?? sk.commit ?? record.commit;
+          const cached = resolveLocal(localCommit);
+          if (cached) return cached;
+        }
+        const cacheRootToUse = dryRun ? ensureDryCacheRoot() : resolveTier1CacheRoot({ home });
+        const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, {
+          home,
+          cacheRoot: cacheRootToUse,
+          allowFetch: true,
+        });
+        if (!verifiedCommit) {
+          throw new Error(
+            `SHA-256 mismatch for external skill '${sk.name}': no candidate commit matches locked artifact ${sk.artifact}`,
+          );
+        }
+        return materializeTier1Skill(
+          buildSpec(verifiedCommit, { allowUnlocked: !sk.files && !sk.artifact }),
+          { cacheRoot: cacheRootToUse, home },
+        );
+      }
+      const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, { home }) ?? sk.commit ?? record.commit;
+      const resolved = resolveLocal(verifiedCommit);
+      if (!resolved) cleanupOwnedDryCache();
+      return resolved;
+    } catch (err) {
+      cleanupOwnedDryCache();
+      throw err;
     }
-    return [...at, "link", linkTarget];
   }
-  if (!lst.isDirectory()) return [...at, "file", lst.size];
-  const receipt = readReceipt(entryPath, absRoot, skillName);
-  const tree = scanTree(entryPath, { strict: false });
-  return [...at, "dir", receipt, tree.artifact, tree.irregular, tree.busy];
-}
 
-export function computeOperationPreviewDigest(payload) {
-  return `sha256:${sha256Hex(JSON.stringify(payload))}`;
+  const snapDir = join(externalLibraryRoot(home), record.id, sk.name);
+  if (!existsSync(join(snapDir, "SKILL.md"))) {
+    return onMissingSnapshot ? onMissingSnapshot({ record, sk, snapDir }) : null;
+  }
+  const scanned = scanTree(snapDir, { strict: true });
+  const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
+  return buildExternalResolvedSkill({
+    name: sk.name,
+    sourceId: record.id,
+    dir: snapDir,
+    sourceRef: scanned.artifact,
+    files: fileMap,
+    artifact: scanned.artifact,
+    manifest: scanned.files.map((f) => f.path),
+  });
 }
 
 export function resolveRegisteredExternalSkill(
@@ -863,43 +1073,11 @@ export function resolveRegisteredExternalSkill(
       if (sk?.name !== skillName) continue;
       const extSourceTag = `external:${record.id}/${sk.name}`;
       if (expectedReceiptSource && expectedReceiptSource !== extSourceTag) continue;
-      if (record.kind === "git") {
-        const verifiedCommit = resolveVerifiedExternalSkillCommit(record, sk, { home }) ?? sk.commit ?? record.commit;
-        const resolved = resolveLocalCachedTier1Skill(
-          {
-            name: sk.name,
-            sourceId: record.id,
-            source: extSourceTag,
-            url: record.url,
-            commit: verifiedCommit,
-            subdir: sk.subdir ?? ".",
-            files: sk.files ?? null,
-            artifact: sk.artifact ?? null,
-          },
-          { home },
-        );
+      try {
+        const resolved = materializeRegisteredExternalSkill({ record, sk, home, allowFetch: false });
         if (resolved) return resolved;
-      } else {
-        const snapDir = join(externalLibraryRoot(home), record.id, sk.name);
-        if (!existsSync(join(snapDir, "SKILL.md"))) continue;
-        try {
-          const scanned = scanTree(snapDir, { strict: true });
-          const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
-          return {
-            name: sk.name,
-            tier: 1,
-            source: extSourceTag,
-            sourceRef: scanned.artifact,
-            upstreamHash: scanned.artifact,
-            rulesHash: null,
-            dir: snapDir,
-            manifest: scanned.files.map((f) => f.path),
-            expectedFiles: fileMap,
-            expectedArtifact: scanned.artifact,
-          };
-        } catch {
-          continue;
-        }
+      } catch {
+        continue;
       }
     }
   }
@@ -907,25 +1085,27 @@ export function resolveRegisteredExternalSkill(
 }
 
 function persistLibrarySkillSnapshot(candidateDir, { home, sourceId, skillName }) {
-  const libSkillDir = join(externalLibraryRoot(home), sourceId, skillName);
-  const parentDir = dirname(libSkillDir);
-  mkdirSync(parentDir, { recursive: true });
-  const stagingDir = join(parentDir, `.staging-${skillName}-${randomToken()}`);
-  try {
-    copyCleanDirectoryTree(candidateDir, stagingDir);
-    rmSync(libSkillDir, { recursive: true, force: true });
-    renameSync(stagingDir, libSkillDir);
-  } finally {
-    rmSync(stagingDir, { recursive: true, force: true });
-  }
-  const scanned = scanTree(libSkillDir, { strict: true });
-  const expectedFiles = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
-  return {
-    dir: libSkillDir,
-    files: expectedFiles,
-    manifest: scanned.files.map((f) => f.path),
-    artifact: scanned.artifact,
-  };
+  return withExternalSourcesRegistryLock({ home }, () => {
+    const libSkillDir = join(externalLibraryRoot(home), sourceId, skillName);
+    const parentDir = dirname(libSkillDir);
+    mkdirSync(parentDir, { recursive: true });
+    const stagingDir = join(parentDir, `.staging-${skillName}-${randomToken()}`);
+    try {
+      copyCleanDirectoryTree(candidateDir, stagingDir);
+      rmSync(libSkillDir, { recursive: true, force: true });
+      renameSync(stagingDir, libSkillDir);
+    } finally {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+    const scanned = scanTree(libSkillDir, { strict: true });
+    const expectedFiles = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
+    return {
+      dir: libSkillDir,
+      files: expectedFiles,
+      manifest: scanned.files.map((f) => f.path),
+      artifact: scanned.artifact,
+    };
+  });
 }
 
 export function addExternalSource({
@@ -946,7 +1126,7 @@ export function addExternalSource({
 } = {}) {
   const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
   const classified = classifyExternalSourceInput(source, { cwd, githubBaseUrl, ref });
-  const targetScope = resolveExternalWriteTargets({ agents, target, projectDir, home, cwd });
+  const targetScope = resolveTargetScope({ agents, target, projectDir, mode: "install", home, cwd, platform });
 
   const tempWorkRoot = mkdtempSync(join(tmpdir(), "pskills-ext-work-"));
   try {
@@ -958,7 +1138,7 @@ export function addExternalSource({
 
     if (classified.kind === "git") {
       gitRef = ref && String(ref).trim() ? String(ref).trim() : "HEAD";
-      const cacheRoot = dryRun ? join(tempWorkRoot, "tier1-cache") : resolveTier1CacheRoot({ home });
+      const cacheRoot = join(tempWorkRoot, "tier1-cache");
       const fetched = fetchRef({ url: classified.url, ref: gitRef, cacheRoot, home });
       gitCommit = fetched.commit;
       normalizedGitUrl = fetched.normalizedUrl;
@@ -1061,9 +1241,9 @@ export function addExternalSource({
           .sort()
           .map((name) => computeTargetSlotDigest(loc.path, name)),
       ]);
-    const pins = new Map(targetScope.targets.map((loc) => [loc.path, { id: fileId(loc.path) }]));
+    const pins = pinTargetDirectories(targetScope.targets);
 
-    const preview = computeOperationPreviewDigest([
+    const preview = computePreviewDigest([
       "external-add",
       classified.sourceId,
       classified.kind,
@@ -1080,13 +1260,7 @@ export function addExternalSource({
       targetPreviewRows,
     ]);
 
-    if (expectedPreview !== null && expectedPreview !== undefined && preview !== expectedPreview) {
-      throw Object.assign(new Error("预览已变化，请重新预检后再确认"), {
-        status: 409,
-        code: "conflict",
-        preview,
-      });
-    }
+    assertExpectedPreview(preview, expectedPreview, { extra: { preview } });
 
     if (doctor.blocked) {
       return {
@@ -1103,41 +1277,43 @@ export function addExternalSource({
       };
     }
 
-    // Build ResolvedSkills (using temporary inspect dirs during dryRun so ~/.parking-agents is never written)
+    // Build ResolvedSkills from temporary inspect dirs for dryRun and local sources so ~/.parking-agents is mutated under one lock
     const resolvedSkills = [];
     const registeredSkills = [];
+    const pendingSnapshots = [];
 
     for (const cand of candidates) {
-      const extSourceTag = `external:${classified.sourceId}/${cand.name}`;
-      if (dryRun) {
+      if (dryRun || classified.kind !== "git") {
         const scanned = scanTree(cand.dir, { strict: true });
         const fileMap = Object.fromEntries(scanned.files.map((f) => [f.path, f.sha256]));
         const refVal = gitCommit ?? scanned.artifact;
-        resolvedSkills.push({
-          name: cand.name,
-          tier: 1,
-          source: extSourceTag,
-          sourceRef: refVal,
-          upstreamHash: refVal,
-          rulesHash: null,
-          dir: cand.dir,
-          manifest: scanned.files.map((f) => f.path),
-          expectedFiles: fileMap,
-          expectedArtifact: scanned.artifact,
-        });
+        resolvedSkills.push(
+          buildExternalResolvedSkill({
+            name: cand.name,
+            sourceId: classified.sourceId,
+            dir: cand.dir,
+            sourceRef: refVal,
+            files: fileMap,
+            artifact: scanned.artifact,
+            manifest: scanned.files.map((f) => f.path),
+          }),
+        );
         registeredSkills.push({
           name: cand.name,
           subdir: cand.subdir,
           artifact: scanned.artifact,
           files: fileMap,
         });
-      } else if (classified.kind === "git") {
+        if (!dryRun && classified.kind !== "git") {
+          pendingSnapshots.push({ dir: cand.dir, skillName: cand.name });
+        }
+      } else {
         const expectedDigests = gitDigestsBySubdir.get(cand.subdir);
         const materialized = materializeTier1Skill(
           {
             name: cand.name,
             sourceId: classified.sourceId,
-            source: extSourceTag,
+            source: `external:${classified.sourceId}/${cand.name}`,
             url: normalizedGitUrl,
             commit: gitCommit,
             subdir: cand.subdir,
@@ -1154,30 +1330,6 @@ export function addExternalSource({
           commit: gitCommit,
           artifact: materialized.expectedArtifact,
           files: materialized.expectedFiles,
-        });
-      } else {
-        const snap = persistLibrarySkillSnapshot(cand.dir, {
-          home,
-          sourceId: classified.sourceId,
-          skillName: cand.name,
-        });
-        resolvedSkills.push({
-          name: cand.name,
-          tier: 1,
-          source: extSourceTag,
-          sourceRef: snap.artifact,
-          upstreamHash: snap.artifact,
-          rulesHash: null,
-          dir: snap.dir,
-          manifest: snap.manifest,
-          expectedFiles: snap.files,
-          expectedArtifact: snap.artifact,
-        });
-        registeredSkills.push({
-          name: cand.name,
-          subdir: cand.subdir,
-          artifact: snap.artifact,
-          files: snap.files,
         });
       }
     }
@@ -1223,44 +1375,39 @@ export function addExternalSource({
       });
     }
 
-    const held = new Set(targetResults.flatMap(r => r.heldBack));
-    if (!dryRun && held.size < registeredSkills.length) {
-      const now = new Date().toISOString();
-      const reg = loadExternalSourcesRegistry({ home });
-      const existingIdx = reg.sources.findIndex((s) => s.id === classified.sourceId);
-      const prev = existingIdx >= 0 ? reg.sources[existingIdx] : null;
-      const mergedSkillsMap = new Map((prev?.skills ?? []).map((sk) => [sk.name, sk]));
-      for (const sk of registeredSkills) if (!held.has(sk.name)) mergedSkillsMap.set(sk.name, sk);
-
-      const mergedTargetsMap = new Map((prev?.targets ?? []).map((t) => [t.key, t]));
-      for (const t of targetScope.targets) {
-        mergedTargetsMap.set(t.key, {
-          key: t.key,
-          path: t.path,
-          display: t.display,
-          locationIds: t.locationIds ?? [],
+    const held = new Set(targetResults.flatMap((r) => r.heldBack));
+    if (!dryRun) {
+      const snapsToPersist = pendingSnapshots.filter((snap) => !held.has(snap.skillName));
+      const hasApplied = registeredSkills.some((sk) => !held.has(sk.name));
+      if (snapsToPersist.length > 0 || hasApplied) {
+        withExternalSourcesRegistryLock({ home }, () => {
+          for (const snap of snapsToPersist) {
+            persistLibrarySkillSnapshot(snap.dir, {
+              home,
+              sourceId: classified.sourceId,
+              skillName: snap.skillName,
+            });
+          }
+          upsertExternalSourcesRegistry(
+            {
+              id: classified.sourceId,
+              kind: classified.kind,
+              label: classified.label,
+              input: classified.input,
+              dirPath: classified.dirPath ?? null,
+              url: normalizedGitUrl,
+              ref: gitRef,
+              commit: gitCommit,
+              skills: registeredSkills,
+              scope: targetScope.scope,
+              projectDir: targetScope.projectDir ?? null,
+              targets: targetScope.targets,
+              held,
+            },
+            { home },
+          );
         });
       }
-
-      const record = {
-        id: classified.sourceId,
-        kind: classified.kind,
-        label: classified.label,
-        input: classified.input,
-        dirPath: classified.dirPath ?? prev?.dirPath ?? null,
-        url: normalizedGitUrl,
-        ref: gitRef,
-        commit: gitCommit,
-        skills: [...mergedSkillsMap.values()],
-        scope: targetScope.scope,
-        projectDir: targetScope.projectDir ?? prev?.projectDir ?? null,
-        targets: [...mergedTargetsMap.values()],
-        addedAt: prev?.addedAt ?? now,
-        updatedAt: now,
-      };
-      if (existingIdx >= 0) reg.sources[existingIdx] = record;
-      else reg.sources.push(record);
-      saveExternalSourcesRegistry(reg, { home });
     }
 
     return {
@@ -1270,7 +1417,7 @@ export function addExternalSource({
       dryRun,
       preview,
       source: sourceSummary,
-      summary: summarizeTargets(targetResults),
+      summary: summarizeTargetRows(targetResults),
       installedSkills: selectedNames.filter(name => !held.has(name)),
       candidates: candidates.map((c) => ({ name: c.name, subdir: c.subdir })),
       doctor,
@@ -1373,7 +1520,7 @@ export function resolveVerifiedExternalSkillCommit(
       const candidateBare = join(effectiveCacheRoot, "git", `${sha256Hex(normalizedUrl)}.git`);
       if (existsSync(join(candidateBare, "HEAD"))) {
         effectiveBareDir = candidateBare;
-      } else if (!cacheRoot) {
+      } else if (cacheRoot) {
         const homeBare = join(resolveTier1CacheRoot({ home }), "git", `${sha256Hex(normalizedUrl)}.git`);
         if (existsSync(join(homeBare, "HEAD"))) effectiveBareDir = homeBare;
       }
@@ -1478,9 +1625,9 @@ function updateContext(options) {
   }
   if (skills?.length) records = records.filter(r => r.skills.some(s => skills.includes(s.name)));
   const explicit = agents || target || projectDir
-    ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets : null;
+    ? resolveTargetScope({ agents, target, projectDir, mode: "install", home, cwd }).targets : null;
   const root = mkdtempSync(join(tmpdir(), "pskills-ext-update-"));
-  return { ...options, home, records, reg, explicit, root, pins: new Map(), revision: computeOperationPreviewDigest(reg) };
+  return { ...options, home, records, reg, explicit, root, pins: new Map(), revision: computePreviewDigest(reg) };
 }
 
 export async function updateExternalSourcesAsync(options = {}) {
@@ -1544,11 +1691,15 @@ function inspectUpdate(record, sk, source, candidates, staging) {
   const artifact = scanned.artifact;
   const unchanged = sk.artifact === artifact;
   const sourceRef = git && unchanged ? sk.commit : source.commit ?? artifact;
-  const entry = {
-    name: sk.name, tier: 1, source: "external:" + record.id + "/" + sk.name,
-    dir, sourceRef, upstreamHash: sourceRef, rulesHash: null, manifest: Object.keys(files),
-    expectedFiles: files, expectedArtifact: artifact, subdir: cand.subdir,
-  };
+  const entry = buildExternalResolvedSkill({
+    name: sk.name,
+    sourceId: record.id,
+    dir,
+    sourceRef,
+    files,
+    artifact,
+    subdir: cand.subdir,
+  });
   return { status: unchanged ? "up_to_date" : "update_available", entry };
 }
 
@@ -1570,6 +1721,8 @@ function planSource(ctx, record, fetched, index) {
     ).map(sk => sk.name);
     return { ...loc, names };
   }).filter(loc => loc.names.length);
+  for (const [path, pin] of pinTargetDirectories(targets)) if (!ctx.pins.has(path)) ctx.pins.set(path, pin);
+  const slots = targets.map(loc => [loc.key, loc.names.map(name => computeTargetSlotDigest(loc.path, name))]);
   const entries = [];
   const previous = record.skills.map(sk => {
     if (!source.bareDir) return sk;
@@ -1602,8 +1755,6 @@ function planSource(ctx, record, fetched, index) {
       entries.length = 0;
     }
   }
-  for (const loc of targets) if (!ctx.pins.has(loc.path)) ctx.pins.set(loc.path, { id: fileId(loc.path) });
-  const slots = targets.map(loc => [loc.key, loc.names.map(name => computeTargetSlotDigest(loc.path, name))]);
   return { record, previous, entries, checks, targets, slots, commit: source.commit ?? null };
 }
 
@@ -1624,37 +1775,46 @@ function updateTarget(ctx, entries, loc, checks) {
 }
 
 function assertCurrentRegistry(ctx) {
-  if (computeOperationPreviewDigest(loadExternalSourcesRegistry({ home: ctx.home })) !== ctx.revision)
-    throw Object.assign(new Error("来源登记已变化，请重新预览"), { status: 409, code: "preview_changed" });
+  if (computePreviewDigest(loadExternalSourcesRegistry({ home: ctx.home })) !== ctx.revision)
+    throw stalePreviewError("来源登记已变化，请重新预览");
+}
+
+function assertUpdatePreconditions(ctx, plans) {
+  assertCurrentRegistry(ctx);
+  for (const p of plans) {
+    for (const [i, [, slots]] of p.slots.entries()) {
+      const current = slots.map(([, name]) => computeTargetSlotDigest(p.targets[i].path, name));
+      if (computePreviewDigest(current) !== computePreviewDigest(slots))
+        throw stalePreviewError("目标已变化，请重新预览");
+    }
+  }
 }
 
 function finishUpdates(ctx, fetched) {
   const { home, dryRun = false, expectedPreview, records, reg } = ctx;
   assertCurrentRegistry(ctx);
   const plans = records.map((r, i) => planSource(ctx, r, fetched, i));
-  const preview = computeOperationPreviewDigest(["update", ctx.revision, plans.map(p => [
+  const preview = computePreviewDigest(["update", ctx.revision, plans.map(p => [
     p.record.id, p.commit, p.checks, p.entries.map(e => [e.name, e.subdir, e.expectedArtifact]), p.slots,
   ])]);
-  if (expectedPreview != null && preview !== expectedPreview)
-    throw Object.assign(new Error("预览已变化，请重新预览后再确认"), { status: 409, code: "preview_changed" });
+  assertExpectedPreview(preview, expectedPreview);
   if (!dryRun) {
+    assertUpdatePreconditions(ctx, plans);
+    let materializedAny = false;
     for (const p of plans) {
       if (!p.commit) continue;
       for (const e of p.entries) {
         if (e.sourceRef !== p.commit) continue;
         materializeTier1Skill({ name: e.name, sourceId: p.record.id, source: e.source, url: p.record.url,
           commit: p.commit, subdir: e.subdir, files: e.expectedFiles, artifact: e.expectedArtifact }, { home });
+        materializedAny = true;
       }
     }
-    assertCurrentRegistry(ctx);
-    for (const p of plans) {
-      for (const [i, [, slots]] of p.slots.entries()) {
-        const current = slots.map(([, name]) => computeTargetSlotDigest(p.targets[i].path, name));
-        if (computeOperationPreviewDigest(current) !== computeOperationPreviewDigest(slots))
-          throw Object.assign(new Error("目标已变化，请重新预览"), { status: 409, code: "preview_changed" });
-      }
+    if (materializedAny) {
+      assertUpdatePreconditions(ctx, plans);
     }
   }
+  const pendingSnapshots = [];
   const sources = plans.map(({ record, previous, entries, checks, targets, commit }) => {
     const rows = targets.map(loc => updateTarget(ctx, entries.filter(e => loc.names.includes(e.name)), loc, checks));
     for (const check of checks) {
@@ -1670,7 +1830,7 @@ function finishUpdates(ctx, fetched) {
       for (const e of entries) {
         if (rows.some(t => t.heldBack.includes(e.name)) || e.expectedArtifact === next.get(e.name).artifact) continue;
         if (!commit) {
-          persistLibrarySkillSnapshot(e.dir, { home, sourceId: record.id, skillName: e.name });
+          pendingSnapshots.push({ dir: e.dir, sourceId: record.id, skillName: e.name });
         }
         next.set(e.name, { ...next.get(e.name), subdir: e.subdir, ...(commit ? { commit } : {}),
           artifact: e.expectedArtifact, files: e.expectedFiles });
@@ -1682,20 +1842,54 @@ function finishUpdates(ctx, fetched) {
       oldCommit, newCommit: commit, advanced: commit ? commit !== oldCommit : checks.some(c => c.status === "update_available"),
       changedFiles, checks, skills: checks.map(c => c.name), targets: rows };
   });
-  if (!dryRun && computeOperationPreviewDigest(reg) !== ctx.revision) {
-    assertCurrentRegistry(ctx);
-    saveExternalSourcesRegistry(reg, { home });
+  let registryConflict = null;
+  if (!dryRun && (pendingSnapshots.length > 0 || computePreviewDigest(reg) !== ctx.revision)) {
+    const conflictMsg = "目标副本已更新，但来源登记在写入期间发生变化，未覆盖 sources.json，请刷新后核对";
+    try {
+      withExternalSourcesRegistryLock({ home }, () => {
+        if (computePreviewDigest(loadExternalSourcesRegistry({ home })) !== ctx.revision) {
+          registryConflict = conflictMsg;
+          return;
+        }
+        for (const snap of pendingSnapshots) {
+          persistLibrarySkillSnapshot(snap.dir, { home, sourceId: snap.sourceId, skillName: snap.skillName });
+        }
+        saveExternalSourcesRegistry(reg, { home });
+      });
+    } catch (err) {
+      if (err?.code === "registry_lock") {
+        registryConflict = conflictMsg;
+      } else {
+        throw err;
+      }
+    }
   }
   const checks = sources.flatMap(s => s.checks);
   const counts = {};
   for (const c of checks) counts[c.status] = (counts[c.status] ?? 0) + 1;
   const allTargets = sources.flatMap(s => s.targets);
-  const { completed, heldBack } = summarizeTargets(allTargets);
+  const { completed, heldBack } = summarizeTargetRows(allTargets);
   const failed = checks.filter(c => ["error", "unknown", "source_missing"].includes(c.status)).length;
-  const ok = !failed && allTargets.every(t => t.ok);
-  const status = !checks.length || counts.unsupported === checks.length ? "empty" :
-    !ok ? "partial_failure" : heldBack ? "held" : "complete";
-  return { schemaVersion: 1, ok, command: "update", dryRun, preview, sources, summary: { status, counts, completed, heldBack } };
+  const ok = !registryConflict && !failed && allTargets.every(t => t.ok);
+  const status = registryConflict
+    ? "partial_failure"
+    : !checks.length || counts.unsupported === checks.length
+      ? "empty"
+      : !ok
+        ? "partial_failure"
+        : heldBack
+          ? "held"
+          : "complete";
+  return {
+    schemaVersion: 1,
+    ok,
+    ...(registryConflict ? { code: "registry_conflict", error: registryConflict, registryConflict } : {}),
+    command: "update",
+    dryRun,
+    preview,
+    sources,
+    summary: { status, counts, completed, heldBack },
+  };
 }
 
 export function removeExternalSource({
@@ -1733,21 +1927,21 @@ export function removeExternalSource({
   const isShared = (loc) => samePhysicalPath(loc.path, sharedPath);
   const hasExplicitTargetScope = agents !== null || target !== null || projectDir !== null;
   const locations = !uninstall ? [] : hasExplicitTargetScope
-    ? resolveExternalWriteTargets({ agents, target, projectDir, home, cwd }).targets
+    ? resolveTargetScope({ agents, target, projectDir, mode: "uninstall", home, cwd }).targets
     : collectLocationsForSource(record, home);
   const skillNames = (record.skills ?? []).map((sk) => sk.name);
   // What the confirmation saw; removal below must still find these directories and reader slots.
-  const pins = new Map(locations.map((loc) => [loc.key, fileId(loc.path)]));
+  const pins = pinTargetDirectories(locations);
   const readerPins = new Map();
-  const preview = computeOperationPreviewDigest(["source-remove", record, uninstall, locations.map((loc) => [
+  const preview = computePreviewDigest(["source-remove", record, uninstall, locations.map((loc) => [
     loc.key, skillNames.map((name) => [
       computeTargetSlotDigest(loc.path, name), isShared(loc) ? pinReaders(readerPins, { name, home }) : [],
     ]),
   ])]);
-  if (expectedPreview != null && preview !== expectedPreview)
-    throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
+  assertExpectedPreview(preview, expectedPreview);
 
   if (uninstall) {
+    const wsRoot = effectiveRepoRoot(repoRoot === defaultRepoRoot ? null : repoRoot);
     const cache = new Map();
     const released = new Set();
     // Fan-out links go before the shared copy they point to.
@@ -1760,49 +1954,27 @@ export function removeExternalSource({
       const failures = [];
 
       const conflict = (name, reason) => skipRow({ skippedConflict, skipped }, name, reason);
-      const removeOne = (sk) => {
+      for (const sk of record.skills ?? []) {
         const installDir = join(loc.path, sk.name);
-        const slot = slotId(installDir, pins.get(loc.key));
-        const source = `external:${record.id}/${sk.name}`;
-        const link = inspectManagedLink({ targetRoot: loc.path, name: sk.name, repoRoot, sharedPath });
-        if (link) {
-          if (link.canonicalSource !== source) return;
-          const gone = dryRun ? null : removeOwnedLink({ targetRoot: loc.path, name: sk.name, link, root: repoRoot, home, slot });
-          if (gone && gone.action !== "removed") return conflict(sk.name, gone.reasons.join(", "));
-          released.add(slotId(installDir));
-          removed.push(sk.name);
-          return;
-        }
-        const receipt = readReceipt(installDir, loc.path, sk.name);
-        if (receipt?.source !== source) return;
-
-        const st = inspect(loc.path, sk.name, null, cache, { root: repoRoot });
-        if (!st.allowedActions.includes("uninstall")) return conflict(sk.name, st.state);
-        if (isShared(loc)) {
-          const detached = detachFanoutLinks({ name: sk.name, home, root: repoRoot, dryRun, released, expected: readerPins.get(sk.name) ?? new Set() });
-          materialized.push(...detached.materialized);
-          if (detached.blocked) return conflict(sk.name, detached.blocked);
-        }
-        if (!dryRun) {
-          const row = uninstallSkill({
+        if (!lstatSync(installDir, { throwIfNoEntry: false })) continue;
+        try {
+          const res = removeManagedEntry({
             targetRoot: loc.path,
             name: sk.name,
-            expectedPreview: st.preview,
-            expectedSlot: slot,
-            root: repoRoot,
+            root: wsRoot,
             home,
+            dryRun,
+            cache,
+            released,
+            expectedSlot: slotId(installDir, pins.get(loc.path)?.id),
+            expectedSource: `external:${record.id}/${sk.name}`,
+            expectedReaders: readerPins.get(sk.name) ?? new Set(),
           });
-          if (row.action !== "uninstalled" && row.action !== "absent")
-            return conflict(sk.name, row.reasons?.join(", ") || row.action);
-        }
-        removed.push(sk.name);
-      };
-
-      for (const sk of record.skills ?? []) {
-        if (!existsSync(join(loc.path, sk.name))) continue;
-        try {
-          if (isShared(loc)) withSharedEntry({ name: sk.name, home, dryRun }, () => removeOne(sk));
-          else removeOne(sk);
+          materialized.push(...res.materialized);
+          if (res.outcome === "removed") removed.push(sk.name);
+          else if (res.outcome === "skipped" || res.outcome === "stale") {
+            conflict(sk.name, res.reason || "预览已变化，请刷新后重试");
+          }
         } catch (err) {
           failures.push(`${sk.name}: ${err.message}`);
         }
@@ -1830,17 +2002,38 @@ export function removeExternalSource({
     }
   }
 
+  let registryConflict = null;
   if (!dryRun && !anyFailure) {
-    reg.sources.splice(idx, 1);
-    saveExternalSourcesRegistry(reg, { home });
-    if (record.kind === "dir" || record.kind === "archive") {
-      rmSync(join(externalLibraryRoot(home), record.id), { recursive: true, force: true });
+    const conflictMsg = "来源登记在移除期间发生变化，已保留最新登记，请刷新后核对";
+    try {
+      withExternalSourcesRegistryLock({ home }, () => {
+        const currentReg = loadExternalSourcesRegistry({ home });
+        const currentIdx = currentReg.sources.findIndex((s) => s.id === record.id);
+        if (currentIdx !== -1) {
+          if (computePreviewDigest(currentReg.sources[currentIdx]) !== computePreviewDigest(record)) {
+            registryConflict = conflictMsg;
+            return;
+          }
+          currentReg.sources.splice(currentIdx, 1);
+          saveExternalSourcesRegistry(currentReg, { home });
+          if (record.kind === "dir" || record.kind === "archive") {
+            rmSync(join(externalLibraryRoot(home), record.id), { recursive: true, force: true });
+          }
+        }
+      });
+    } catch (err) {
+      if (err?.code === "registry_lock") {
+        registryConflict = conflictMsg;
+      } else {
+        throw err;
+      }
     }
   }
 
   return {
     schemaVersion: 1,
-    ok: !anyFailure,
+    ok: !anyFailure && !registryConflict,
+    ...(registryConflict ? { code: "registry_conflict", error: registryConflict, registryConflict } : {}),
     command: "source-remove",
     dryRun,
     preview,
@@ -1854,5 +2047,3 @@ export function removeExternalSource({
     targets: targetResults,
   };
 }
-
-export { diffTier1Commits, resolveAllUniqueLocations };

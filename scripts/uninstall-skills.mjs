@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
 import { uninstallBatch } from "./skill-install-batch.mjs";
@@ -8,73 +8,23 @@ import { discoverSkills } from "./skill-links.mjs";
 import { effectiveRepoRoot } from "./skill-routing.mjs";
 import {
   SKILL_LOCATIONS,
-  displayHomePath,
-  findSkillLocation,
-  normalizeLocationKey,
-  resolveAllUniqueLocations,
+  formatLegacyTargetLabel,
   resolveLocationInfo,
+  resolveTargetScope,
   userHome,
 } from "./agent-registry.mjs";
 
-const LEGACY_ALIASES = {
-  agents: "shared",
-  gemini: "antigravity",
-};
-
 const LOCATION_COUNT = SKILL_LOCATIONS.length;
-const VALID_LOCATION_KEYS = [
-  "agents",
-  "claude",
-  "workbuddy",
-  "gemini",
-  ...SKILL_LOCATIONS.map((l) => l.id).filter((id) => !["claude", "workbuddy"].includes(id)),
-];
-
-function isCustomPathTarget(val) {
-  return isAbsolute(val) || val.includes("/") || val.includes("\\") || val.startsWith(".");
-}
 
 function resolveUninstallTargets(requested, home = userHome()) {
-  if (requested !== null && requested !== undefined && requested !== "both" && requested !== "all") {
-    const mapped = LEGACY_ALIASES[requested] ?? requested;
-    const loc = findSkillLocation(mapped);
-    if (loc) {
-      const info = resolveLocationInfo(loc, home);
-      return [{ key: info.normalizedKey, label: requested, display: info.display, path: info.path }];
-    }
-    if (isCustomPathTarget(requested)) {
-      const abs = resolve(requested);
-      return [{ key: normalizeLocationKey(abs), label: abs, display: displayHomePath(abs, home), path: abs }];
-    }
-    throw new Error(`非法 --target '${requested}'`);
-  }
-
-  if (requested === "both") {
-    const seen = new Set();
-    const out = [];
-    for (const [label, id] of [["agents", "shared"], ["claude", "claude"]]) {
-      const info = resolveLocationInfo(id, home);
-      if (seen.has(info.normalizedKey)) continue;
-      seen.add(info.normalizedKey);
-      out.push({ key: info.normalizedKey, label, display: info.display, path: info.path });
-    }
-    return out;
-  }
-
-  // Default (null) and "all": cover shared + claude + every existing registered host directory
-  const baseKeys = new Set([
-    resolveLocationInfo("shared", home).normalizedKey,
-    resolveLocationInfo("claude", home).normalizedKey,
-  ]);
-  const allUnique = resolveAllUniqueLocations(home);
-  return allUnique
-    .filter((loc) => baseKeys.has(loc.key) || existsSync(loc.path))
-    .map((loc) => ({
-      key: loc.key,
-      label: loc.locationIds[0] === "shared" ? "agents" : loc.locationIds[0] === "antigravity" ? "gemini" : loc.locationIds[0],
-      display: loc.display,
-      path: loc.path,
-    }));
+  return resolveTargetScope({
+    target: requested ?? "all",
+    mode: "uninstall",
+    home,
+  }).targets.map((loc) => ({
+    ...loc,
+    label: formatLegacyTargetLabel(loc, requested),
+  }));
 }
 
 const targetsLabel = (targets) => targets.map((t) => t.display).join(" + ");
@@ -109,15 +59,7 @@ function parseArgs(argv) {
     else throw new Error(`未知参数: ${arg}`);
   }
   if (options.target !== null) {
-    const mapped = LEGACY_ALIASES[options.target] ?? options.target;
-    if (
-      options.target !== "both" &&
-      options.target !== "all" &&
-      !findSkillLocation(mapped) &&
-      !isCustomPathTarget(options.target)
-    ) {
-      throw new Error(`非法 --target '${options.target}'（可选: ${[...VALID_LOCATION_KEYS, "both", "all"].join(", ")} 或目录路径）`);
-    }
+    resolveTargetScope({ target: options.target, mode: "uninstall" });
   }
   return options;
 }

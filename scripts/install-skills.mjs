@@ -18,12 +18,11 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, relative } from "node:path";
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
 import {
   SETS,
-  TARGET_DIRS,
   discoverRepoSkills,
   discoverSkills,
   repoRoot,
@@ -34,40 +33,22 @@ import {
   deriveWriteTargets,
   detectAgent,
   findAgent,
-  normalizeLocationKey,
+  formatLegacyTargetLabel,
   recordCliLocator,
   resolveDefaultAgentIds,
   resolveLocationInfo,
   resolveLocationPath,
-  userHome,
+  resolveTargetScope,
 } from "./agent-registry.mjs";
+import { hasFatalSourceSkip } from "./skill-confirmation.mjs";
 import { installBatch } from "./skill-install-batch.mjs";
 import { DEFAULT_INSTALL_MODE, combineInstallModeFlag } from "./skill-install-mode.mjs";
 import { effectiveRepoRoot, executeRoutedSkillPlan, filterSkillsBySet, loadCatalog } from "./skill-routing.mjs";
-
-const TARGETS = {
-  agents: () => resolveLocationPath("shared"),
-  claude: () => resolveLocationPath("claude"),
-  workbuddy: () => resolveLocationPath("workbuddy"),
-  gemini: () => resolveLocationPath("antigravity"),
-  antigravity: () => resolveLocationPath("antigravity"),
-};
-
-const TARGET_KEYS = Object.keys(TARGET_DIRS);
 
 const INSTALL_MODE_CHOICES = [
   { value: "link", label: "link 直链仓库工作目录（仓库改动立即生效 · 默认）" },
   { value: "copy", label: "copy 写 1 份副本到 ~/.agents/skills，其余宿主联接到它" },
 ];
-
-function resolveLegacyTargetKeys(target) {
-  if (target === "all") return Object.keys(TARGET_DIRS);
-  if (target === "both") return ["agents", "claude"];
-  if (target !== null && target in TARGET_DIRS) return [target];
-  const keys = ["agents", "claude"];
-  if (existsSync(resolveLocationPath("workbuddy"))) keys.push("workbuddy");
-  return keys;
-}
 
 function usage() {
   const detected = [];
@@ -105,10 +86,6 @@ function launchManagerUi() {
     stdio: "inherit",
   });
   return result.status ?? 0;
-}
-
-function isCustomPathTarget(val) {
-  return isAbsolute(val) || val.includes("/") || val.includes("\\") || val.startsWith(".");
 }
 
 function parseArgs(argv) {
@@ -163,15 +140,8 @@ function parseArgs(argv) {
     }
   }
 
-  if (
-    options.target !== null &&
-    ![...Object.keys(TARGETS), "both", "all"].includes(options.target) &&
-    !isCustomPathTarget(options.target)
-  ) {
-    throw new Error(`非法 --target '${options.target}'（可选: ${[...TARGET_KEYS, "both", "all"].join(", ")} 或目录路径）`);
-  }
-  if (options.target !== null && options.agents !== null) {
-    throw new Error("--target 与 --agents 不能同时使用");
+  if (options.target !== null) {
+    resolveTargetScope({ target: options.target, agents: options.agents, mode: "install" });
   }
   if (options.set !== null && !(options.set in SETS)) {
     throw new Error(`非法 --set '${options.set}'（可选: ${Object.keys(SETS).join(", ")}）`);
@@ -213,22 +183,6 @@ function listMode(skills) {
   console.log(`\n共 ${skills.length} 个技能: default ${count("default")} / progress ${count("progress")} / all ${count("all")}`);
 }
 
-function hasFatalSourceSkip(result, { explicitSkills = false } = {}) {
-  const sourceSkips = (result.skipped ?? []).filter((s) => s.kind === "source");
-  if (sourceSkips.length === 0) return false;
-  if (explicitSkills) return true;
-  const anyBrokenSource = sourceSkips.some(
-    (s) => !String(s.reason ?? "").includes("untracked files need explicit inclusion:"),
-  );
-  if (anyBrokenSource) return true;
-  const progressed =
-    (result.created?.length ?? 0) +
-    (result.repaired?.length ?? 0) +
-    (result.kept?.length ?? 0) +
-    (result.skippedConflict?.length ?? 0);
-  return progressed === 0;
-}
-
 function printFallbacks(target, indent) {
   for (const p of target.plans) if (p.fallbackReason) console.log(`${indent}${p.name} 未按所选模式安装 · ${p.fallbackReason}`);
 }
@@ -251,18 +205,17 @@ function runLegacyTargetInstall({ target, set, installMode, dryRun, only, skillN
     return true;
   }
 
-  const custom = target !== null && isCustomPathTarget(target) && !(target in TARGETS);
-  const locations = custom
-    ? [{ label: resolve(target), path: resolve(target) }]
-    : resolveLegacyTargetKeys(target === "antigravity" ? "gemini" : target).map((label) => ({ label, path: TARGETS[label]() }));
-  const targets = new Map();
-  for (const t of locations) {
-    const key = normalizeLocationKey(t.path);
-    if (!targets.has(key)) targets.set(key, { ...t, key });
-  }
+  const targets = resolveTargetScope({
+    target,
+    mode: "install",
+    defaultStrategy: "legacy-install",
+  }).targets.map((loc) => ({
+    ...loc,
+    label: formatLegacyTargetLabel(loc),
+  }));
   const rowSets = installBatch({
     installMode,
-    targets: [...targets.values()],
+    targets,
     all,
     selected,
     verb: only || skillNames ? "install" : "sync-set",

@@ -1,16 +1,16 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
 import { resolveLocationInfo, userHome } from "./agent-registry.mjs";
+import { assertExpectedPreview } from "./skill-confirmation.mjs";
 import {
-  backfillRecordedLinkPhysicalPath, changes, INSTALLER_ID, RECEIPT_FILE, checkTarget, createDirLink, findDependentLinks, forgetLink, hasJournal,
-  holdLock, installLink, installSkill, inspect, materializeLink, overlapsSource, recover, removeLink as unlinkEntry, resolveSkillDir,
-  retiredRecord, uninstallSkill,
+  backfillRecordedLinkPhysicalPath, changes, INSTALLER_ID, RECEIPT_FILE, createDirLink, forgetLink, hasJournal,
+  installLink, installSkill, inspect, overlapsSource, recover, resolveSkillDir, retiredRecord,
 } from "./skill-install-copy.mjs";
 import {
   DEFAULT_INSTALL_MODE, inspectManagedLink, linkMatchesStep, planSkillTopology, slotKey, slotReceipt,
 } from "./skill-install-mode.mjs";
+import { pinReaders, removeManagedEntry, verifier } from "./skill-removal.mjs";
 import { fileId, samePhysicalPath, slotId } from "./skill-paths.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,12 +20,6 @@ const nameKey = (n, platform = process.platform) =>
 const STALE_PREVIEW = "预览已变化，请刷新后重试";
 const STORE_NOT_READY = "共享副本未就绪，未建立联接";
 const READS_EDITED_COPY = "当前联接的共享副本有本地修改或已损坏，保留原联接";
-
-export function summarizeTargets(targets) {
-  const completed = targets.reduce((n, t) => n + t.created.length + t.repaired.length + t.removed.length, 0);
-  const heldBack = targets.reduce((n, t) => n + t.heldBack.length, 0);
-  return { completed, heldBack };
-}
 
 /** List a skill as skipped. Kind "source" means its source is not ready, any other kind that the slot is protected. */
 export function skipRow(rows, name, reason, kind = "conflict") {
@@ -82,98 +76,6 @@ const asResolved = (entry, root) =>
   entry.delegated || entry.sourceError || (typeof entry.source === "string" && Number.isInteger(entry.tier))
     ? entry : resolveSkillDir(entry.dir, { name: entry.name, root });
 
-/**
- * `slot` is the slotId confirmed when the link was checked. A directory retargeted or replaced since
- * then fails, so the slot is never derived again from the path at removal time.
- */
-export const verifier = (at, slot) => () =>
-  slotId(join(at.targetRoot, at.name)) === slot && Boolean(inspectManagedLink(at)?.owned);
-
-/** Remove a link this installer owns, through the lock of its directory, and drop its record. */
-export function removeOwnedLink({ targetRoot, name, link, root = repoRoot, home = userHome(), slot }) {
-  const sharedPath = resolveLocationInfo("shared", home).path;
-  const row = unlinkEntry({ targetRoot, name, link: link.linkTarget, verify: verifier({ targetRoot, name, repoRoot: root, sharedPath }, slot) });
-  if (row.action === "removed" && link.viaShared) forgetLink({ canonicalRoot: sharedPath, linkPath: join(targetRoot, name) });
-  return row;
-}
-
-/**
- * Run a check-then-remove of `<shared>/<name>` as one step. A live lock on the shared directory
- * throws before any host is touched.
- */
-export function withSharedEntry({ name, home = userHome(), dryRun = false }, fn) {
-  const sharedPath = resolveLocationInfo("shared", home).path;
-  return dryRun || !existsSync(sharedPath) ? fn() : holdLock({ targetRoot: sharedPath, name }, fn);
-}
-
-/**
- * Other host entries that read the shared copy of `name`. `released` holds the slots this operation
- * removes itself, which matters for a dry run where they are still on disk.
- */
-export function findSharedReaders({ name, home = userHome(), released = new Set() }) {
-  const { links, unreachable } = findDependentLinks({ targetRoot: resolveLocationInfo("shared", home).path, name, home });
-  const outside = row => !released.has(slotId(row.linkPath));
-  return { links: links.filter(outside), unreachable: unreachable.filter(outside) };
-}
-
-/** What a confirmation has to pin about those readers: which physical slots, and where each link leads now. */
-export const describeReaders = ({ links, unreachable }) =>
-  [...links.map(l => `${slotId(l.linkPath)}|${l.linkPath}>${l.linkTarget}`), ...unreachable.map(u => `${slotId(u.linkPath)}|${u.linkPath}?`)];
-
-/** Describe the readers of the shared copy for a preview, and keep their slots in `pins` (name -> Set) for the detach that follows it. */
-export function pinReaders(pins, { name, home, released }) {
-  const found = findSharedReaders({ name, home, released });
-  pins.set(name, new Set(found.links.map(l => l.slot)));
-  return describeReaders(found);
-}
-
-/**
- * Must run before `<shared>/<name>` disappears: every host still linked to it gets the entity itself.
- * The shared directory stays locked, and all affected directories are checked before the first one is
- * changed. If one fails later on, the result still names those already converted and `blocked` keeps
- * the shared copy, so a retry is safe. Call it and the removal inside one withSharedEntry.
- * `expected` holds the reader slots the caller confirmed; any other slot refuses before the first write.
- */
-export function detachFanoutLinks({ name, home = userHome(), root = repoRoot, dryRun = false, released = new Set(), expected = null }) {
-  return withSharedEntry({ name, home, dryRun }, () => {
-    const sharedPath = resolveLocationInfo("shared", home).path;
-    const { links, unreachable } = findSharedReaders({ name, home, released });
-    const materialized = [];
-    const stop = (row, reason) => ({ materialized, blocked: `${row.display} 仍联接此共享副本，未能转为独立安装 · ${reason}` });
-    if (unreachable.length) {
-      const [row] = unreachable;
-      return stop(row, row.pending ? row.reason : `目录当前不可读 (${row.reason})`);
-    }
-    const moved = expected && links.find(row => !expected.has(row.slot));
-    if (moved) return stop(moved, "确认后联接位置已变化，请重新预览");
-    const store = inspectManagedLink({ targetRoot: sharedPath, name, repoRoot: root, sharedPath });
-    if (!dryRun) {
-      for (const row of links) {
-        const ready = checkTarget({ targetRoot: row.targetRoot, name });
-        if (ready.action !== "ready") return stop(row, ready.reasons.join(", "));
-      }
-    }
-    for (const row of links) {
-      const { linkPath, targetRoot, linkTarget, display, slot } = row;
-      if (!dryRun) {
-        const verify = verifier({ targetRoot, name, repoRoot: root, sharedPath }, slot);
-        let done;
-        try {
-          done = store
-            ? installLink({ targetRoot, name, destination: store.resolvedTarget, current: { kind: "link", link: linkTarget, verify }, root, expectedSlot: slot })
-            : materializeLink({ targetRoot, name, link: linkTarget, fromRoot: sharedPath, verify, root });
-        } catch (err) {
-          return stop(row, err.message);
-        }
-        if (!["linked", "materialized"].includes(done.action)) return stop(row, done.reasons.join(", "));
-        forgetLink({ canonicalRoot: sharedPath, linkPath });
-      }
-      materialized.push({ name, path: linkPath, display, linkTarget, becomes: store ? "repo-link" : "independent-copy" });
-    }
-    return { materialized, blocked: null };
-  });
-}
-
 /** Finish what a killed run left behind, so its journal does not turn this run into a stale preview. */
 function settle(paths) {
   for (const targetRoot of new Set(paths)) {
@@ -183,13 +85,6 @@ function settle(paths) {
       // A live lock or an unreadable journal is reported by the first write to this directory.
     }
   }
-}
-
-/** Refuse a confirmation that no longer describes the disk, before anything is written. */
-export function assertSamePreviews(current, expected) {
-  const filled = previews => Object.fromEntries(Object.entries(previews ?? {}).filter(([, rows]) => Object.keys(rows).length));
-  if (!isDeepStrictEqual(filled(current), filled(expected)))
-    throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
 }
 
 /**
@@ -249,41 +144,45 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
   const lockSlot = name => slotId(join(target, name), pin.id);
 
   const seenReaders = new Map();
-  /** Removing the shared entity: hosts linked to it come first. */
-  const detach = (name) => {
-    if (!isShared) return true;
-    const { materialized, blocked } = detachFanoutLinks({ name, home, root: sourceRoot, dryRun, released, expected: seenReaders.get(name) ?? new Set() });
-    result.materialized.push(...materialized);
-    if (blocked) skip(name, blocked);
-    return !blocked;
-  };
   const readers = name => isShared ? pinReaders(seenReaders, { name, home, released }) : [];
   const removalPreview = (name, st) => ["uninstall/" + st, slotAt(name), ...readers(name)].join("|");
-  const removingShared = (name, fn) => isShared ? withSharedEntry({ name, home, dryRun }, fn) : fn();
   /** A link to an edited shared copy is how this host reads those edits; pointing it elsewhere would drop them silently. */
   const readsEditedCopy = (name, link) => {
     if (!link.viaShared) return false;
     const st = inspect(sharedPath, name, null, cache, { root: sourceRoot });
     return st.kind === "busy" || (st.kind === "managed" && (st.localChanged || st.preservedUserFiles.length > 0));
   };
-  const removeLink = (name, link, dir) => {
-    const slot = lockSlot(name);
-    if (stalePreview(name, removalPreview(name, `${link.state}/${link.linkTarget}`))) return;
-    if (!link.owned) return skip(name, link.reason);
-    if (link.healthy && !detach(name)) return;
-    if (!dryRun) {
-      const row = removeOwnedLink({ targetRoot: target, name, link, root: sourceRoot, home, slot });
-      if (row.action !== "removed") return skip(name, row.reasons.join(", "));
+  const applyRemoval = (name, opts = {}) => {
+    const res = removeManagedEntry({
+      targetRoot: target,
+      name,
+      root: opts.root ?? sourceRoot,
+      home,
+      dryRun,
+      cache,
+      released,
+      expectedSlot: lockSlot(name),
+      expectedReaders: () => seenReaders.get(name) ?? new Set(),
+      checkPreview: ({ kind, link, status }) =>
+        !stalePreview(name, removalPreview(name, kind === "link" ? `${link.state}/${link.linkTarget}` : status.preview)),
+      checkChanges: (st) => recordChanges(result, st, true, dryRun, allowRemoval),
+      ...opts,
+    });
+    result.materialized.push(...res.materialized);
+    if (res.outcome === "removed") {
+      result.removed.push(name);
+      if (res.restore) result.restore.push(res.restore);
+    } else if (
+      (res.outcome === "skipped" && res.reason) ||
+      (res.outcome === "stale" && !result.skippedConflict.includes(name))
+    ) {
+      skip(name, res.reason || STALE_PREVIEW);
     }
-    released.add(slotId(join(target, name)));
-    result.removed.push(name);
-    if (dir && link.healthy) result.restore.push({ skillName: name, targetDir: dir, linkTarget: link.linkTarget, linkState: link.state, locationPath: target });
   };
 
-  const copyOne = (entry, { removing, step = null, fallback = false }) => {
-    const { name, dir } = entry;
+  const copyOne = (entry, { step = null, fallback = false }) => {
+    const { name } = entry;
     const link = slotLink(name);
-    if (removing && link) return removeLink(name, link, dir);
     const skill = asResolved(entry, sourceRoot);
     // A plain copy install meets a fan-out link to the same source: the host already reads it.
     if (link && !step && link.healthy && link.canonicalSource && link.canonicalSource === skill.source) return keepLink(name, link);
@@ -294,43 +193,36 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
       return skip(name, READS_EDITED_COPY);
     }
     const st = inspect(target, name, skill, cache, { root: sourceRoot });
-    const mode = removing ? "uninstall" : st.kind === "absent" ? "install" : st.state === "version-changed" ? "refresh" : "update";
+    const mode = st.kind === "absent" ? "install" : st.state === "version-changed" ? "refresh" : "update";
     if (!fallback) {
       const prefix = step ? `${step.installMode}|${step.kind}|` : "";
-      if (stalePreview(name, prefix + (removing ? removalPreview(name, st.preview) : `${mode}/${st.preview}|${slot}`))) return;
+      if (stalePreview(name, prefix + `${mode}/${st.preview}|${slot}`)) return;
     }
-    if (!removing && st.state === "synced") {
+    if (st.state === "synced") {
       result.kept.push(name);
       return;
     }
     if (replaceLink ? st.publication.error : !st.allowedActions.includes(mode)) {
-      const isSourceErr = !removing && Boolean(st.publication?.error) && (replaceLink || st.kind !== "foreign") && !st.sourceMismatch;
+      const isSourceErr = Boolean(st.publication?.error) && (replaceLink || st.kind !== "foreign") && !st.sourceMismatch;
       skip(name, st.publication.error || st.error || st.foreignReason || st.state, isSourceErr ? "source" : "conflict");
       return;
     }
-    if (!recordChanges(result, st, removing, dryRun, allowRemoval)) return;
-    if (removing && !detach(name)) return;
+    if (!recordChanges(result, st, false, dryRun, allowRemoval)) return;
     if (!dryRun) {
       claim();
       const opts = { name, targetRoot: target, skill, root: sourceRoot, expectedPreview: st.preview, expectedSlot: lockSlot(name) };
-      const row = replaceLink ? installSkill({ ...opts, mode: "switch", verifyLink: verifier(at(name), opts.expectedSlot) })
-        : removing ? uninstallSkill({ ...opts, home })
-          : installSkill({ ...opts, mode });
+      const row = replaceLink
+        ? installSkill({ ...opts, mode: "switch", verifyLink: verifier(at(name), opts.expectedSlot) })
+        : installSkill({ ...opts, mode });
       if (["blocked", "deferred"].includes(row.action)) {
         skip(name, row.reasons.join(", "));
         return;
       }
       if (replaceLink && link.viaShared) forgetLink({ canonicalRoot: sharedPath, linkPath: join(target, name) });
-      if (!removing && !row.receiptOnly)
+      if (!row.receiptOnly)
         result.bytesCopied += st.publication.files.reduce((n, f) => n + f.size, 0);
     }
-    if (removing) {
-      result.removed.push(name);
-      if (dir) result.restore.push({ skillName: name, targetDir: dir, artifact: st.receipt.hashes.artifact,
-        included: st.receipt.included, excluded: st.receipt.excluded, locationPath: target });
-    } else {
-      result[mode === "install" ? "created" : "repaired"].push(name);
-    }
+    result[mode === "install" ? "created" : "repaired"].push(name);
   };
 
   const linkOne = (entry, step) => {
@@ -373,7 +265,7 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
       if (row.action === "unsupported") {
         const plan = result.plans.find(p => p.name === name);
         Object.assign(plan, { kind: "copy-fallback", destination: null, effectiveMode: "copy", fallbackReason: `系统拒绝建立联接，改用单目录副本 · ${row.reasons.join(", ")}` });
-        return copyOne(entry, { removing: false, step, fallback: true });
+        return copyOne(entry, { step, fallback: true });
       }
       if (row.action !== "linked") return skip(name, row.reasons.join(", "));
       if (link?.viaShared && step.kind !== "fanout-link") forgetLink({ canonicalRoot: sharedPath, linkPath: path });
@@ -410,8 +302,8 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
         result.plans.push({ name, kind, destination, effectiveMode, fallbackReason });
       }
       if (step?.destination) linkOne(entry, step);
-      else if (removing) removingShared(name, () => copyOne(entry, { removing, step }));
-      else copyOne(entry, { removing, step });
+      else if (removing) applyRemoval(name, { skill: () => asResolved(entry, sourceRoot), dir: entry.dir });
+      else copyOne(entry, { step });
     } catch (err) {
       failedNames.add(name);
       result.failures.push(name + ": " + err.message);
@@ -419,27 +311,17 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
   }
   if (effectiveRoot && (verb === "sync-set" || verb === "uninstall") && existsSync(target)) {
     const sweep = sweepRetired ?? (verb === "sync-set" || (verb === "uninstall" && all.length > 0 && all.every(s => names.has(s.name))));
-    const removeRetired = (name) => {
-      const st = inspect(target, name, null, cache, { root: effectiveRoot });
-      if (stalePreview(name, removalPreview(name, st.preview))) return;
-      if (!st.allowedActions.includes("uninstall")) return skip(name, st.state);
-      if (!recordChanges(result, st, true, dryRun, allowRemoval)) return;
-      if (!detach(name)) return;
-      if (!dryRun) {
-        const row = uninstallSkill({ name, targetRoot: target, expectedPreview: st.preview, root: effectiveRoot, home, expectedSlot: lockSlot(name) });
-        if (["blocked", "deferred"].includes(row.action)) return skip(name, row.reasons.join(", "));
-      }
-      result.removed.push(name);
-    };
     for (const e of readdirSync(target, { withFileTypes: true })) {
       if (allNames.has(nameKey(e.name, platform)) || e.name.startsWith(".") || e.name.startsWith("_")) continue;
       if (lstatSync(join(target, e.name), { throwIfNoEntry: false })?.isSymbolicLink()) {
         try {
-          removingShared(e.name, () => {
-            const link = slotLink(e.name);
-            // Unnamed links go only when nothing current backs them: the repo entry is gone or its shared copy is retired.
-            const obsolete = link.state === "broken-managed-link" || (link.canonicalSource && retiredRecord(link.canonicalSource, e.name, effectiveRoot));
-            if (link.owned && (names.has(e.name) || (sweep && obsolete))) removeLink(e.name, link, null);
+          applyRemoval(e.name, {
+            root: effectiveRoot,
+            expectedSource: (_src, { kind, link }) =>
+              kind === "link" &&
+              link.owned &&
+              (names.has(e.name) ||
+                (sweep && (link.state === "broken-managed-link" || Boolean(link.canonicalSource && retiredRecord(link.canonicalSource, e.name, effectiveRoot))))),
           });
         } catch (err) { result.failures.push(e.name + ": " + err.message); }
         continue;
@@ -468,7 +350,7 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
         }
       }
       try {
-        removingShared(e.name, () => removeRetired(e.name));
+        applyRemoval(e.name, { root: effectiveRoot });
       } catch (err) { result.failures.push(e.name + ": " + err.message); }
     }
   }
@@ -595,7 +477,7 @@ export function uninstallBatch(options) {
   if (!dryRun) {
     if (expected) {
       const current = uninstallBatch({ ...options, dryRun: true, cache: new Map(), expected: undefined });
-      assertSamePreviews(Object.fromEntries(current.map(t => [t.key, t.previews])), expected);
+      assertExpectedPreview(Object.fromEntries(current.map(t => [t.key, t.previews])), expected);
     } else settle(targets.map(t => t.path));
   }
   const shared = sharedTarget(home);

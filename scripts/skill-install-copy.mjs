@@ -817,9 +817,11 @@ function pidAlive(pid) {
 function checkState(root) {
   for (const sub of ["", "journal", "staging", "backup", "trash"]) {
     const path = stateDir(root, sub);
-    if (!["absent", "dir"].includes(entryKind(path))) throw new Error(`invalid installer state directory: ${path}`);
+    if (!["absent", "dir"].includes(entryKind(path)))
+      throw Object.assign(new Error(`invalid installer state directory: ${path}`), { code: "installer_state_invalid" });
   }
-  if (!["absent", "file"].includes(entryKind(stateDir(root, "log.jsonl")))) throw new Error("invalid installer state log");
+  if (!["absent", "file"].includes(entryKind(stateDir(root, "log.jsonl"))))
+    throw Object.assign(new Error("invalid installer state log"), { code: "installer_state_invalid" });
 }
 
 // Publish the owner and lock together. A stale reader may only unlink the
@@ -832,13 +834,13 @@ function acquireLock(root) {
     const owners = readdirSync(lock);
     if (owners.length) {
       const pid = Number(/^(\d+)-[a-z0-9]+-[a-f0-9]{8}$/.exec(owners[0])?.[1]);
-      if (owners.length !== 1 || !pid) throw new Error("unrecognized installer lock");
-      if (pidAlive(pid)) throw new Error(`another installer process (PID ${pid}) holds ${STATE_DIR}/lock`);
+      if (owners.length !== 1 || !pid) throw Object.assign(new Error("unrecognized installer lock"), { code: "installer_lock" });
+      if (pidAlive(pid)) throw Object.assign(new Error(`another installer process (PID ${pid}) holds ${STATE_DIR}/lock`), { code: "installer_lock" });
       unlinkSync(join(lock, owners[0]));
     }
     rmdirSync(lock);
   } else if (kind !== "absent") {
-    throw new Error("unrecognized installer lock");
+    throw Object.assign(new Error("unrecognized installer lock"), { code: "installer_lock" });
   }
   const owner = `${process.pid}-${token()}`;
   const temp = stateDir(root, `lock-${owner}`);
@@ -857,7 +859,7 @@ function acquireLock(root) {
     if (err) throw err;
   } catch (err) {
     rmSync(temp, { recursive: true, force: true });
-    if (entryKind(lock) !== "absent") throw new Error("another installer process holds the lock");
+    if (entryKind(lock) !== "absent") throw Object.assign(new Error("another installer process holds the lock"), { code: "installer_lock" });
     throw err;
   }
   return () => {
@@ -894,7 +896,7 @@ function withLock(root, name, fn) {
  */
 export function holdLock({ targetRoot, name }, fn) {
   const held = withLock(targetRoot, name, () => ({ value: fn() }));
-  if (held.action === "blocked") throw new Error(held.reasons.join(", "));
+  if (held.action === "blocked") throw Object.assign(new Error(held.reasons.join(", ")), { code: held.code ?? "recovery_pending" });
   return held.value;
 }
 
@@ -1404,14 +1406,14 @@ function readLinkIndex(root) {
   let links = null;
   try {
     const doc = JSON.parse(readFileSync(path, "utf8"));
-    if (doc.schemaVersion === SCHEMA_VERSION) links = doc.links;
+    if (doc?.schemaVersion === SCHEMA_VERSION) links = doc.links;
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err;
   }
   if (!Array.isArray(links) || !links.every(l => isAbsolutePath(l?.linkPath) && l.skillName === basename(l.linkPath) &&
       typeof l.targetPath === "string" &&
       (l.physicalLinkPath === undefined || (isAbsolutePath(l.physicalLinkPath) && basename(l.physicalLinkPath) === l.skillName))))
-    throw new Error(`联接登记文件损坏，无法确认哪些宿主仍在使用共享副本: ${path}`);
+    throw Object.assign(new Error(`联接登记文件损坏，无法确认哪些宿主仍在使用共享副本: ${path}`), { code: "corrupt_link_index" });
   return links;
 }
 

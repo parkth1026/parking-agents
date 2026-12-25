@@ -16,34 +16,37 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   AGENTS,
-  SKILL_LOCATIONS,
   deriveWriteTargets,
   detectAgent,
-  displayHomePath,
   findAgent,
-  findSkillLocation,
-  normalizeLocationKey,
   recordCliLocator,
   resolveAllUniqueLocations,
   resolveDefaultAgentIds,
   resolveLocationInfo,
+  resolveTargetScope,
   userHome,
 } from "./agent-registry.mjs";
-import { installBatch, summarizeTargets, uninstallBatch } from "./skill-install-batch.mjs";
+import {
+  assertExpectedPreview,
+  computePreviewDigest,
+  hasFatalSourceSkip,
+  isStalePreviewError,
+  judgeMutationOutcome,
+  summarizeTargetRows,
+} from "./skill-confirmation.mjs";
+import { installBatch, uninstallBatch } from "./skill-install-batch.mjs";
 import { DEFAULT_INSTALL_MODE, INSTALL_MODES, combineInstallModeFlag, inspectManagedLink } from "./skill-install-mode.mjs";
 import { RECEIPT_FILE, STATE_DIR, adoptSkill, inspect, inspectForeign, readReceipt } from "./skill-install-copy.mjs";
 import { SETS, repoRoot } from "./skill-links.mjs";
 import { printDoctorHuman, runDoctor } from "./skill-doctor.mjs";
 import {
   addExternalSource,
-  resolveExternalWriteTargets,
   listExternalSources,
   removeExternalSource,
   updateExternalSourcesAsync,
-  computeOperationPreviewDigest,
 } from "./skill-external-sources.mjs";
 import {
   applyPreset,
@@ -69,11 +72,6 @@ import {
   toResolvedRepoSkill,
 } from "./skill-routing.mjs";
 
-const LEGACY_LOCATION_ALIASES = {
-  agents: "shared",
-  gemini: "antigravity",
-};
-
 class CliUsageError extends Error {
   constructor(message) {
     super(message);
@@ -82,9 +80,17 @@ class CliUsageError extends Error {
   }
 }
 
-function readPackageMeta() {
-  const wsRoot = effectiveRepoRoot();
-  const raw = JSON.parse(readFileSync(join(wsRoot, "package.json"), "utf8"));
+function resolveCliTargetScope(opts) {
+  try {
+    return resolveTargetScope(opts);
+  } catch (err) {
+    if (err?.code === "bad_request") throw new CliUsageError(err.message);
+    throw err;
+  }
+}
+
+function readPackageMeta(root = effectiveRepoRoot()) {
+  const raw = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   return { name: raw.name ?? "parking-skills", version: raw.version ?? "0.0.0" };
 }
 
@@ -138,10 +144,6 @@ function usageText() {
   -v, --version  显示版本号并退出`;
 }
 
-function isCustomPathTarget(val) {
-  return isAbsolute(val) || val.includes("/") || val.includes("\\") || val.startsWith(".");
-}
-
 function parseCsvList(raw, flagName) {
   const items = String(raw)
     .split(",")
@@ -167,102 +169,6 @@ function parseSkillList(raw) {
     throw new CliUsageError(err.message);
   }
   return names;
-}
-
-function resolveTargetLocations(requested, { mode = "install", home = userHome() } = {}) {
-  if (requested === "both") {
-    const seen = new Set();
-    const out = [];
-    for (const id of ["shared", "claude"]) {
-      const info = resolveLocationInfo(id, home);
-      if (seen.has(info.normalizedKey)) continue;
-      seen.add(info.normalizedKey);
-      out.push({
-        key: info.normalizedKey,
-        locationIds: [info.id],
-        path: info.path,
-        display: info.display,
-        viaEnv: info.viaEnv,
-        shared: info.shared,
-      });
-    }
-    return out;
-  }
-
-  if (requested === "all") {
-    if (mode === "install") {
-      const seen = new Set();
-      const out = [];
-      for (const id of ["shared", "claude", "workbuddy", "antigravity"]) {
-        const info = resolveLocationInfo(id, home);
-        if (seen.has(info.normalizedKey)) continue;
-        seen.add(info.normalizedKey);
-        out.push({
-          key: info.normalizedKey,
-          locationIds: [info.id],
-          path: info.path,
-          display: info.display,
-          viaEnv: info.viaEnv,
-          shared: info.shared,
-        });
-      }
-      return out;
-    }
-    const baseKeys = new Set([
-      resolveLocationInfo("shared", home).normalizedKey,
-      resolveLocationInfo("claude", home).normalizedKey,
-    ]);
-    return resolveAllUniqueLocations(home).filter((loc) => baseKeys.has(loc.key) || existsSync(loc.path));
-  }
-
-  const mapped = LEGACY_LOCATION_ALIASES[requested] ?? requested;
-  const loc = findSkillLocation(mapped);
-  if (loc) {
-    const info = resolveLocationInfo(loc, home);
-    return [
-      {
-        key: info.normalizedKey,
-        locationIds: [info.id],
-        path: info.path,
-        display: info.display,
-        viaEnv: info.viaEnv,
-        shared: info.shared,
-      },
-    ];
-  }
-
-  if (isCustomPathTarget(requested)) {
-    const abs = resolve(requested);
-    return [
-      {
-        key: normalizeLocationKey(abs),
-        locationIds: [],
-        path: abs,
-        display: displayHomePath(abs, home),
-        viaEnv: null,
-        shared: false,
-      },
-    ];
-  }
-
-  const validIds = ["agents", "claude", "workbuddy", "gemini", "both", "all", ...SKILL_LOCATIONS.map((l) => l.id)];
-  throw new CliUsageError(`非法 --target '${requested}'（可选: ${[...new Set(validIds)].join(", ")} 或目录路径）`);
-}
-
-function hasFatalSourceSkip(result, { explicitSkills = false } = {}) {
-  const sourceSkips = (result.skipped ?? []).filter((s) => s.kind === "source");
-  if (sourceSkips.length === 0) return false;
-  if (explicitSkills) return true;
-  const anyBrokenSource = sourceSkips.some(
-    (s) => !String(s.reason ?? "").includes("untracked files need explicit inclusion:"),
-  );
-  if (anyBrokenSource) return true;
-  const progressed =
-    (result.created?.length ?? 0) +
-    (result.repaired?.length ?? 0) +
-    (result.kept?.length ?? 0) +
-    (result.skippedConflict?.length ?? 0);
-  return progressed === 0;
 }
 
 function projectTargetRow(t) {
@@ -431,8 +337,7 @@ function resolveInstallSelection({ skills, only, set, home = userHome(), repoRoo
 function confirmedPreviews(run, options, context) {
   if (options.expectedPreview == null) return undefined;
   const plan = run({ ...options, dryRun: true, expectedPreview: null }, context);
-  if (plan.preview !== options.expectedPreview)
-    throw Object.assign(new Error("预览已变化，请重新预览"), { status: 409, code: "preview_changed" });
+  assertExpectedPreview(plan.preview, options.expectedPreview, { message: "预览已变化，请重新预览" });
   return Object.fromEntries(plan.targets.map((t) => [t.key, t.previews]));
 }
 
@@ -440,8 +345,8 @@ export function runInstallCommand(options, context) {
   if (options.preset) return installSelected(options, context);
   const expected = confirmedPreviews(runInstallCommand, options, context);
   const report = installSelected({ ...options, expected }, context);
-  report.summary = summarizeTargets(report.targets);
-  report.preview = computeOperationPreviewDigest([report.verb, report.installMode, report.skills, report.targets.map(t => [t.key, t.previews])]);
+  report.summary = summarizeTargetRows(report.targets);
+  report.preview = computePreviewDigest([report.verb, report.installMode, report.skills, report.targets.map(t => [t.key, t.previews])]);
   return report;
 }
 
@@ -450,9 +355,6 @@ function installSelected(
   { home = userHome(), repoRoot: explicitRepoRoot = null } = {},
 ) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
-  if (agents !== null && target !== null) {
-    throw new CliUsageError("--target 与 --agents 不能同时使用");
-  }
   if (preset !== null && (skills !== null || set !== null || only !== null)) {
     throw new CliUsageError("--preset 不能与 --skills、--set 或 --only 同时使用");
   }
@@ -467,6 +369,10 @@ function installSelected(
       "请显式指定安装参数（例如: pskills install --skills <名称>、pskills install --preset <id>、pskills install --set default 或 --agents <id>）",
     );
   }
+  const explicitScope =
+    target !== null || projectDir !== null
+      ? resolveCliTargetScope({ agents, target, projectDir, mode: "install", home })
+      : null;
   if (preset !== null) {
     const applied = applyPreset({
       id: preset,
@@ -503,10 +409,8 @@ function installSelected(
   const sel = resolveInstallSelection({ skills, only, set, home, repoRoot: wsRoot });
   const explicitSkills = Boolean(skills?.length);
 
-  if (target !== null || projectDir !== null) {
-    const locations = projectDir !== null
-      ? resolveExternalWriteTargets({ home, projectDir, agents, target }).targets
-      : resolveTargetLocations(target, { mode: "install", home });
+  if (explicitScope !== null) {
+    const locations = explicitScope.targets;
     let failed = false;
     const targets = installBatch({
       installMode,
@@ -622,7 +526,7 @@ function printInstallHuman(report) {
 export function runRemoveCommand(options, context) {
   const expected = confirmedPreviews(runRemoveCommand, options, context);
   const report = removeSelected({ ...options, expected }, context);
-  report.preview = computeOperationPreviewDigest(["remove", report.skills, report.targets.map((t) => [t.key, t.previews])]);
+  report.preview = computePreviewDigest(["remove", report.skills, report.targets.map((t) => [t.key, t.previews])]);
   return report;
 }
 
@@ -675,7 +579,7 @@ function removeSelected(
     onlyNames: skills,
   });
   const effectiveTarget = all ? "all" : target;
-  const locations = resolveTargetLocations(effectiveTarget, { mode: "uninstall", home });
+  const locations = resolveCliTargetScope({ target: effectiveTarget, mode: "uninstall", home }).targets;
   const selected = skills ?? allRepo.map((s) => s.name);
   const targets = [];
   let failed = false;
@@ -754,7 +658,7 @@ export function runAdoptCommand(
 
   const locations =
     target !== null
-      ? resolveTargetLocations(target, { mode: "uninstall", home })
+      ? resolveCliTargetScope({ target, mode: "uninstall", home }).targets
       : resolveAllUniqueLocations(home).filter((loc) => existsSync(loc.path));
 
   const requestedSkills = skills ? [...new Set(skills)] : null;
@@ -1030,7 +934,7 @@ export function runStatus({ agents = null, skills = null, projectDir = null } = 
   const repoSkillByName = new Map(repoSkills.map((s) => [s.name, toResolvedRepoSkill(s, { repoRoot: wsRoot })]));
   const cache = new Map();
 
-  const scope = projectDir !== null ? resolveExternalWriteTargets({ home, agents, projectDir }) : null;
+  const scope = projectDir !== null ? resolveCliTargetScope({ home, agents, projectDir }) : null;
   const locations = (scope?.targets ?? resolveAllUniqueLocations(home))
     .filter((loc) => !relevantLocIds || loc.locationIds.some((id) => relevantLocIds.has(id)))
     .map((loc) => scanLocationState(loc, repoSkillByName, cache, skillFilter, wsRoot, home));
@@ -1159,6 +1063,7 @@ function printChanges(report) {
 function printExternalUpdateHuman(report) {
   printChanges(report);
   const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  if (report.registryConflict) console.error(`${prefix}✗ ${report.registryConflict}`);
   if (!report.sources?.length) {
     console.log(`${prefix}当前无匹配的外部技能源。`);
     return;
@@ -1255,7 +1160,6 @@ function printProfileImportHuman(report) {
 function parseSubcommandFlags(sub, rest) {
   const opts = {
     positionals: [],
-    sourceInput: null,
     sourceId: null,
     ref: null,
     projectDir: null,
@@ -1353,39 +1257,19 @@ function printResult(report) {
   console.log(JSON.stringify(report, null, 2));
 }
 
+function printSourceRemoveHuman(report) {
+  const prefix = report.dryRun ? "[DRY-RUN] " : "";
+  if (!report.ok && report.outcome === "failed") {
+    console.error(`${prefix}✗ 外部技能源 ${report.removedSource.label} (${report.removedSource.id}) 移除未完成，登记已保留`);
+  } else {
+    console.log(`${prefix}已解绑外部技能源: ${report.removedSource.label} (${report.removedSource.id})`);
+  }
+  printMaterialized(report);
+  printChanges(report);
+}
+
 function finishMutation(report, json, printHuman) {
-  const targets = report.targets ?? (report.command === "update" ? report.sources.flatMap(s => s.targets) : []);
-  const details = { planned: [], completed: [], materialized: [], protected: [], failed: [] };
-  const changes = report.dryRun ? details.planned : details.completed;
-  for (const t of targets) {
-    const item = name => ({ name, path: join(t.path, name) });
-    for (const action of ["created", "repaired", "adopted", "removed"]) {
-      for (const name of t[action] ?? []) changes.push({ ...item(name), action });
-    }
-    // Not counted as completed: a removal that only converted its readers still left the shared copy in place.
-    for (const { name, path } of t.materialized ?? []) details.materialized.push({ name, path });
-    for (const { name, kind, reason } of t.skipped ?? []) {
-      if (kind === "conflict" || kind === "held") details.protected.push({ ...item(name), reason });
-      if (kind === "source") details.failed.push({ ...item(name), reason });
-    }
-    for (const row of t.blocked ?? []) details.protected.push({ ...item(row.name), reason: row.reasons.join(", ") });
-    if (t.ok === false && t.error && !t.blocked?.length) details.failed.push({ path: t.path, reason: t.error });
-  }
-  const failed = !report.ok || report.blocked === true;
-  const protectedOnly = !report.dryRun && !details.completed.length && details.protected.length > 0;
-  const ok = !failed && !protectedOnly;
-  const outcome = failed ? "failed" : report.dryRun ? "preview" : protectedOnly ? "protected"
-    : details.protected.length || details.failed.length ? "partial" : "complete";
-  const extra = {};
-  if (details.failed.length) {
-    extra.code = "target_failed";
-    extra.error = "部分目标操作失败";
-    extra.hint = "检查来源和目标目录后重新预览";
-  } else if (details.protected.length) {
-    extra.code = "target_conflict";
-    extra.error = "目标受保护，已跳过";
-    extra.hint = "核对受保护路径和本地修改后重新预览";
-  }
+  const { ok, outcome, details, ...extra } = judgeMutationOutcome(report);
   const result = { ...extra, ...report, ok, outcome, details };
   if (json) printResult(result);
   else printHuman(result);
@@ -1393,7 +1277,7 @@ function finishMutation(report, json, printHuman) {
 }
 
 function printCommandError(err, json, command) {
-  const stale = err.code === "preview_changed" || (err.status === 409 && /预览/.test(err.message));
+  const stale = isStalePreviewError(err);
   const code = stale ? "preview_changed" : err.code ?? (err instanceof CliUsageError ? "invalid_arguments" : "command_failed");
   const error = String(err.message).replace(/(?:https?|ssh):\/\/\S+|(?:token|password|secret)=\S+|(?:sk-|ghp_)\S+/gi, "[已隐藏]");
   const hint = stale ? "目标或来源已变化，请重新预览并确认" : "检查参数、来源和目标后重试";
@@ -1416,7 +1300,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (first === "protocol") {
-    const { version } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    const { version } = readPackageMeta(repoRoot);
     const scripts = join(repoRoot, "scripts");
     const implementation = createHash("sha256");
     for (const file of readdirSync(scripts).filter(name => /^(?:pskills|skill-.*|agent-registry|build-share-bundle)\.mjs$/.test(name)).sort()) {
@@ -1557,6 +1441,9 @@ export async function main(argv = process.argv.slice(2)) {
         return 0;
       }
       if (action === "apply" && opts.positionals.length === 2) {
+        if (opts.agents !== null || opts.target !== null || opts.projectDir !== null) {
+          resolveCliTargetScope({ agents: opts.agents, target: opts.target, projectDir: opts.projectDir, mode: "install" });
+        }
         const report = applyPreset({
           expectedPreview: opts.expectedPreview,
           id: opts.positionals[1],
@@ -1609,6 +1496,9 @@ export async function main(argv = process.argv.slice(2)) {
       if (opts.positionals.length !== 1) {
         throw new CliUsageError("用法: pskills import <skills-profile.json | skills-lock.json> [选项]");
       }
+      if (opts.agents !== null || opts.target !== null || opts.projectDir !== null) {
+        resolveCliTargetScope({ agents: opts.agents, target: opts.target, projectDir: opts.projectDir, mode: "install" });
+      }
       const report = importProfile({
         expectedPreview: opts.expectedPreview,
         filePath: opts.positionals[0],
@@ -1626,6 +1516,9 @@ export async function main(argv = process.argv.slice(2)) {
       if (opts.positionals.length !== 1) {
         throw new CliUsageError("用法: pskills add <owner/repo | Git-URL | 目录 | .zip/.skill> [选项]");
       }
+      if (opts.agents !== null || opts.target !== null || opts.projectDir !== null) {
+        resolveCliTargetScope({ agents: opts.agents, target: opts.target, projectDir: opts.projectDir, mode: "install" });
+      }
       const report = addExternalSource({
         expectedPreview: opts.expectedPreview,
         source: opts.positionals[0],
@@ -1641,6 +1534,9 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     if (normalizedSub === "update") {
+      if (opts.agents !== null || opts.target !== null || opts.projectDir !== null) {
+        resolveCliTargetScope({ agents: opts.agents, target: opts.target, projectDir: opts.projectDir, mode: "install" });
+      }
       const report = await updateExternalSourcesAsync({
         expectedPreview: opts.expectedPreview,
         sourceId: opts.sourceId,
@@ -1664,6 +1560,9 @@ export async function main(argv = process.argv.slice(2)) {
         return 0;
       }
       if ((action === "remove" || action === "rm") && opts.positionals.length === 2) {
+        if (opts.agents !== null || opts.target !== null || opts.projectDir !== null) {
+          resolveCliTargetScope({ agents: opts.agents, target: opts.target, projectDir: opts.projectDir, mode: "uninstall" });
+        }
         const report = removeExternalSource({
           sourceId: opts.positionals[1],
           uninstall: opts.uninstall,
@@ -1673,14 +1572,7 @@ export async function main(argv = process.argv.slice(2)) {
           dryRun: opts.dryRun,
           expectedPreview: opts.expectedPreview,
         });
-        if (opts.json) printResult(report);
-        else {
-          const prefix = report.dryRun ? "[DRY-RUN] " : "";
-          console.log(`${prefix}已解绑外部技能源: ${report.removedSource.label} (${report.removedSource.id})`);
-          printMaterialized(report);
-          printChanges(report);
-        }
-        return report.ok ? 0 : 1;
+        return finishMutation(report, opts.json, printSourceRemoveHuman);
       }
       throw new CliUsageError("用法: pskills source list [--json] | pskills source remove <id> [--uninstall] [--dry-run] [--json]");
     }
@@ -1721,8 +1613,9 @@ export async function main(argv = process.argv.slice(2)) {
       return report.healthy ? 0 : 1;
     }
   } catch (err) {
-    printCommandError(err, opts.json, normalizedSub);
-    return err.exitCode ?? 1;
+    const cliErr = err?.scopeError ? new CliUsageError(err.message) : err;
+    printCommandError(cliErr, opts.json, normalizedSub);
+    return cliErr.exitCode ?? 1;
   }
 
   return 2;

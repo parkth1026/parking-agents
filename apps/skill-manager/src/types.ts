@@ -557,6 +557,9 @@ export interface ExternalSourceUpdateResponse {
   preview: string;
   summary: { status: "empty" | "partial_failure" | "held" | "complete"; counts: Record<string, number>; completed: number; heldBack: number };
   ok: boolean;
+  code?: string;
+  error?: string;
+  registryConflict?: string;
   dryRun: boolean;
   sources: {
     id: string;
@@ -583,7 +586,9 @@ export interface ExternalSourceUpdateResponse {
 
 export interface ExternalSourceRemoveResponse {
   ok: boolean;
+  command?: "source-remove";
   dryRun: boolean;
+  preview?: string;
   uninstall: boolean;
   removedSource: {
     id: string;

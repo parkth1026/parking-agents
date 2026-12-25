@@ -40,6 +40,12 @@ export class ApiError extends Error {
   }
 }
 
+export const STALE_PREVIEW_NOTICE = "预览已变化，未写入任何内容，请核对最新预览后再确认。";
+
+export function isStalePreviewApiError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 409 && err.code === "preview_changed";
+}
+
 function getSessionToken(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="skill-manager-token"]')?.content ?? "";
 }
@@ -176,6 +182,7 @@ export const api = {
     agentIds?: string[];
     projectDir?: string;
     dryRun?: boolean;
+    preview?: string;
   }) => call<ExternalSourceRemoveResponse>("POST", "/api/sources/remove", body),
   listPresets: () => call<{ ok: boolean; presets: SkillPreset[] }>("GET", "/api/presets"),
   savePreset: (body: { id: string; title: string; blurb?: string; skills: string[] }) =>
