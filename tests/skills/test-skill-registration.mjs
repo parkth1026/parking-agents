@@ -17,6 +17,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { findUntrackedSkillDirs } from "../../scripts/build-skill-manifest.mjs";
 import {
   discoverStagedSkills,
+  findDanglingClaudeStubs,
+  findDirtyRegistrationConfigs,
   registerSkill,
   validateCatalogAssignments,
 } from "../../scripts/skill-registration.mjs";
@@ -370,4 +372,114 @@ test("build-skill-manifest --write: 对未跟踪技能目录输出 WARN，findUn
   const written = readJson(root, "config/skill-manifest.json");
   assert.equal(Object.hasOwn(written, "skills/pub/untracked-new"), false);
   assert.deepEqual(Object.keys(written), ["skills/pub/alpha", "skills/pub/beta"]);
+});
+
+test("check-skill-registration: 悬空 .claude 引导存根在工作区与 --staged 模式均报错并给出 git rm 修复命令", (t) => {
+  const root = makeRepo(t);
+  writeTree(root, {
+    ".claude/skills/foo/SKILL.md":
+      "---\nname: foo\ndescription: foo stub\n---\n\nRead `.agents/skills/foo/SKILL.md` and resolve relative to `.agents/skills/foo/`.\n",
+    ".claude/skills/alpha/SKILL.md":
+      "---\nname: alpha\ndescription: alpha stub\n---\n\nRead `.agents/skills/alpha/SKILL.md` before running.\n",
+  });
+
+  const workFail = runCli(checkCli, ["--root", root]);
+  assert.equal(workFail.status, 1);
+  const workOut = `${workFail.stdout}\n${workFail.stderr}`;
+  assert.match(workOut, /ERROR:/);
+  assert.match(workOut, /\.claude\/skills\/foo\/SKILL\.md/);
+  assert.match(workOut, /\.agents\/skills\/foo\//);
+  assert.match(workOut, /foo 未在 skills\/ 中找到/);
+  assert.match(workOut, /git rm \.claude\/skills\/foo\/SKILL\.md/);
+  assert.match(workOut, /\.claude\/skills\/alpha\/SKILL\.md/);
+  assert.match(workOut, /alpha 已迁入 skills\/pub\/alpha/);
+  assert.match(workOut, /git rm \.claude\/skills\/alpha\/SKILL\.md/);
+
+  const diskProblems = findDanglingClaudeStubs(root, { staged: false });
+  assert.equal(diskProblems.length, 2);
+
+  const beforeStage = runCli(checkCli, ["--staged", "--root", root]);
+  assert.equal(beforeStage.status, 0, `${beforeStage.stdout}\n${beforeStage.stderr}`);
+
+  runGit(root, ["add", ".claude/skills/foo/SKILL.md", ".claude/skills/alpha/SKILL.md"]);
+  const stagedFail = runCli(checkCli, ["--staged", "--root", root]);
+  assert.equal(stagedFail.status, 1);
+  const stagedOut = `${stagedFail.stdout}\n${stagedFail.stderr}`;
+  assert.match(stagedOut, /ERROR:/);
+  assert.match(stagedOut, /git rm \.claude\/skills\/foo\/SKILL\.md/);
+  assert.match(stagedOut, /alpha 已迁入 skills\/pub\/alpha/);
+  assert.match(stagedOut, /git rm \.claude\/skills\/alpha\/SKILL\.md/);
+
+  runGit(root, ["rm", "-f", "-q", ".claude/skills/foo/SKILL.md", ".claude/skills/alpha/SKILL.md"]);
+  assert.equal(runCli(checkCli, ["--root", root]).status, 0);
+  assert.equal(runCli(checkCli, ["--staged", "--root", root]).status, 0);
+});
+
+test("check-skill-registration: 指向有效 .agents/skills/bar/SKILL.md 的存根在工作区与 --staged 均通过", (t) => {
+  const root = makeRepo(t);
+  writeTree(root, {
+    ".agents/skills/bar/SKILL.md": "---\nname: bar\ndescription: bar incubating\n---\nbar\n",
+    ".claude/skills/bar/SKILL.md":
+      "---\nname: bar\ndescription: bar stub\n---\n\nRead `.agents/skills/bar/SKILL.md` from repo root. Resolve relative to `.agents/skills/bar/`.\n",
+  });
+
+  const workPass = runCli(checkCli, ["--root", root]);
+  assert.equal(workPass.status, 0, `${workPass.stdout}\n${workPass.stderr}`);
+
+  runGit(root, ["add", ".claude/skills/bar/SKILL.md"]);
+  const stagedMissingTarget = runCli(checkCli, ["--staged", "--root", root]);
+  assert.equal(stagedMissingTarget.status, 1);
+  assert.match(stagedMissingTarget.stderr, /git rm \.claude\/skills\/bar\/SKILL\.md/);
+
+  runGit(root, ["add", ".agents/skills/bar/SKILL.md"]);
+  const stagedPass = runCli(checkCli, ["--staged", "--root", root]);
+  assert.equal(stagedPass.status, 0, `${stagedPass.stdout}\n${stagedPass.stderr}`);
+});
+
+test("register-skill CLI: 配置干净时无 WARN；catalog 或 manifest 已有未提交改动时 stderr 输出 WARN 且仍成功登记", (t) => {
+  const root = makeRepo(t);
+  writeTree(root, {
+    "skills/pub/clean-one/SKILL.md": "---\nname: clean-one\n---\nclean-one\n",
+  });
+
+  const cleanRes = runCli(registerCli, ["clean-one", "--category", "extra", "--root", root]);
+  assert.equal(cleanRes.status, 0, `${cleanRes.stdout}\n${cleanRes.stderr}`);
+  assert.equal(cleanRes.stderr.includes("WARN:"), false, `unexpected stderr: ${cleanRes.stderr}`);
+
+  runGit(root, ["add", "skills/pub/clean-one", "config/catalog.json", "config/skill-manifest.json"]);
+  runGit(root, ["commit", "-q", "-m", "register clean-one"]);
+
+  const catalog = readJson(root, "config/catalog.json");
+  catalog.categories.find((c) => c.id === "extra").blurb = "extra category (edited)";
+  writeTree(root, {
+    "config/catalog.json": `${JSON.stringify(catalog, null, 2)}\n`,
+    "skills/pub/dirty-cat/SKILL.md": "---\nname: dirty-cat\n---\ndirty-cat\n",
+  });
+
+  const dirtyCatRes = runCli(registerCli, ["dirty-cat", "--category", "extra", "--root", root]);
+  assert.equal(dirtyCatRes.status, 0, `${dirtyCatRes.stdout}\n${dirtyCatRes.stderr}`);
+  assert.match(dirtyCatRes.stderr, /WARN:/);
+  assert.match(dirtyCatRes.stderr, /config\/catalog\.json/);
+  assert.match(dirtyCatRes.stderr, /git status/);
+  assert.ok(readJson(root, "config/catalog.json").categories.find((c) => c.id === "extra").skills.includes("dirty-cat"));
+
+  runGit(root, ["add", "skills/pub/dirty-cat", "config/catalog.json", "config/skill-manifest.json"]);
+  runGit(root, ["commit", "-q", "-m", "register dirty-cat"]);
+
+  const manifestRaw = readFileSync(join(root, "config", "skill-manifest.json"), "utf8");
+  writeTree(root, {
+    "config/skill-manifest.json": `${manifestRaw}\n`,
+    "skills/pub/dirty-man/SKILL.md": "---\nname: dirty-man\n---\ndirty-man\n",
+  });
+
+  const dirtyManRes = runCli(registerCli, ["dirty-man", "--suite", "core", "--root", root]);
+  assert.equal(dirtyManRes.status, 0, `${dirtyManRes.stdout}\n${dirtyManRes.stderr}`);
+  assert.match(dirtyManRes.stderr, /WARN:/);
+  assert.match(dirtyManRes.stderr, /config\/skill-manifest\.json/);
+  assert.match(dirtyManRes.stderr, /git status/);
+  assert.ok(readJson(root, "config/catalog.json").suites[0].skills.includes("dirty-man"));
+
+  const nonGitDir = mkdtempSync(join(tmpdir(), "skill-registration-nongit-"));
+  t.after(() => rmSync(nonGitDir, { recursive: true, force: true }));
+  assert.deepEqual(findDirtyRegistrationConfigs(nonGitDir), []);
 });

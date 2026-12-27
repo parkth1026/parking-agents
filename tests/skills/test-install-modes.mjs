@@ -16,6 +16,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENTS, SKILL_LOCATIONS, resolveLocationInfo } from "../../scripts/agent-registry.mjs";
+import { collectSkillScripts, findEntrypointOffenders } from "../../scripts/check-skill-entrypoints.mjs";
 import { addExternalSource, removeExternalSource } from "../../scripts/skill-external-sources.mjs";
 import { installBatch, uninstallBatch } from "../../scripts/skill-install-batch.mjs";
 import {
@@ -589,23 +590,10 @@ test("uninstallBatch treats a scope that includes every linked host as a full re
 
 // --- skill scripts started through a junction -------------------------------------------
 
-/** Walks the tree instead of asking Git, so the check also holds inside an exported bundle. */
-function skillScripts(dir = "skills") {
-  return readdirSync(join(realRepo, dir), { withFileTypes: true }).flatMap(e => {
-    const rel = `${dir}/${e.name}`;
-    if (e.isFile()) return /\.m?js$/.test(e.name) ? [rel] : [];
-    if (!e.isDirectory() || /^skills\/(deprecated|third-party)$/.test(rel) || /^(node_modules|dist)$/.test(e.name)) return [];
-    return skillScripts(rel);
-  });
-}
-
 test("no in-house skill script compares argv[1] with import.meta.url unless both are real paths", () => {
-  const scripts = skillScripts();
+  const scripts = collectSkillScripts(realRepo, { roots: ["skills"] });
   assert.ok(scripts.length > 50, `only ${scripts.length} scripts found`);
-  const offenders = scripts.filter(f => {
-    const text = readFileSync(join(realRepo, f), "utf8");
-    return text.split("\n").some(line => /process\.argv\[1\]/.test(line) && /import\.meta\.url/.test(line) && !/realpathSync|realPath\(/.test(line));
-  });
+  const offenders = findEntrypointOffenders(realRepo, { roots: ["skills"] });
   assert.deepEqual(offenders, []);
 });
 

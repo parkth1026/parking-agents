@@ -29,6 +29,7 @@
 | 日期 | 改了什么 | 轮次结果 | 拆分建议 |
 | --- | --- | --- | --- |
 | 2026-12-15 | 首版实现 `pskills-bridge.mjs` + `cli-locator.json` 四级零配置寻址、两段式安全编排协议、20 条触发评测集（含 `parking-skill-creator` / `upstream-skills` / `fix-codex` 近邻负例）与隔离沙箱四链路回归测试 | 首轮基线（`run-tests.mjs` 与评测五件套全绿） | 四信号未命中，无需拆分 |
+| 2026-12-27 | 补齐 `status --summary --json` 紧凑盘点指引、安装目标行 `targets[].switched` 模式切换字段说明与核心 JSON 字段契约表，并新增端到端回归测试 | 增量补强（`test-pskills-cli.mjs`、`run-tests.mjs` 与 `quick-validate.mjs` 全绿） | 四信号未命中，无需拆分 |
 
 ## 协议与确认
 
@@ -47,3 +48,19 @@
 | `invalid_arguments`、`UNSAFE_SHELL_ARGS`、`invalid_response` | 检查参数、包装器和 JSON 输出 |
 
 目标变更返回 `outcome`。预览成功时为 `preview`。实际执行中，`complete` 表示无跳过或失败。`partial` 表示有跳过项，须核对分项列表。两者退出码为 0。若只有保护跳过而没有完成项，返回 `protected`、`ok: false` 和退出码 1。执行失败返回 `failed` 和退出码 1。
+
+### 核心 JSON 输出字段契约
+
+| 命令 | 字段 | 含义 |
+| --- | --- | --- |
+| `status --summary --json` | `summaryMode` / `summary` | `summaryMode: true` 标记紧凑视图；`summary` 汇总已探测宿主、活跃目录、受管安装与外来项计数 |
+| `status --summary --json` | `agents[]` | 精简宿主项：`id`、`name`、`detected`、`writeMode`、`writeLocationId`、`targetDisplay` |
+| `status --summary --json` | `locations[]` | 精简目录项：`id`、`locationIds`、`display`、`path`、`exists`、`counts`（省略大体积 `copies`、`foreign` 与顶层 `deployments`） |
+| `status --summary --json` | `delegated[]` / `externalSources[]` | 精简外部委托与外部源摘要（`externalSources[]` 含 `id`、`kind`、`label`、`commit`、`skills` 名称数组与 `installationCount`，省略逐文件哈希） |
+| `install --dry-run --json` | `skills` | 本次计划处理的技能名称数组 |
+| `install --dry-run --json` | `targets[].created` | 该物理目录将新建的技能名称列表 |
+| `install --dry-run --json` | `targets[].repaired` | 该物理目录将更新、修复或替换的技能名称列表（含模式切换项，保持向后兼容） |
+| `install --dry-run --json` | `targets[].switched` | `repaired` 中在 `link` 与 `copy`（或共享联接与仓库直链）之间切换安装模式的技能名称子集 |
+| `install --dry-run --json` | `targets[].kept` | 已同步或已满足目标联接、无需改动的技能名称列表 |
+| `install --dry-run --json` | `targets[].removed` | 整档同步（`--set`）中将移除的套档外或已退役未改动受管副本列表 |
+| `install --dry-run --json` | `targets[].skipped` | 因冲突保护（`conflict`）、待确认删除（`held`）或源未就绪（`source`）跳过的 `{ name, reason, kind }` 列表 |

@@ -6,9 +6,10 @@
  *   node scripts/register-skill.mjs <技能名> --category <分类id> | --suite <套装id> [--root <目录>]
  */
 
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { registerSkill, repoRoot } from "./skill-registration.mjs";
+import { fileURLToPath } from "node:url";
+import { findDirtyRegistrationConfigs, registerSkill, repoRoot } from "./skill-registration.mjs";
 
 function usage() {
   return [
@@ -87,8 +88,15 @@ function main(argv) {
     return 2;
   }
   try {
+    const rootAbs = resolve(parsed.root);
+    const dirtyConfigs = findDirtyRegistrationConfigs(rootAbs);
+    if (dirtyConfigs.length > 0) {
+      console.error(
+        `WARN: 登记前检测到未提交的配置改动: ${dirtyConfigs.join(", ")}。请核对 git status，避免将无关改动混入本次提交。`,
+      );
+    }
     const result = registerSkill({
-      root: resolve(parsed.root),
+      root: rootAbs,
       name: parsed.name,
       category: parsed.category,
       suite: parsed.suite,
@@ -107,6 +115,15 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   process.exit(main(process.argv.slice(2)));
 }

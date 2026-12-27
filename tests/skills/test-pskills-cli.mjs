@@ -1400,3 +1400,142 @@ test("recordCliLocator honors PARKING_AGENTS_REPO_ROOT across doctor, adopt, add
   assert.equal(updRes.status, 0, updRes.stdout + updRes.stderr);
   assertLocatorMatchesFakeRepo("update");
 });
+
+test("pskills status --summary --json returns compact inventory and rejects --summary on other subcommands", (t) => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-status-summary-"));
+  t.after(() => rmSync(sandboxRoot, { recursive: true, force: true }));
+  const fakeHome = join(sandboxRoot, "home");
+  const extSrc = join(sandboxRoot, "ext-summary-src");
+  mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+  mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+  mkdirSync(extSrc, { recursive: true });
+  writeFileSync(join(extSrc, "SKILL.md"), "---\nname: ext-summary-skill\ndescription: External skill for summary\n---\n# Summary\n");
+  const env = makeIsolatedEnv(fakeHome);
+
+  assert.equal(
+    runPskills(["install", "--agents", "codex", "--skills", "story-workflow", "--mode", "copy", "--json"], { env }).status,
+    0,
+  );
+  const addPrev = runPskills(["add", extSrc, "--agents", "codex", "--dry-run", "--json"], { env });
+  assert.equal(addPrev.status, 0, addPrev.stdout + addPrev.stderr);
+  const addRes = runPskills(
+    ["add", extSrc, "--agents", "codex", "--expected-preview", JSON.parse(addPrev.stdout).preview, "--json"],
+    { env },
+  );
+  assert.equal(addRes.status, 0, addRes.stdout + addRes.stderr);
+
+  const summaryRes = runPskills(["status", "--summary", "--json"], { env });
+  assert.equal(summaryRes.status, 0, summaryRes.stdout + summaryRes.stderr);
+  const summaryJson = JSON.parse(summaryRes.stdout);
+  assert.equal(summaryJson.schemaVersion, 1);
+  assert.equal(summaryJson.summaryMode, true);
+  assert.equal(Object.hasOwn(summaryJson, "deployments"), false, "--summary must omit deployments");
+  assert.equal(summaryJson.summary.managedCopies, 2);
+
+  const codexAgent = summaryJson.agents.find((a) => a.id === "codex");
+  assert.ok(codexAgent && codexAgent.detected === true);
+  assert.deepEqual(Object.keys(codexAgent).sort(), ["detected", "id", "name", "targetDisplay", "writeLocationId", "writeMode"]);
+
+  const sharedLoc = summaryJson.locations.find((l) => l.id === "shared");
+  assert.ok(sharedLoc, "locations[].id must identify shared location");
+  assert.equal(sharedLoc.exists, true);
+  assert.equal(sharedLoc.counts.managed, 2);
+  assert.equal(Object.hasOwn(sharedLoc, "copies"), false, "--summary must omit locations[].copies");
+  assert.equal(Object.hasOwn(sharedLoc, "foreign"), false, "--summary must omit locations[].foreign");
+
+  const absentLoc = summaryJson.locations.find((l) => !l.exists);
+  assert.ok(absentLoc && typeof absentLoc.id === "string", "absent locations must also expose locations[].id");
+  assert.equal(Object.hasOwn(absentLoc, "copies"), false);
+  assert.equal(Object.hasOwn(absentLoc, "foreign"), false);
+
+  assert.ok(summaryJson.delegated.length > 0);
+  assert.deepEqual(Object.keys(summaryJson.delegated[0]).sort(), ["detected", "detectedDisplay", "id", "name"]);
+
+  assert.equal(summaryJson.externalSources.length, 1);
+  assert.deepEqual(summaryJson.externalSources[0].skills, ["ext-summary-skill"]);
+  assert.equal(summaryJson.externalSources[0].installationCount, 1);
+  assert.equal(Object.hasOwn(summaryJson.externalSources[0], "installations"), false);
+
+  const fullRes = runPskills(["status", "--json"], { env });
+  assert.equal(fullRes.status, 0, fullRes.stdout + fullRes.stderr);
+  const fullJson = JSON.parse(fullRes.stdout);
+  assert.equal(Object.hasOwn(fullJson, "summaryMode"), false);
+  assert.ok(Array.isArray(fullJson.deployments) && fullJson.deployments.length === 2);
+  const fullShared = fullJson.locations.find((l) => l.id === "shared");
+  assert.ok(fullShared && Array.isArray(fullShared.copies) && Array.isArray(fullShared.foreign));
+
+  const humanSummary = runPskills(["status", "--summary"], { env });
+  assert.equal(humanSummary.status, 0, humanSummary.stderr);
+  assert.doesNotMatch(humanSummary.stdout, /undefined/);
+
+  const badFlag = runPskills(["list", "--summary", "--json"], { env });
+  assert.equal(badFlag.status, 2, `list --summary should exit 2, got ${badFlag.status}`);
+  const badBody = JSON.parse(badFlag.stdout);
+  assert.equal(badBody.ok, false);
+  assert.equal(badBody.code, "invalid_arguments");
+});
+
+test("pskills install populates targets[].switched on mode switches while preserving targets[].repaired", (t) => {
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "pskills-switched-"));
+  t.after(() => rmSync(sandboxRoot, { recursive: true, force: true }));
+  const fakeHome = join(sandboxRoot, "home");
+  mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+  mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+  const env = makeIsolatedEnv(fakeHome);
+
+  const copyInstall = runPskills(
+    ["install", "--agents", "codex,claude", "--skills", "story-workflow", "--mode", "copy", "--json"],
+    { env },
+  );
+  assert.equal(copyInstall.status, 0, copyInstall.stdout + copyInstall.stderr);
+  const copyJson = JSON.parse(copyInstall.stdout);
+  assert.equal(copyJson.targets.length, 2);
+  for (const row of copyJson.targets) {
+    assert.deepEqual(row.created, ["story-workflow"]);
+    assert.deepEqual(row.repaired, []);
+    assert.deepEqual(row.switched, []);
+  }
+
+  const dryToLink = runPskills(
+    ["install", "--agents", "codex,claude", "--skills", "story-workflow", "--mode", "link", "--dry-run", "--json"],
+    { env },
+  );
+  assert.equal(dryToLink.status, 0, dryToLink.stdout + dryToLink.stderr);
+  const dryToLinkJson = JSON.parse(dryToLink.stdout);
+  assert.equal(dryToLinkJson.targets.length, 2);
+  for (const row of dryToLinkJson.targets) {
+    assert.deepEqual(row.repaired, ["story-workflow"]);
+    assert.deepEqual(row.switched, ["story-workflow"]);
+  }
+
+  const applyToLink = runPskills(
+    ["install", "--agents", "codex,claude", "--skills", "story-workflow", "--mode", "link", "--json"],
+    { env },
+  );
+  assert.equal(applyToLink.status, 0, applyToLink.stdout + applyToLink.stderr);
+  for (const row of JSON.parse(applyToLink.stdout).targets) {
+    assert.deepEqual(row.repaired, ["story-workflow"]);
+    assert.deepEqual(row.switched, ["story-workflow"]);
+  }
+
+  const repeatLink = runPskills(
+    ["install", "--agents", "codex,claude", "--skills", "story-workflow", "--mode", "link", "--dry-run", "--json"],
+    { env },
+  );
+  assert.equal(repeatLink.status, 0, repeatLink.stdout + repeatLink.stderr);
+  for (const row of JSON.parse(repeatLink.stdout).targets) {
+    assert.deepEqual(row.kept, ["story-workflow"]);
+    assert.deepEqual(row.repaired, []);
+    assert.deepEqual(row.switched, []);
+  }
+
+  const dryToCopy = runPskills(
+    ["install", "--agents", "codex,claude", "--skills", "story-workflow", "--mode", "copy", "--dry-run", "--json"],
+    { env },
+  );
+  assert.equal(dryToCopy.status, 0, dryToCopy.stdout + dryToCopy.stderr);
+  for (const row of JSON.parse(dryToCopy.stdout).targets) {
+    assert.deepEqual(row.repaired, ["story-workflow"]);
+    assert.deepEqual(row.switched, ["story-workflow"]);
+  }
+});

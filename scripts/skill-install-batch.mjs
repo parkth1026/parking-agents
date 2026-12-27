@@ -41,6 +41,7 @@ export const projectRowSet = (rows) => ({
   heldBack: rows.heldBack,
   created: rows.created,
   repaired: rows.repaired,
+  switched: rows.switched,
   kept: rows.kept,
   removed: rows.removed,
   skippedConflict: rows.skippedConflict,
@@ -69,7 +70,7 @@ export function recordChanges(result, st, removing, dryRun, confirmed) {
   return true;
 }
 
-const emptyRows = () => ({ changes: [], heldBack: [], created: [], repaired: [], kept: [], removed: [], skippedConflict: [], skippedSource: [],
+const emptyRows = () => ({ changes: [], heldBack: [], created: [], repaired: [], switched: [], kept: [], removed: [], skippedConflict: [], skippedSource: [],
   skipped: [], failures: [], previews: {}, restore: [], plans: [], materialized: [], bytesCopied: 0 });
 
 const asResolved = (entry, root) =>
@@ -228,6 +229,7 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
         result.bytesCopied += st.publication.files.reduce((n, f) => n + f.size, 0);
     }
     result[mode === "install" ? "created" : "repaired"].push(name);
+    if (replaceLink) result.switched.push(name);
   };
 
   const linkOne = (entry, step) => {
@@ -276,6 +278,9 @@ export function copyBatch({ target, confirmed = false, all, selected, verb, dryR
       if (link?.viaShared && step.kind !== "fanout-link") forgetLink({ canonicalRoot: sharedPath, linkPath: path });
     }
     result[action === "install" ? "created" : "repaired"].push(name);
+    if (action === "replace" && ((!link && st) || (link && Boolean(link.viaShared) !== (step.kind === "fanout-link")))) {
+      result.switched.push(name);
+    }
   };
 
   const names = new Set(selected);

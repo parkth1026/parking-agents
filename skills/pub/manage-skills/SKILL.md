@@ -25,7 +25,7 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
 
 若桥接脚本返回 `PSKILLS_CLI_NOT_FOUND`，提示用户在 `parking-agents` 仓库根目录运行一次 `install-skills.cmd`（Windows）或 `./install-skills.command`（macOS）完成 CLI 位置登记。
 
-用 `list --json` 查看可用技能，用 `preset list --json` 查看预设成员。用 `status --skills mindmap --json` 核对全局部署。项目安装要在两步中都加 `--project <项目目录>`，再用 `status --project <项目目录> --skills mindmap --json` 核对 `deployments` 中的路径和回执。只保存预设不会部署技能。
+用 `list --json` 查看可用技能，用 `preset list --json` 查看预设成员。用 `status --summary --json` 紧凑盘点本机宿主与目录受管计数，用 `status --skills mindmap --json` 核对单个技能的全局部署与回执。项目安装要在两步中都加 `--project <项目目录>`，再用 `status --project <项目目录> --skills mindmap --json` 核对 `deployments` 中的路径和回执。只保存预设不会部署技能。
 
 应用预设时，工作台默认只补齐缺少的副本。命令行用 `preset apply <id> --fill-missing` 执行同一操作。省略 `--fill-missing` 会同时更新来源已变化的副本。`--sync` 还会移除预设外未改动的受管副本。三种方式都要先预览。
 
@@ -43,14 +43,14 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
 ### 2. 严格两段式变更协议（先预览解释，确认后再写入）
 
 - **第 1 步（只读诊断 / 干跑预览，零磁盘改动）**：
-  - 纯查询与排障直接运行只读命令：`doctor --json`、`status --json` 或 `list --json`。
+  - 纯查询与排障直接运行只读命令：`doctor --json`、`status --summary --json`（按技能核对回执用 `status --skills <名称> --json`，全量原始清单用 `status --json`）或 `list --json`。
   - 涉及安装、更新、接管或卸载时，先运行带 `--dry-run --json` 的预览命令（`install ... --dry-run --json`、`adopt ... --dry-run --json`、`remove ... --dry-run --json`）。
   - 根据返回的 JSON 向用户清晰说明三项信息，随后等待用户确认：
     1. **目标物理目录**：实际将发生写入或删除的物理路径（`targets[].display` 与 `targets[].path`）。
     2. **共享与私有目录去重路由**：读取 `~/.agents/skills` 共享目录的宿主（Codex、Cursor、GitHub Copilot CLI、OpenCode、Pi、Gemini CLI、Antigravity、ZCode、Kimi Code、Grok Build）自动合并写入 `~/.agents/skills` 单一副本，不往各自私有目录双写；仅读取专属目录的宿主（如 Claude Code `~/.claude/skills`、WorkBuddy `~/.workbuddy/skills`）单独写入。若 `duplicateRisks` 非空（例如同时勾选 Cursor 与 Claude Code 时，Cursor 会同时扫描 `~/.agents/skills` 与 `~/.claude/skills`），主动向用户点明该宿主行为。
     3. **受保护与跳过项**：逐项说明因本地改动漂移（`local-changed`、`both-changed`）、用户定制保留文件（`preservedUserFiles`，如 `skill-customized.md`）或未接管外来目录/软链（`foreign` / `skippedConflict`）而跳过的技能名称与原因。
 - **第 2 步（用户确认后在批准范围内执行）**：
-  - 用户明确确认后，将 `--dry-run` 换成 `--confirm <confirmation>`。使用本次预览返回的 `confirmation`，保持其他参数和顺序不变。程序、能力、预览或范围变化时重新预览并取得确认。执行后核对退出码、`ok`、`outcome` 和实际变更列表（`created`、`repaired`、`kept`、`adopted`、`removed`）。`partial` 表示仅部分完成。`protected` 表示因保护规则未执行变更。收到 `write_interrupted` 时，按原范围查询 `status --json` 核对回执，不要直接重试。
+  - 用户明确确认后，将 `--dry-run` 换成 `--confirm <confirmation>`。使用本次预览返回的 `confirmation`，保持其他参数和顺序不变。程序、能力、预览或范围变化时重新预览并取得确认。执行后核对退出码、`ok`、`outcome` 和实际变更列表（`created`、`repaired`、`switched`、`kept`、`adopted`、`removed`；其中 `switched` 标出在 `link` 与 `copy` 之间切换模式的技能，仍同时记在 `repaired` 中）。`partial` 表示仅部分完成。`protected` 表示因保护规则未执行变更。收到 `write_interrupted` 时，按原范围查询 `status --json` 核对回执，不要直接重试。
   - 未获用户确认前，绝不把按名安装（`--skills`）擅自放大为整档同步（`--set default` 会清理套档外未改动的受管副本），也绝不擅自运行 `remove --all`。
 
 ## 四类标准工作流
@@ -61,8 +61,11 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
 # 全量体检：检测跨目录重复加载(duplicateReads)、外来项/断链(foreignEntries)、本地漂移(driftedCopies)与退役副本(retiredCopies)
 node "<本技能目录>/scripts/pskills-bridge.mjs" doctor --json
 
-# 查看本机已探测到的编程 Agent 与各技能目录受管计数（可加 --agents codex,claude 或 --skills <名称> 过滤）
-node "<本技能目录>/scripts/pskills-bridge.mjs" status --json
+# 紧凑盘点本机已探测到的编程 Agent 与各技能目录受管计数（推荐；可加 --agents codex,claude 过滤）
+node "<本技能目录>/scripts/pskills-bridge.mjs" status --summary --json
+
+# 按技能核对完整部署路径与回执细节（需要全量清单时去掉 --skills 使用 status --json）
+node "<本技能目录>/scripts/pskills-bridge.mjs" status --skills <名称> --json
 
 # 列出仓库可用技能、套档(default / progress / all)与策展简介
 node "<本技能目录>/scripts/pskills-bridge.mjs" list --set default --json
@@ -84,7 +87,7 @@ node "<本技能目录>/scripts/pskills-bridge.mjs" install --agents codex,claud
 - `link`（默认）：各宿主目录直接联接到仓库技能目录，仓库改动立即生效。适合在本机开发技能的用户。
 - `copy`：多目标时写 1 份带 `.skill-receipt.json` 的副本到 `~/.agents/skills`，其余宿主目录联接到它；只有 1 个目标目录时直接写入该目录。适合要固定版本的用户。
 
-预览时读取 `targets[].plans`：`kind` 说明每项写成联接还是副本，`fallbackReason` 说明改用副本的原因。`implicit: true` 的目录不在用户所选范围内，要单独说明。已有 `copy` 安装时，省略 `--mode` 会把未改动的副本换成联接；先用 `status --json` 查看现有状态（`linked-repo`、`linked-canonical` 或 `synced`），沿用用户现在的模式。
+预览时读取 `targets[].plans`：`kind` 说明每项写成联接还是副本，`fallbackReason` 说明改用副本的原因；`targets[].switched` 标出将在 `link` 与 `copy` 之间切换模式的技能（仍同时记在 `targets[].repaired` 中）。`implicit: true` 的目录不在用户所选范围内，要单独说明。已有 `copy` 安装时，省略 `--mode` 会把未改动的副本换成联接；先用 `status --skills <名称> --json` 查看现有状态（`linked-repo`、`linked-canonical` 或 `synced`），沿用用户现在的模式。
 
 按分类或按套档同步同理（先加 `--dry-run --json` 预览，确认后改用 `--confirm <confirmation>`）：
 - `--only <分类>`：仅安装指定顶层分类（外科手术式选择，不清理其他已装技能）。

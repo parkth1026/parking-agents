@@ -231,10 +231,21 @@ async function testBridgeResolutionAndFourWorkflows() {
     assert.equal(JSON.parse(whichRes.stdout).source, "cli-locator");
 
     // Execute all 4 core workflows via the installed copy `pskills-bridge.mjs` (with NO `pskills` on PATH):
-    // Workflow A: `doctor --json`
+    // Workflow A: `doctor --json` + `status --summary --json`
     const doc1 = runNode(installedBridge, ["doctor", "--json"], { env: isoEnv, cwd: isolatedHome });
     assert.equal(doc1.status, 0, doc1.stderr || doc1.stdout);
     assert.equal(JSON.parse(doc1.stdout).healthy, true);
+
+    const statusSummary = runNode(installedBridge, ["status", "--summary", "--json"], { env: isoEnv, cwd: isolatedHome });
+    assert.equal(statusSummary.status, 0, statusSummary.stderr || statusSummary.stdout);
+    const statusSummaryJson = JSON.parse(statusSummary.stdout);
+    assert.equal(statusSummaryJson.schemaVersion, 1);
+    assert.equal(statusSummaryJson.summaryMode, true);
+    assert.equal(Object.hasOwn(statusSummaryJson, "deployments"), false);
+    const summaryShared = statusSummaryJson.locations.find((l) => l.id === "shared");
+    assert.ok(summaryShared && summaryShared.exists === true && summaryShared.counts.managed >= 1);
+    assert.equal(Object.hasOwn(summaryShared, "copies"), false);
+    assert.equal(Object.hasOwn(summaryShared, "foreign"), false);
 
     // Workflow B: Routed `install --dry-run --json` + `install --json` (physical deduplication codex+zcode -> shared, claude -> claude)
     const dryInstall = runNode(
@@ -438,7 +449,9 @@ function testSkillAssetsQualityGatesAndCatalog() {
     "--json",
     "--dry-run",
     "doctor --json",
+    "status --summary --json",
     "status --json",
+    "switched",
     "list",
     "adopt",
     "~/.agents/skills",

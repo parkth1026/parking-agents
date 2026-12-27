@@ -12,6 +12,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -25,6 +26,8 @@ import { declaredName, discoverSkills } from "./skill-links.mjs";
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const byUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+const CLAUDE_STUB_AGENTS_REF_RE = /\.agents\/skills\/([a-z0-9-]+)(?=\/|[\s`"')\]]|$)/g;
+const REGISTRATION_CONFIG_PATHS = ["config/catalog.json", "config/skill-manifest.json"];
 
 function runGit(root, args) {
   const env = { ...process.env };
@@ -239,6 +242,131 @@ export function validateCatalogAssignments(catalog, skills) {
     }
   }
   return problems;
+}
+
+function tryBuildPromotedSkillMap(rootAbs, staged) {
+  const promoted = new Map();
+  if (!staged && !existsSync(join(rootAbs, "skills"))) return promoted;
+  let list;
+  try {
+    list = staged ? discoverStagedSkills(rootAbs) : discoverDiskSkills(rootAbs);
+  } catch {
+    return promoted;
+  }
+  for (const skill of list) {
+    if (!promoted.has(skill.name)) promoted.set(skill.name, skill.dir);
+  }
+  return promoted;
+}
+
+/**
+ * 检测悬空的 .claude/skills/<dir>/SKILL.md 引导存根：
+ * 当存根引用 .agents/skills/<targetName>/ 但对应 .agents/skills/<targetName>/SKILL.md
+ * 不存在（工作区磁盘或 Git 暂存区）时，返回包含修复命令的中文可读问题列表。
+ */
+export function findDanglingClaudeStubs(root = repoRoot, { staged = false } = {}) {
+  const rootAbs = resolve(root);
+  const stubs = [];
+
+  if (staged) {
+    const out = runGit(rootAbs, ["ls-files", "-z", "--cached", "--", ".claude/skills"]);
+    const stubPaths = [];
+    for (const raw of out.split("\0")) {
+      if (!raw) continue;
+      const repoRel = raw.replace(/\\/g, "/");
+      const match = /^\.claude\/skills\/([^/]+)\/SKILL\.md$/.exec(repoRel);
+      if (!match || match[1].startsWith(".")) continue;
+      stubPaths.push(repoRel);
+    }
+    stubPaths.sort(byUtf8);
+    for (const stubPath of stubPaths) {
+      const content = runGit(rootAbs, ["show", `:${stubPath}`]);
+      stubs.push({ stubPath, content });
+    }
+  } else {
+    const claudeSkillsDir = join(rootAbs, ".claude", "skills");
+    if (!existsSync(claudeSkillsDir)) return [];
+    const entries = readdirSync(claudeSkillsDir, { withFileTypes: true }).sort((a, b) =>
+      byUtf8(a.name, b.name),
+    );
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const skillFile = join(claudeSkillsDir, entry.name, "SKILL.md");
+      if (!existsSync(skillFile)) continue;
+      stubs.push({
+        stubPath: `.claude/skills/${entry.name}/SKILL.md`,
+        content: readFileSync(skillFile, "utf8"),
+      });
+    }
+  }
+
+  const targetExistsCache = new Map();
+  const hasAgentsSkill = (targetName) => {
+    if (targetExistsCache.has(targetName)) return targetExistsCache.get(targetName);
+    let exists;
+    if (staged) {
+      const targetRel = `.agents/skills/${targetName}/SKILL.md`;
+      const out = runGit(rootAbs, ["ls-files", "-z", "--cached", "--", targetRel]);
+      exists = out.split("\0").some(Boolean);
+    } else {
+      exists = existsSync(join(rootAbs, ".agents", "skills", targetName, "SKILL.md"));
+    }
+    targetExistsCache.set(targetName, exists);
+    return exists;
+  };
+
+  let promotedMap = null;
+  const findPromotedDir = (targetName) => {
+    if (promotedMap === null) {
+      promotedMap = tryBuildPromotedSkillMap(rootAbs, staged);
+    }
+    return promotedMap.get(targetName) ?? null;
+  };
+
+  const problems = [];
+  for (const { stubPath, content } of stubs) {
+    const referencedTargets = new Set();
+    for (const match of content.matchAll(CLAUDE_STUB_AGENTS_REF_RE)) {
+      referencedTargets.add(match[1]);
+    }
+    for (const targetName of referencedTargets) {
+      if (hasAgentsSkill(targetName)) continue;
+      const promotedDir = findPromotedDir(targetName);
+      const locationNote = promotedDir
+        ? `${targetName} 已迁入 ${promotedDir}`
+        : `${targetName} 未在 skills/ 中找到`;
+      problems.push(
+        `悬空存根 ${stubPath} 引用了不存在的 .agents/skills/${targetName}/（${locationNote}）；请执行: git rm ${stubPath}`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * 检查登记配置文件（config/catalog.json、config/skill-manifest.json）是否已有未提交改动。
+ * 非 Git 仓库或 git 调用失败时返回空数组。
+ */
+export function findDirtyRegistrationConfigs(root = repoRoot) {
+  const rootAbs = resolve(root);
+  let out;
+  try {
+    out = runGit(rootAbs, ["status", "--porcelain", "--", ...REGISTRATION_CONFIG_PATHS]);
+  } catch {
+    return [];
+  }
+  const dirty = new Set();
+  for (const line of out.split(/\r?\n/)) {
+    if (line.length < 4) continue;
+    const rawPath = line.slice(3).trim();
+    const filePath = (rawPath.includes(" -> ") ? rawPath.split(" -> ").pop() : rawPath).replace(
+      /\\/g,
+      "/",
+    );
+    if (filePath) dirty.add(filePath);
+  }
+  return REGISTRATION_CONFIG_PATHS.filter((p) => dirty.has(p));
 }
 
 /**

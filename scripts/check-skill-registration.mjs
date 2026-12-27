@@ -6,12 +6,14 @@
  *   node scripts/check-skill-registration.mjs [--staged] [--root <目录>]
  */
 
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { checkSkillManifest } from "./build-skill-manifest.mjs";
 import {
   discoverDiskSkills,
   discoverStagedSkills,
+  findDanglingClaudeStubs,
   loadCatalog,
   repoRoot,
   validateCatalogAssignments,
@@ -21,8 +23,8 @@ function usage() {
   return [
     "用法: node scripts/check-skill-registration.mjs [--staged] [--root <目录>]",
     "",
-    "只读检查 config/catalog.json 技能归属与 config/skill-manifest.json 一致性。",
-    "  --staged      从 Git 暂存区读取 catalog、技能与 manifest",
+    "只读检查 config/catalog.json 技能归属、config/skill-manifest.json 一致性与 .claude/skills 悬空存根。",
+    "  --staged      从 Git 暂存区读取 catalog、技能、manifest 与 .claude/skills",
     "  --root <目录> 仓库根目录（默认脚本所在仓库）",
     "  --help, -h    显示本帮助",
   ].join("\n");
@@ -119,10 +121,17 @@ function main(argv) {
     manifestRes = { ok: false, reason: err.message };
   }
 
-  if (catalogProblems.length === 0 && manifestRes.ok) {
+  let stubProblems = [];
+  try {
+    stubProblems = findDanglingClaudeStubs(root, { staged });
+  } catch (err) {
+    stubProblems = [err.message];
+  }
+
+  if (catalogProblems.length === 0 && manifestRes.ok && stubProblems.length === 0) {
     const scope = staged ? "暂存区" : "工作区";
     console.log(
-      `技能登记检查通过（${scope}）：catalog 归属完整，manifest 一致（${manifestRes.skillCount} skills, ${manifestRes.fileCount} files）。`,
+      `技能登记检查通过（${scope}）：catalog 归属完整，manifest 一致（${manifestRes.skillCount} skills, ${manifestRes.fileCount} files），无悬空 .claude 存根。`,
     );
     return 0;
   }
@@ -163,9 +172,23 @@ function main(argv) {
       "修复: 先 git add 技能目录与 config/catalog.json 所需改动，再运行 node scripts/build-skill-manifest.mjs --write，然后 git add config/skill-manifest.json（或运行 node scripts/register-skill.mjs <技能名> --category <分类id> 后暂存）。",
     );
   }
+
+  if (stubProblems.length > 0) {
+    console.error(`ERROR: 发现悬空 .claude 引导存根（${stubProblems.length} 项）：`);
+    for (const problem of stubProblems) console.error(`  - ${problem}`);
+  }
   return 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   process.exit(main(process.argv.slice(2)));
 }

@@ -7,7 +7,7 @@
  *   pskills install [--agents a,b] [--skills s1,s2 | --set default|progress|all | --only <cat>] [--target <t>] [--mode link|copy] [--dry-run] [--json]
  *   pskills remove  [--skills s1,s2] [--agents a,b] [--target <t> | --all] [--dry-run] [--json]   (alias: uninstall)
  *   pskills adopt   --skills s1,s2 [--target <t>] [--dry-run] [--json]
- *   pskills status  [--agents a,b] [--skills s1,s2] [--json]
+ *   pskills status  [--agents a,b] [--skills s1,s2] [--summary] [--json]
  *   pskills doctor  [--json]
  *   pskills list    [--set default|progress|all] [--json]
  *   pskills ui      [--port <n>] [--no-open] [--rebuild] [--build-only]
@@ -126,7 +126,7 @@ function usageText() {
   adopt       只读预览或无损接管外来技能目录/软链为独立受管副本（绝不改动软链外部源目录）
               选项: --skills <s1,s2>  --target <目标>  --dry-run  --json
   status      查看本机已识别 Agent 与技能目录安装状态
-              选项: --agents <a,b>  --skills <s1,s2>  --project <项目目录>  --json
+              选项: --agents <a,b>  --skills <s1,s2>  --project <项目目录>  --summary  --json
   doctor      跨宿主全量健康诊断（重复读取、外来条目/软链、本地漂移、已退役副本）
               选项: --json
   list        列出本仓可用技能、外部委托与用户已接入外部技能源
@@ -189,6 +189,7 @@ function projectTargetRow(t) {
     readers: t.readers ?? [],
     created: t.created ?? [],
     repaired: t.repaired ?? [],
+    switched: t.switched ?? [],
     kept: t.kept ?? [],
     removed: t.removed ?? [],
     skippedConflict: t.skippedConflict ?? [],
@@ -513,7 +514,9 @@ function printInstallHuman(report) {
     }
     const parts = [];
     if (t.created.length) parts.push(`+${t.created.length} ${report.dryRun ? "将新建" : "新建"}`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
+    if (t.repaired.length) {
+      parts.push(t.switched?.length ? `${t.repaired.length} 更新（含 ${t.switched.length} 切换模式）` : `${t.repaired.length} 更新`);
+    }
     if (t.kept.length) parts.push(`${t.kept.length} 保持`);
     if (t.removed.length) parts.push(`-${t.removed.length} 套档外移除`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过 (${t.skippedConflict.join(", ")})`);
@@ -797,6 +800,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
   const foreign = [];
   if (!exists) {
     return {
+      id: loc.locationIds?.[0] ?? null,
       key: loc.key,
       locationIds: loc.locationIds,
       display: loc.display,
@@ -883,6 +887,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
   }
 
   return {
+    id: loc.locationIds?.[0] ?? null,
     key: loc.key,
     locationIds: loc.locationIds,
     display: loc.display,
@@ -901,7 +906,7 @@ function scanLocationState(loc, repoSkillByName, cache, skillFilterSet = null, w
   };
 }
 
-export function runStatus({ agents = null, skills = null, projectDir = null } = {}, { home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
+export function runStatus({ agents = null, skills = null, projectDir = null, summaryOnly = false } = {}, { home = userHome(), repoRoot: explicitRepoRoot = null } = {}) {
   const wsRoot = effectiveRepoRoot(explicitRepoRoot);
   const agentFilter = agents ? new Set(agents.map((id) => findAgent(id).id)) : null;
   const skillFilter = skills ? new Set(skills) : null;
@@ -965,6 +970,47 @@ export function runStatus({ agents = null, skills = null, projectDir = null } = 
     }));
 
   recordCliLocator({ repoRoot: wsRoot, home });
+  if (summaryOnly) {
+    return {
+      schemaVersion: 1,
+      platform: process.platform,
+      home,
+      scope: scope?.scope ?? "global",
+      projectDir: scope?.projectDir ?? null,
+      summaryMode: true,
+      summary,
+      agents: selectedAgents.map(({ id, name, detected, writeMode, writeLocationId, targetDisplay }) => ({
+        id,
+        name,
+        detected,
+        writeMode,
+        writeLocationId,
+        targetDisplay,
+      })),
+      locations: locations.map(({ id, locationIds, display, path, exists, counts }) => ({
+        id,
+        locationIds,
+        display,
+        path,
+        exists,
+        counts,
+      })),
+      delegated: delegated.map(({ id, name, detected, detectedDisplay }) => ({
+        id,
+        name,
+        detected,
+        detectedDisplay,
+      })),
+      externalSources: externalSources.map((src) => ({
+        id: src.id,
+        kind: src.kind,
+        label: src.label,
+        commit: src.commit,
+        skills: src.skills.map((s) => s.name),
+        installationCount: src.installations.length,
+      })),
+    };
+  }
   return {
     schemaVersion: 1,
     platform: process.platform,
@@ -993,7 +1039,7 @@ function printStatusHuman(report) {
     console.log(`外部委托分发 (${report.delegated.length}):`);
     for (const d of report.delegated) {
       const detLabel = d.detected ? `本机已探测 (${d.detectedDisplay})` : "本机未探测";
-      console.log(`  ${d.name.padEnd(28)} [delegated · ${detLabel}] — ${d.installHint}`);
+      console.log(`  ${d.name.padEnd(28)} [delegated · ${detLabel}]${d.installHint ? ` — ${d.installHint}` : ""}`);
     }
   }
   if (report.externalSources?.length) {
@@ -1122,7 +1168,9 @@ function printPresetApplyHuman(report) {
     }
     const parts = [];
     if (t.created.length) parts.push(`+${t.created.length} ${report.dryRun ? "将新建" : "新建"}`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
+    if (t.repaired.length) {
+      parts.push(t.switched?.length ? `${t.repaired.length} 更新（含 ${t.switched.length} 切换模式）` : `${t.repaired.length} 更新`);
+    }
     if (t.kept.length) parts.push(`${t.kept.length} 保持`);
     if (t.removed.length) parts.push(`-${t.removed.length} 移除`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过`);
@@ -1150,7 +1198,9 @@ function printProfileImportHuman(report) {
   for (const t of report.targets ?? []) {
     const parts = [];
     if (t.created.length) parts.push(`+${t.created.length} ${report.dryRun ? "将新建" : "新建"}`);
-    if (t.repaired.length) parts.push(`${t.repaired.length} 更新`);
+    if (t.repaired.length) {
+      parts.push(t.switched?.length ? `${t.repaired.length} 更新（含 ${t.switched.length} 切换模式）` : `${t.repaired.length} 更新`);
+    }
     if (t.kept.length) parts.push(`${t.kept.length} 保持`);
     if (t.skippedConflict.length) parts.push(`${t.skippedConflict.length} 受保护跳过`);
     console.log(`  ${t.display.padEnd(28)} ${parts.join("，") || "无变更"}`);
@@ -1182,6 +1232,7 @@ function parseSubcommandFlags(sub, rest) {
     installMode: null,
     strict: false,
     includePrivate: false,
+    summaryOnly: false,
     json: false,
     help: false,
   };
@@ -1208,6 +1259,7 @@ function parseSubcommandFlags(sub, rest) {
       }
     } else if (arg === "--strict" && sub === "import") opts.strict = true;
     else if (arg === "--include-private" && sub === "export") opts.includePrivate = true;
+    else if (arg === "--summary" && sub === "status") opts.summaryOnly = true;
     else if (arg === "--sync" && sub === "preset") opts.sync = true;
     else if (arg === "--fill-missing" && sub === "preset") opts.fillMissing = true;
     else if (arg === "--title" && sub === "preset") opts.title = nextVal();
@@ -1600,7 +1652,12 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     if (normalizedSub === "status") {
-      const report = runStatus({ agents: opts.agents, skills: opts.skills, projectDir: opts.projectDir });
+      const report = runStatus({
+        agents: opts.agents,
+        skills: opts.skills,
+        projectDir: opts.projectDir,
+        summaryOnly: opts.summaryOnly,
+      });
       if (opts.json) printResult(report);
       else printStatusHuman(report);
       return 0;

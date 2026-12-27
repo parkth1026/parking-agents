@@ -41,6 +41,14 @@
    git mv .agents/skills/<技能名> skills/<分类>/
    ```
 
+   若存在对应的 `.claude/skills/<技能名>/SKILL.md` 引导存根，同时移除：
+
+   ```bash
+   git rm .claude/skills/<技能名>/SKILL.md
+   ```
+
+   遗留指向已移出 `.agents/skills/` 的悬空存根会被 `node scripts/check-skill-registration.mjs` 拦截。
+
 4. **登记**：把新技能归入人工策展的 `config/catalog.json` 套装或业务分类，并同步更新 `config/skill-manifest.json`：
 
    ```bash
@@ -49,7 +57,7 @@
    node scripts/register-skill.mjs <技能名> --suite <套装id>
    ```
 
-   脚本不会自动猜测分类，也不会执行 `git add`。随后把技能目录与两份配置一起暂存：
+   脚本不会自动猜测分类，也不会执行 `git add`。若 `config/catalog.json` 或 `config/skill-manifest.json` 已有未提交改动，`register-skill.mjs` 会在 stderr 输出 `WARN:`，提示核对 `git status`，避免将无关改动混入本次提交。随后把技能目录与两份配置一起暂存：
 
    ```bash
    git add skills/<分类>/<技能名> config/catalog.json config/skill-manifest.json
@@ -66,4 +74,4 @@
 
    确认无误后去掉 `--dry-run` 真跑也安全：`--only` / `--skills` 是外科手术式选择，只动选中的技能，**不做套装外清除**，目标里其余本仓安装原样保留。默认模式把目标目录联接到仓库，需要副本时加 `--mode copy`。
 
-6. **收尾**：`npm test` 全绿后提交。`in-progress` 与 `deprecated` 之间的移动同样是 `git mv`，随后运行 `node scripts/build-skill-manifest.mjs --write` 并暂存 `config/skill-manifest.json`；若从 `in-progress` 晋级到正式分类，还须按第 4 步登记 `config/catalog.json`。
+6. **收尾**：先运行 `npm run check:fast` 快速反馈，再运行完整 `npm test`，全绿后提交。`in-progress` 与 `deprecated` 之间的移动同样是 `git mv`，随后运行 `node scripts/build-skill-manifest.mjs --write` 并暂存 `config/skill-manifest.json`；若从 `in-progress` 晋级到正式分类，还须按第 4 步登记 `config/catalog.json`。
