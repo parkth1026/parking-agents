@@ -3,7 +3,7 @@
 // 用法: node check-run.mjs <样本目录>
 //   样本目录是 make-disk-sample.mjs 的输出目录；逐项清单在它旁边的 <样本目录>.meta/inventory.json
 // 输出: 一行 JSON { intact, files, bytes, removed, added, changed }；退出码 0 样本原样 / 1 有改动 / 2 找不到清单
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inventory } from "./make-disk-sample.mjs";
@@ -33,4 +33,5 @@ function main() {
   process.exit(gone.length || extra.length ? 1 : 0);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+const realPath = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) main();

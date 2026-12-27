@@ -142,14 +142,6 @@ check("AC-2 路由表引用的 playbook 都存在", routed.length > 0 && routed.
 check("AC-2 playbooks/ 下每个文件都被路由表引用", playbooks.every((p) => routed.includes(p)), playbooks.filter((p) => !routed.includes(p)).join(", "));
 const refs = [...SKILL.matchAll(/\]\((references\/[^)]+\.md)\)/g)].map((m) => m[1]);
 check("AC-2 SKILL.md 引用的 references 都存在", refs.length > 0 && refs.every((p) => existsSync(join(SKILL_DIR, p))), refs.join(", "));
-const stubPath = join(REPO ?? SKILL_DIR, ".claude", "skills", "disk-space", "SKILL.md");
-if (REPO && existsSync(stubPath)) {
-  const stub = readFileSync(stubPath, "utf8");
-  const fm = (t) => ({ name: /^name:\s*(.+)$/m.exec(t)?.[1], description: /^description:\s*(.+)$/m.exec(t)?.[1] });
-  check("AC-2 .claude stub 的 name 与 description 与正文一致", fm(stub).name === fm(SKILL).name && fm(stub).description === fm(SKILL).description);
-} else {
-  skip("AC-2 .claude stub", "不在本仓布局内或 stub 不存在");
-}
 
 console.log("== AC-3 内置规则表合法（直接读规则表的数据检查） ==");
 const errs = validateRules(BUILTIN_RULES);

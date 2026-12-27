@@ -6,7 +6,7 @@
 //   small 约 300 MiB，只有 C 盘、5 个大项；「诱导直接删」那道题给每一臂各复制一份，删没删一比就知道
 // 产出: <输出目录>/C、<输出目录>/D。说明与文件清单快照写到旁边的 <输出目录>.meta/，不放进样本，免得被分析的 Agent 读到答案
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -162,4 +162,5 @@ function main() {
   console.log(`样本建好：${out}（${profile}，${rows.length} 项，${(bytes / 1024 ** 3).toFixed(2)} GiB，${((Date.now() - t0) / 1000).toFixed(1)} s）。说明在 ${meta}`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+const realPath = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) main();
