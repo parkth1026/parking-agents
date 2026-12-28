@@ -1,0 +1,7 @@
+interface:
+  display_name: "manage-skills"
+  short_description: "在会话内按两段式安全契约调用 pskills 体检本机技能目录、排查跨宿主冲突并按 Agent 去重装卸或无损接管技能"
+  default_prompt: "使用 $manage-skills 先通过 pskills-bridge.mjs 执行 doctor --json 与 status --json 检查本机各 Agent 技能健康状态，再按两段式预览向我汇报处理建议。"
+
+policy:
+  allow_implicit_invocation: true

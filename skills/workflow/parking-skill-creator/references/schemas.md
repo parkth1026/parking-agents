@@ -204,7 +204,7 @@ Output-eval case set — the prompts and assertions of the current evaluation ro
   - `prompt`: The user's task verbatim (empty string when eval_metadata.json was missing — stdout warns "缺 prompt")
   - `assertions[]`: Verbatim from that eval's eval_metadata.json (`name` / `type` / optional `ac`); legacy string assertions are normalized to `{ "name": <string> }`
 
-**Boundary behavior:** written after the history append within the same `--history` run; if the write fails (or the path is a directory) the script refuses with exit code 1 — the already-written benchmark and history.json are not rolled back. Without `--history` the file is never created or touched. `--keep-evals` (focused probe rounds running only a subset of the bank): entries in the existing bank that this round did not run are preserved; this round's entries overwrite same-name ones — stdout reports how many were kept. Without the flag the default whole-file overwrite stands (full rounds intentionally retiring old scenarios rely on it). To rebuild a comparable round after cloning: read this file, recreate each `iteration-N/eval-<name>/eval_metadata.json` from it, then follow SKILL.md 6.1 — same prompts and assertions are what make `vs_previous` comparable across machines.
+**Boundary behavior:** written after the history append within the same `--history` run; if the write fails (or the path is a directory) the script refuses with exit code 1 — the already-written benchmark and history.json are not rolled back. Without `--history` the file is never created or touched. `--keep-evals` (focused probe rounds running only a subset of the bank): entries in the existing bank that this round did not run are preserved; this round's entries overwrite same-name ones — stdout reports how many were kept. Without the flag the default whole-file overwrite stands (full rounds intentionally retiring old scenarios rely on it). To rebuild a comparable round after cloning: read this file, recreate each `iteration-N/eval-<name>/eval_metadata.json` from it, then follow references/output-eval.md 6.1 — same prompts and assertions are what make `vs_previous` comparable across machines.
 
 `evals[]` 还可原样携带 opt-in 题的 `evidence` 与 `quality` 对象；legacy 题不补这两个
 字段。这样 clone 接收方可重建证据声明和质量假设，而不会把 payload 复制进 `.skill`。
@@ -213,7 +213,7 @@ Output-eval case set — the prompts and assertions of the current evaluation ro
 
 ## structure-review.json
 
-Product of the structure-review step (SKILL.md 6.5). Located at `<iteration-dir>/structure-review.json`; auto-discovered by the eval viewer, which renders the suggestion card above the Benchmark table. **Suggestions only — never executed.**
+Product of the structure-review step (references/output-eval.md 6.5). Located at `<iteration-dir>/structure-review.json`; auto-discovered by the eval viewer, which renders the suggestion card above the Benchmark table. **Suggestions only — never executed.**
 
 ```json
 {
@@ -413,10 +413,11 @@ Output from `scripts/aggregate-benchmark.mjs`. Located at `<iteration-dir>/bench
   - `pass_rate`: mean / stddev (sample, n-1) / min / max — numeric, with stddev 0 for single-run configs
   - `time_ms` / `tokens`: mean / stddev (sample, n-1) / min / max when the metric has at least one valid sample; when no valid sample exists, all four statistics are `null` (rendered as 未测量)
   - `skipped`: Runs excluded per metric due to `null` timing values
-- `delta`: First config minus second config (alphabetical order puts with_skill before without_skill); `pass_rate` is numeric, while `time_ms`/`tokens` are numeric only when both compared configs have a valid value for that metric, otherwise `null`
+- `delta_configs`: Ordered pair [candidate, baseline], empty for a single config. Prefer `with_skill` minus `old_skill`, then `with_skill` minus `without_skill`. Other groups retain lexical order. For older reports without this field, read the first two stored configs in their original order.
+- `delta`: First member of `delta_configs` minus the second; `pass_rate` is numeric, while `time_ms`/`tokens` are numeric only when both compared configs have a valid value for that metric, otherwise `null`
 - `evals`: Eval directory names in order
 - `warnings`: Non-fatal scan issues (missing grading.json etc.)
-- `notes`: Optional string array appended by the analyst pass (SKILL.md 6.4 step 3); the viewer renders it as Analysis Notes. Absent when no analyst pass ran — consumers must not require it
+- `notes`: Optional string array appended by the analyst pass (references/output-eval.md 6.4 step 3); the viewer renders it as Analysis Notes. Absent when no analyst pass ran — consumers must not require it
 - `evidence_audit`: Optional evidence-plane summary. Managed replay requires every declared eval's audit to be `PASS`, `misses=0`, `live_calls=0`, `network_isolation=verified`, and per-eval gate digests consistent. Multiple evals use `evidence_digests`/`per_eval`; `evidence_digest` is `multiple` rather than a fake single digest.
 - `harness_digest` / `comparison_epoch` / `comparison_status`: Content-addressed comparison identity and whether this round is comparable to the previous history round. A changed evidence, harness, or quality plan is `incomparable`.
 - `quality_audit` / `quality_verdict`: Hypothesis coverage and the independent `SUPPORTED | INCONCLUSIVE | REGRESSED | BLOCKED` claim. Legacy benchmark data uses `unassessed`.

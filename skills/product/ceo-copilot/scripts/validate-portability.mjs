@@ -55,6 +55,8 @@ export function inspectPackage(root=skillRoot){
   }
   return {status:failures.length?'FAIL':'PASS',scope:'self_contained_runtime_package',runtime_files:runtimeFiles,design_exclusions:['references/design.md'],local_links:localLinks,external_urls:'bibliographic_identifiers_only_not_runtime_dependencies',source_identifiers:sourceIdentifiers,failures,semantic_verification:'NOT_CERTIFIED_BY_SCRIPT',decision_gain:'NOT_RUN'};
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+if(process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))){
   const result=inspectPackage();console.log(JSON.stringify(result,null,2));process.exitCode=result.failures.length?1:0;
 }

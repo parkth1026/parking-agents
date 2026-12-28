@@ -1,20 +1,20 @@
 @echo off
-rem Double-click launcher: junction this repo's skills into your user skill
+setlocal
+rem Double-click launcher: copy this repo's managed skills into your user skill
 rem directories (interactive menu). Paths resolve from this file's location
-rem (%~dp0), so it works from any cwd and on any machine this repo is cloned
-rem to. Args pass through (--target/--set/--only/--skills/--dry-run/--list).
+rem (%~dp0), so it works from any cwd and on any machine. Args pass through
+rem (--agents/--target/--set/--only/--skills/--uninstall/--dry-run/--list/--ui).
 where node >nul 2>nul
 if errorlevel 1 (
   echo ERROR: node was not found on PATH. Install Node.js first.
-  pause
-  exit /b 1
+  if "%~1"=="" pause
+  endlocal & exit /b 1
 )
 node "%~dp0scripts\install-skills.mjs" %*
-if errorlevel 1 (
+set status=%errorlevel%
+if not "%status%"=="0" (
   echo.
   echo Install FAILED - see errors above.
-) else (
-  echo.
-  echo Install OK.
 )
-pause
+if "%~1"=="" pause
+endlocal & exit /b %status%

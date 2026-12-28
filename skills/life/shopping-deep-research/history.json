@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-08-24T15:18:18+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.agents\\evals\\shopping-deep-research-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/.agents/evals/shopping-deep-research-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -22,7 +22,7 @@
     },
     {
       "date": "2026-08-24T16:35:30+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.agents\\evals\\shopping-deep-research-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/.agents/evals/shopping-deep-research-workspace/iteration-2",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -63,7 +63,7 @@
     },
     {
       "date": "2026-08-24T20:17:25+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.agents\\evals\\shopping-deep-research-workspace\\iteration-3",
+      "iteration_ref": "<repo-root>/.agents/evals/shopping-deep-research-workspace/iteration-3",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -104,7 +104,7 @@
     },
     {
       "date": "2026-08-24T20:56:03+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.agents\\evals\\shopping-deep-research-workspace\\iteration-4",
+      "iteration_ref": "<repo-root>/.agents/evals/shopping-deep-research-workspace/iteration-4",
       "gates": {
         "with_skill": {
           "pass_rate": 1,

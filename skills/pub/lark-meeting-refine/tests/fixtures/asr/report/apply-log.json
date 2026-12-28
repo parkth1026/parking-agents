@@ -1,0 +1,33 @@
+{
+ "mode": "live",
+ "at": "2026-01-01T01:00:00.000Z",
+ "miaojiWords": null,
+ "miaojiSkipped": [],
+ "summary": {
+  "minute_token": "mn000000000000000000000",
+  "updated": true
+ },
+ "todos": null,
+ "docx": [],
+ "aiEdits": {
+  "file": null,
+  "summary": {
+   "chars": 120
+  },
+  "todos": {
+   "items": [
+    {
+     "operation": "update",
+     "todo_id": "1001",
+     "content": "李小明 输出方案",
+     "is_done": false
+    }
+   ],
+    "result": {
+     "count": 1,
+     "updated": true
+    }
+   },
+  "docEdits": []
+ }
+}

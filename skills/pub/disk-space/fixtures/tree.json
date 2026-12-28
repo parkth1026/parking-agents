@@ -1,0 +1,23 @@
+{
+  "$comment": "run-tests.mjs 的黄金输入。files 的键是相对扫描根的路径，值是文件长度的块数（每块 4096 字节），目录按路径自动建。改了这里就要同步改 run-tests.mjs 里的期望值",
+  "files": {
+    "proj/Cargo.toml": 1,
+    "proj/node_modules/a/index.js": 10,
+    "proj/node_modules/a/node_modules/b/index.js": 5,
+    "proj2/node_modules/x.js": 20,
+    "proj/target/debug/big.bin": 30,
+    "notcargo/target/big.bin": 40,
+    ".cache/pip/blob.bin": 7,
+    "pip/cache/blob.bin": 8,
+    "AppData/Local/Temp/t.bin": 6,
+    "AppData/Local/xyz/a.bin": 9,
+    "Windows/SoftwareDistribution/Download/x.bin": 11,
+    "Windows/Installer/msi.bin": 12,
+    "Downloads/setup.iso": 13,
+    "__pycache__/c.pyc": 2,
+    "keepme/important.bin": 3,
+    "ro/readonly.bin": 4
+  },
+  "readOnly": ["ro/readonly.bin"],
+  "outsideBlocks": 6
+}

@@ -1,0 +1,25 @@
+{
+  "skill": "technical-showcase",
+  "queries": [
+    { "id": "q1", "text": "把 Scene Agent 的 CAD 港口场景生成流程做成一个能给客户演示的网页，中英文要能切换", "should_trigger": true },
+    { "id": "q2", "text": "下周要给客户的技术负责人讲我们的场景自动生成能力，先帮我理一下怎么讲，他们工程师会追问数据来源", "should_trigger": true },
+    { "id": "q3", "text": "做一个 WebGL 和 UE 渲染效果的对比展示页，两边画面要能联动缩放", "should_trigger": true },
+    { "id": "q4", "text": "市场部要一页技术宣传页，介绍我们的无人机巡检视频生成，要能离线打开发邮件", "should_trigger": true },
+    { "id": "q5", "text": "把这份三维重建精度的测试数据整理成讲解稿，每条主张都要标清楚是实测还是估计", "should_trigger": true },
+    { "id": "q6", "text": "给销售做个单文件的 html，讲清楚我们仿真平台比竞品强在哪，对比要公平，只改一个变量那种", "should_trigger": true },
+    { "id": "q7", "text": "更新一下 OICT 说明书那个页面的文案，页面是原生 html 带品牌头的，语言切换别动", "should_trigger": true },
+    { "id": "q8", "text": "客户要看我们渲染管线为什么能做到实时，别堆术语，要经得起他们工程师核对，做个演示页", "should_trigger": true },
+    { "id": "q9", "text": "用 51WORLD 的品牌样式做一个产品能力展示页，浏览器离线能打开，英文加简体中文", "should_trigger": true },
+    { "id": "q10", "text": "这有两套材质方案的截图和参数，帮我做一个给客户看的效果对比页，顺便说下哪些能对比哪些不能", "should_trigger": true },
+    { "id": "q11", "text": "给运维做一个实时监控大屏页面，展示服务器 CPU 和内存走势，要好看点", "should_trigger": false },
+    { "id": "q12", "text": "用 React 写一个后台管理系统的用户管理页，带表格筛选和分页", "should_trigger": false },
+    { "id": "q13", "text": "把这 50 篇项目周报归档成一个带链接的索引页", "should_trigger": false },
+    { "id": "q14", "text": "做一份给投资人看的融资 PPT，讲公司发展历程和团队，大概 15 页", "should_trigger": false },
+    { "id": "q15", "text": "对比一下 three.js 和 Babylon.js 的 API 设计，写一篇技术选型文章发到知乎", "should_trigger": false },
+    { "id": "q16", "text": "给我的个人博客做个首页，极简风格，深色模式", "should_trigger": false },
+    { "id": "q17", "text": "这个 HTML 页面 LCP 超过 2.5 秒了，帮我优化下加载速度", "should_trigger": false },
+    { "id": "q18", "text": "把这份渲染引擎的技术方案翻译成英文，术语保持原样", "should_trigger": false },
+    { "id": "q19", "text": "写一份 WebGL 渲染管线的入门文档，给新员工培训用，带几张架构图", "should_trigger": false },
+    { "id": "q20", "text": "检查一下这个页面的无障碍问题，按钮对比度好像不够", "should_trigger": false }
+  ]
+}

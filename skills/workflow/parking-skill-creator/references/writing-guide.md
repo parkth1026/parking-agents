@@ -66,13 +66,12 @@
 
 任一项不成立，就保留中文。当前中文已足够清楚时，不要为了「术语化」而替换。
 
-### 转换预算
+### 操作性定义与准入纪律
 
-- 短 prompt、短 `description`：最多 2 个 English terms；
-- 普通文章、长 Prompt 或长文档：最多 5 个 English terms；
-- 这是硬上限，不是最低配额；没有值得转换的词就使用 0 个；
-- 超过上限时按 information gain 排序，只保留最能改变执行的词；
-- 同一个 term 只在首次出现时加一次括号。
+- **操作性定义优先**：高风险边界写出可观察的输入条件、状态不变量与返回契约。术语（中文或 English）不能切分相邻机制边界；已由操作性定义界定的步骤不叠英文装饰标签。
+- **按词准入**：不设固定词数上限；没有值得转换的词就使用 0 个。
+- **首次标注、全文一致**：同一 term 仅首次出现加括号，后续一致；项目概念以仓库 `GLOSSARY.md` 为准，单技能不重复造表。
+- **禁造首字母大写伪术语**：勿把普通短语拼成 Title Case 括号标签；`quick-validate` 对重复标注与伪术语高密度告警。
 
 ### 转换粒度
 
@@ -83,17 +82,15 @@
 分歧核心（crux）
 ```
 
-只有 nucleus 单独不足以表达概念时，才扩展为完整 English phrase。`name`、enum、CLI flag、schema field、API、identifier、provider name、path、URL、版本号和命令必须原样保留；它们属于 machine contract，不属于术语润色。
+仅当 nucleus 不足以表达概念时才用完整短语。`name`、enum、CLI flag、schema field、API、identifier、provider name、path、URL、版本号和命令原样保留（machine contract）。普通句子和动作保留中文，**不要逐句 bilingualize**。
 
-反过来说，中文的自然句子、动作、判断和普通领域词一律保留原样——**不要逐句 bilingualize**（双份阅读成本，零歧义消解）。
+### 拿不准的词
 
-### 拿不准的词怎么办
-
-术语候选不等于行业标准。某个 English mapping 是否真的通用、在当前上下文是否指同一件事，拿不准时标成 `context-dependent` 或 `unverified`，**不要用英文替换制造确定感**——专业感十足的错译比保留中文更难被发现。
+拿不准是否通用的映射标 `context-dependent` 或 `unverified`，**不用英文制造确定感**。
 
 ### 输出纪律
 
-如果用户要求术语审计，报告 `conversion budget: used/max`，只列通过 gate 的词，不要为每个普通中文词建立表格。如果用户只要求创建或修改 skill，直接遵守 Chinese-first 规则，不额外制造一篇术语报告。
+术语审计只列过 gate 的词及操作性定义缺口；仅创建或改写 skill 时直接遵守 Chinese-first，不另出术语报告。
 
 ## 写作模式
 

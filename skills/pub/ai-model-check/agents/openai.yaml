@@ -1,0 +1,7 @@
+interface:
+  display_name: "ai-model-check"
+  short_description: "AI 账号与模型体检：核对模型身份、检测降智、评估风控环境"
+  default_prompt: "使用 $ai-model-check 先跑零额度命令（身份核对 list、环境体检默认模式、降智检测 history）并按三个问题汇报；identity run、--ip、--probe、calibrate、sentinel、compare 会耗额度或外发 IP，先给出计划并征得同意再执行。"
+
+policy:
+  allow_implicit_invocation: false

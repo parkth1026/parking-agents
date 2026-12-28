@@ -1,0 +1,78 @@
+{
+  "skill": "technical-showcase",
+  "split": {
+    "train": [
+      "q3",
+      "q2",
+      "q9",
+      "q10",
+      "q5",
+      "q7",
+      "q11",
+      "q12",
+      "q16",
+      "q18",
+      "q13",
+      "q15"
+    ],
+    "test": [
+      "q1",
+      "q8",
+      "q4",
+      "q6",
+      "q20",
+      "q17",
+      "q14",
+      "q19"
+    ],
+    "seed": 42,
+    "holdout": 0.4
+  },
+  "rounds": [
+    {
+      "description": null,
+      "valid_probes": 60,
+      "train": {
+        "queries": 12,
+        "evaluated": 12,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 12,
+        "invalid_queries": 0
+      },
+      "test": {
+        "queries": 8,
+        "evaluated": 8,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 8,
+        "invalid_queries": 0
+      }
+    },
+    {
+      "description": "新建、改版或维护 51WORLD 对外技术能力展示页、客户演示 HTML 和技术宣传页时使用；也用于向客户讲清一项我方技术能力前先写讲解稿（受众、一句话能力、证据、边界），包括把测试数据或对比素材整理成讲解稿，用户只要讲法、没提页面时也适用。含技术表达原则、按任务分的 playbook，以及品牌、英简双语切换、离线单文件的页面规范。内部工具、产品操作界面、后台管理系统的功能页面（表格、表单、筛选分页）和纯归档任务不适用；写成文章或帖子的技术选型与评测、对内的教程和培训文档也不适用。",
+      "valid_probes": 60,
+      "train": {
+        "queries": 12,
+        "evaluated": 12,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 12,
+        "invalid_queries": 0
+      },
+      "test": {
+        "queries": 8,
+        "evaluated": 8,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 8,
+        "invalid_queries": 0
+      }
+    }
+  ],
+  "best_description": null,
+  "best_description_reason": null,
+  "min_test_queries": 6,
+  "valid_probes": 120,
+  "invalid_probes": 0
+}

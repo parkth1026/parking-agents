@@ -1,0 +1,5 @@
+{
+ "messages": [
+  { "id": "om_d1", "time": "2026-12-05 12:00", "sender": "甲", "sender_type": "user", "msg_type": "text", "content": "同名群的唯一消息" }
+ ]
+}

@@ -1,0 +1,10 @@
+{
+ "ok": true,
+ "data": {
+  "document": {
+   "document_id": "docT0000000000000000000",
+   "revision_id": 5,
+   "content": "<h1>文字记录</h1><p id=\"p1\"><span text-color=\"rgb(143,149,158)\">说话人 1</span> <span text-color=\"rgb(143,149,158)\">00:00:00</span><br/>工作太多了，这周 EC 9 嘛，主要是，李小铭你什么时候去？我不去。<cite type=\"user\" uid-ref=\"u1\" user-name=\"王小芳\"></cite></p><p id=\"p2\"><span text-color=\"rgb(143,149,158)\">说话人 2</span> <span text-color=\"rgb(143,149,158)\">00:00:11</span><br/>不是，那是周六啊。</p><p id=\"p3\"><span text-color=\"rgb(143,149,158)\">说话人 1</span> <span text-color=\"rgb(143,149,158)\">00:00:13</span><br/>资产本身要能导到 Isec 里面去消费，公司有一个库，然后 USD Craft 有个库。</p><p id=\"p4\"><span text-color=\"rgb(143,149,158)\">说话人 1</span> <span text-color=\"rgb(143,149,158)\">00:03:11</span><br/>人家 ADS 都是要用的呀，你上手就是 ADS。现在我可以稳定的用 DSA 去调原版 Codex。他做<b>A16</b>一样。</p>"
+  }
+ }
+}

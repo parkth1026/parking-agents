@@ -136,11 +136,11 @@ const DESIGN_TEMPLATE = (name) => `# design: ${name}
 ## 验收条件
 | 编号 | 条件 | 类型 |
 | --- | --- | --- |
-| AC-1 | [TODO: 可客观验证的一条；评测断言将以 ac 字段引用此编号] | manual/script |
+| AC-1 | [TODO: 写出真实任务、预期结果和失败条件；需要对照时注明比较对象与原因] | manual/script |
 
 ## 迭代记录
-<!-- 行格式: | 日期 | 改了什么一句 | 本轮 vs 上轮 won/lost/tie | 拆分建议结论(如有) |；只追加不回改 -->
-| 日期 | 改了什么 | 轮次结果 | 拆分建议 |
+<!-- 只追加。按 AC 记录用例或命令、实际结果、证据位置和未验证项。仅在做过对照时记录差异。 -->
+| 日期 | 改了什么 | 验收结果与证据 | 未验证项 |
 | --- | --- | --- | --- |
 `;
 
@@ -294,5 +294,8 @@ for (const res of resources) {
   console.log(`  ${res}/README.md     (占位说明，语言无关)`);
 }
 console.log(`模板通用，不带本仓库假设；结构模式: ${args.structure} = ${STRUCTURES[args.structure].label}`);
+if (!/^[a-z]+(-[a-z0-9]+)*$/.test(skillName) || !/^(sync|build|compile|package|query|run|make|fix|check|plan|extract|generate|create|update|delete|list|get|set|use|eval)\b/.test(skillName)) {
+  console.log(`提示: 技能名动词开头优先（sync-x / build-x / package-x …，writing guide 规范）——当前名 "${skillName}" 若不合意，现在改名最便宜（目录与文件还未填实内容）`);
+}
 console.log("下一步: 完成 SKILL.md 的待办占位 → 把测试用例固化进 run-tests.mjs → 删除「结构选择指南」节 → 运行 quick-validate.mjs 与 run-tests.mjs");
 process.exit(0);

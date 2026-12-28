@@ -1,0 +1,7 @@
+interface:
+  display_name: "baiduwangpan"
+  short_description: "通过 bdp 命令行浏览、搜索、免下载读取与传输百度网盘及群聊共享文件"
+  default_prompt: "使用 $baiduwangpan 先检查 bdp 登录与引擎状态，再通过结构化 --json 命令完成百度网盘或群文件查询与操作。"
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+{
+ "messages": [
+  { "id": "om_p1", "time": "2026-12-05 09:00", "sender": "张三", "sender_type": "user", "msg_type": "text", "content": "在吗" },
+  { "id": "om_p2", "time": "2026-12-05 09:30", "sender": "张三", "sender_type": "user", "msg_type": "text", "content": "收到" }
+ ]
+}

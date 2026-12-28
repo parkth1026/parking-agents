@@ -14,10 +14,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const readJSON = (rel) => JSON.parse(readFileSync(join(repoRoot, rel), "utf8"));
@@ -176,6 +176,42 @@ test("every manifest carrying a version is registered in .version-bump.json", ()
 		assert.ok(
 			registered.has(path),
 			`${path} has a version field but is not in .version-bump.json — it would ship stale`
+		);
+	}
+});
+
+test("launchers, pskills and Git hooks keep executable mode", () => {
+	const required = [
+		"manage-skills.command",
+		"install-skills.command",
+		"uninstall-skills.command",
+		"scripts/pskills.mjs",
+		".githooks/pre-commit",
+	];
+	if (!existsSync(join(repoRoot, ".git"))) {
+		for (const rel of required) {
+			const abs = join(repoRoot, ...rel.split("/"));
+			assert.ok(existsSync(abs), `${rel} must exist in distribution`);
+			if (process.platform !== "win32") {
+				assert.notEqual(statSync(abs).mode & 0o111, 0, `${rel} must carry POSIX executable permission`);
+			}
+		}
+		return;
+	}
+	const out = execFileSync("git", ["ls-files", "--stage", "--", "*.command", ".githooks/*", "scripts/pskills.mjs"], {
+		cwd: repoRoot,
+		encoding: "utf8",
+	}).trim();
+	const lines = out ? out.split(/\r?\n/) : [];
+	const tracked = new Set(lines.map(line => line.split("\t")[1]));
+	for (const rel of required) assert.ok(tracked.has(rel), `${rel} must be tracked`);
+	for (const line of lines) {
+		const [meta, filePath] = line.split("\t");
+		const mode = meta.trim().split(/\s+/)[0];
+		assert.equal(
+			mode,
+			"100755",
+			`${filePath} has git mode ${mode}; run 'git update-index --chmod=+x ${filePath}' so POSIX execution works`
 		);
 	}
 });

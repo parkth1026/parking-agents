@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-08-23T02:03:56+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.agents\\evals\\workflow-interview-web-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/.agents/evals/workflow-interview-web-workspace/iteration-2",
       "gates": {
         "old_skill": {
           "pass_rate": 1,

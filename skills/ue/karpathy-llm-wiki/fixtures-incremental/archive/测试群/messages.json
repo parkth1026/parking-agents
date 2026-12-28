@@ -1,0 +1,12 @@
+{
+ "messages": [
+  { "id": "om_g1", "time": "2026-12-05 10:00", "sender": "甲", "sender_type": "user", "msg_type": "text", "content": "早上好" },
+  { "id": "om_g2", "time": "2026-12-05 10:05", "sender": "甲", "sender_type": "user", "msg_type": "text", "content": "今天发布吗" },
+  { "id": "om_g3", "time": "2026-12-05 10:10", "sender": "甲", "sender_type": "user", "msg_type": "image", "content": "img_v3_seedold" },
+  { "id": "om_g4", "time": "2026-12-05 10:20", "sender": "甲", "sender_type": "user", "msg_type": "text", "content": "新增一条" },
+  { "id": "om_g5", "time": "2026-12-05 10:25", "sender": "甲", "sender_type": "user", "msg_type": "image", "content": "img_v3_newone" },
+  { "id": "om_g6", "time": "2026-12-05 10:30", "sender": "甲", "sender_type": "user", "msg_type": "file", "content": "00000003-说明.pdf" },
+  { "id": "om_g7", "time": "2026-12-05 10:35", "sender": "甲", "sender_type": "user", "msg_type": "media", "content": "演示.mp4" },
+  { "id": "om_g8", "time": "2026-12-05 10:40", "sender": "甲", "sender_type": "user", "msg_type": "archive", "content": "大文件.zip" }
+ ]
+}

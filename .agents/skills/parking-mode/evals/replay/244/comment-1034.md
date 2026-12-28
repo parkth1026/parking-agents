@@ -1,0 +1,1 @@
+#243 已关闭，blocker 解除。契约（https://github.com/parkth1026/parking-agents/issues/243#issuecomment-7617597495 第 6 节）改变了本票的 AC-1、AC-2 读法：运行时出卡只来自 `engineering-canon` 的蒸馏卡片，数量随蒸馏增长，不以 506 为目标；506 页全量只在 `canon.mjs lookup` 的参考层兜底。12 条 `CONCEPT_RULES` 迁成首批 12 张卡片，删掉 `concept-rules.mjs` 和 `index-wiki.mjs` 的 v1 解析器。AC 正文待用户确认后再改。

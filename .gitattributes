@@ -3,6 +3,7 @@
 # bootstrap is ever injected — on every non-Windows machine.
 *.sh text eol=lf
 hooks/session-start text eol=lf
+.githooks/* text eol=lf
 
 # macOS double-click launchers — same shebang/CRLF failure mode as *.sh above.
 *.command text eol=lf
@@ -27,3 +28,9 @@ hooks/session-start text eol=lf
 *.png binary
 *.jpg binary
 *.gif binary
+
+# These trees are reproducible upstream snapshots/outputs. Preserve Git blob
+# bytes, including LICENSE and dotfiles, across checkouts. Upstream whitespace
+# is preserved too; our generator/adapter sources retain normal whitespace checks.
+third-party/upstream/** -text -whitespace
+skills/third-party/** -text -whitespace

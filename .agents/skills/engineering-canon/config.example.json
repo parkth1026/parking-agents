@@ -1,0 +1,4 @@
+{
+  "_README": "拷贝至 ~/.config/parking-agents/engineering-canon.json（或用环境变量 SKILL_ENV 指向本文件）。wikiDir 指向本机 v2 llm-wiki 根目录（含 index.md）；路径支持 ~/ 展开，勿把个人机器路径提交进仓库。",
+  "wikiDir": "~/git/product-research/local-archives/harness-top50-2026-12-06/wiki"
+}

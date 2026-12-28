@@ -1,0 +1,38 @@
+{
+  "cardId": "prove-it-works",
+  "kind": "principle",
+  "derivedFrom": "pstack:principle-prove-it-works",
+  "conceptId": "Prove It Works",
+  "zh": "用真实产物证明可用",
+  "tags": [
+    "testing",
+    "delivery"
+  ],
+  "evidence": [
+    {
+      "source": "B11",
+      "pages": "222",
+      "wikiPage": "Automated Acceptance Testing"
+    },
+    {
+      "source": "B40",
+      "pages": "68",
+      "wikiPage": "Check the Plug"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "(?:应该|估计|大概|理论上)(?:修好了|能用了)",
+      "(?:编译|构建|类型检查|lint)(?:通过|过了).{0,10}(?:就|即|应该)(?:算|是|可以|没问题|完成)",
+      "(?:子代理|agent)(?:说|报告|声称).{0,8}(?:完成|成功|修好|通过).{0,10}(?:没|未)(?:验证|跑|看|测)",
+      "(?:测试|门禁|CI).{0,6}(?:全绿|都过了|通过).{0,15}(?:但|可是|结果).{0,15}(?:用不了|不能用|报错|坏了|打不开)"
+    ],
+    "active": [
+      "Prove It Works",
+      "真实入口验证"
+    ]
+  },
+  "actionConstraint": "宣布完成前，从用户实际使用的入口运行一次改动后的版本，读回真实输出或状态，与预期逐项比对。编译通过、子代理自述、旧缓存都不算证据；能写成脚本的比对写成脚本，便于别人复跑。",
+  "boundaryQuestion": "这次的证据是在用户会走的那条入口、用刚改过的版本跑出来的吗？把修改撤掉后，同一个检查会变红吗？",
+  "counterExample": "只改文档措辞或注释、不改变任何可执行行为时，读一遍渲染结果即可，不必搭建端到端运行。"
+}

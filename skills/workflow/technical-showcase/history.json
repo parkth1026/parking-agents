@@ -1,0 +1,30 @@
+{
+  "skill": "technical-showcase",
+  "runs": [
+    {
+      "date": "2026-12-22T04:52:35+08:00",
+      "iteration_ref": "<repo-root>/evals/technical-showcase-workspace/iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 705000,
+          "mean_tokens": null
+        },
+        "old_skill": {
+          "pass_rate": 1,
+          "mean_ms": 530000,
+          "mean_tokens": null
+        },
+        "without_skill": {
+          "pass_rate": 0.9444,
+          "mean_ms": 615666.6667,
+          "mean_tokens": null
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[0]"
+}

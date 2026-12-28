@@ -1,44 +1,51 @@
 #!/usr/bin/env node
-/**
- * Unified uninstaller entry: remove every link in a user-level skills
- * directory that points into this repo's skills/ tree — whatever installed it,
- * including historical deprecated/in-progress links.
- *
- *   node scripts/uninstall-skills.mjs                    interactive TUI
- *                                                        (plain menu when not
- *                                                        a terminal)
- *   node scripts/uninstall-skills.mjs --target both      non-interactive (default)
- *   node scripts/uninstall-skills.mjs --target claude --dry-run
- *
- * Foreign links (lark-*), real directories, and loose files are never touched;
- * skills-backup-* folders next to the target are reported, never deleted.
- * Any argument switches to pure non-interactive mode. Exit codes: 0 ok,
- * 1 failure, 2 usage error.
- */
-
-import { homedir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import readline from "node:readline/promises";
 import * as clack from "./vendor/clack-prompts.mjs";
-import { repoSources, uninstallSkills } from "./skill-links.mjs";
+import { uninstallBatch } from "./skill-install-batch.mjs";
+import { discoverSkills } from "./skill-links.mjs";
+import { effectiveRepoRoot } from "./skill-routing.mjs";
+import {
+  SKILL_LOCATIONS,
+  formatLegacyTargetLabel,
+  resolveLocationInfo,
+  resolveTargetScope,
+  userHome,
+} from "./agent-registry.mjs";
 
-const TARGETS = {
-  agents: () => join(homedir(), ".agents", "skills"),
-  claude: () => join(homedir(), ".claude", "skills"),
-};
+const LOCATION_COUNT = SKILL_LOCATIONS.length;
+
+function resolveUninstallTargets(requested, home = userHome()) {
+  return resolveTargetScope({
+    target: requested ?? "all",
+    mode: "uninstall",
+    home,
+  }).targets.map((loc) => ({
+    ...loc,
+    label: formatLegacyTargetLabel(loc, requested),
+  }));
+}
+
+const targetsLabel = (targets) => targets.map((t) => t.display).join(" + ");
 
 function usage() {
+  const defaultTargets = resolveUninstallTargets(null);
   console.log(`用法: node scripts/uninstall-skills.mjs [选项]
 
-不带参数进入交互卸载（真终端为方向键 clack TUI，回车取高亮推荐项；
-管道/CI/哑终端自动退回 plain 菜单，每步回车即默认）；带任意参数则纯非交互（默认 target=both）。
+不带参数进入交互卸载（真终端为方向键 clack TUI，管道/CI/哑终端自动退回纯文本菜单）；
+带任意参数则纯非交互（无 TTY 安全直接退出，不阻塞）。
+只移除回执有效且未发生本地修改的本仓受管副本，以及指向本仓或共享副本的受管联接（只删联接本身）；外来技能与含本地改动的目录保持原样。
+当前机器默认扫描范围：${targetsLabel(defaultTargets)}。
 
-  --target agents|claude|both   卸载目标（默认 both）
-  --dry-run                     只报告，不改任何东西`);
+  --target agents|claude|workbuddy|gemini|both|all|<宿主目录ID>|<PATH>
+                                卸载目标（both=共享+Claude；all=本机全部已存在的登记目录，共登记 ${LOCATION_COUNT} 个位置；
+                                 也可指定 trae / codebuddy / codex 等登记 ID 或自定义目录路径）
+  --dry-run                     只预览将移除的本仓副本与联接，不改动磁盘`);
 }
 
 function parseArgs(argv) {
-  const options = { target: null, dryRun: false };
+  const options = { target: null, dryRun: false, help: false };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     const value = () => {
@@ -48,69 +55,80 @@ function parseArgs(argv) {
     };
     if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--target") options.target = value();
-    else if (arg === "--help" || arg === "-h") {
-      options.help = true;
-    } else {
-      throw new Error(`未知参数: ${arg}`);
-    }
+    else if (arg === "--help" || arg === "-h") options.help = true;
+    else throw new Error(`未知参数: ${arg}`);
   }
-  if (options.target !== null && !["agents", "claude", "both"].includes(options.target)) {
-    throw new Error(`非法 --target '${options.target}'（可选: agents, claude, both）`);
+  if (options.target !== null) {
+    resolveTargetScope({ target: options.target, mode: "uninstall" });
   }
   return options;
 }
 
 function runUninstall({ target, dryRun }) {
-  const targets = target === "both" ? ["agents", "claude"] : [target];
+  const targets = resolveUninstallTargets(target);
+  const root = effectiveRepoRoot();
+  const all = discoverSkills(join(root, "skills"));
   let failed = false;
-  for (const key of targets) {
-    if (targets.length > 1) console.log(`\n=== ${key} ===`);
-    const result = uninstallSkills({ sources: repoSources, target: TARGETS[key](), dryRun });
-    if (result.failures.length > 0) failed = true;
+  for (const t of uninstallBatch({ targets, all, selected: all.map((s) => s.name), dryRun, root })) {
+    if (targets.length > 1) console.log(`\n=== ${t.label} (${t.display}) ===`);
+    for (const { name, reason } of t.skipped) console.warn(`跳过 ${name} · ${reason}`);
+    for (const failure of t.failures) console.error(failure);
+    for (const m of t.materialized) console.log(`${m.display}/${m.name} 原联接到此共享副本，${dryRun ? "将" : "已"}转为独立安装`);
+    console.log(dryRun ? "预览" : "执行", "保留", t.kept.length, "移除", t.removed.join(", "));
+    if (t.failures.length > 0) failed = true;
   }
   return failed;
 }
 
-/** Interactive entry: clack TUI on a real terminal, plain menu otherwise. */
 async function interactive() {
   return process.stdin.isTTY && process.stdout.isTTY ? interactiveTui() : interactivePlain();
 }
 
 async function interactiveTui() {
   clack.intro("parking-agents 技能卸载器");
-  clack.log.info("只删指向本仓 skills/ 的链接，lark-* 等外来项不动。");
+  clack.log.info("只删回执有效且未修改的本仓副本，lark-* 等外来项与含本地改动的副本不动。");
+  const defaultTargets = resolveUninstallTargets(null);
+  const wbInfo = resolveLocationInfo("workbuddy");
+  const agyInfo = resolveLocationInfo("antigravity");
   const target = await clack.select({
     message: "卸载目标",
-    initialValue: "both",
+    initialValue: "default",
     options: [
-      { value: "both", label: "两个都卸（推荐）", hint: "~/.agents/skills + ~/.claude/skills" },
-      { value: "agents", label: "只卸 ~/.agents/skills" },
-      { value: "claude", label: "只卸 ~/.claude/skills" },
+      {
+        value: "default",
+        label: `默认（推荐 · 本机全部已存在的登记目录，共登记 ${LOCATION_COUNT} 个位置）`,
+        hint: targetsLabel(defaultTargets),
+      },
+      { value: "agents", label: `只卸共享目录 (${resolveLocationInfo("shared").display})` },
+      { value: "claude", label: `只卸 Claude (${resolveLocationInfo("claude").display})` },
+      ...(existsSync(wbInfo.path) ? [{ value: "workbuddy", label: `只卸 WorkBuddy (${wbInfo.display})` }] : []),
+      ...(existsSync(agyInfo.path) ? [{ value: "gemini", label: `只卸 Antigravity (${agyInfo.display})` }] : []),
+      { value: "both", label: "仅共享 + Claude", hint: "不含其他专属宿主目录" },
     ],
   });
   if (clack.isCancel(target)) {
     clack.cancel("已取消");
     return 0;
   }
-  const targetLabel = { agents: "~/.agents/skills", claude: "~/.claude/skills", both: "~/.agents/skills + ~/.claude/skills" }[target];
-  clack.note(`将删除 ${targetLabel} 里所有指向本仓 skills/ 的链接（外来项不动）。`, "卸载计划");
+  const targetRequest = target === "default" ? null : target;
+  const resolved = resolveUninstallTargets(targetRequest);
+  clack.note(`将清理 ${targetsLabel(resolved)} 里所有回执有效且未修改的本仓副本（外来项不动）。`, "卸载计划");
   const confirmed = await clack.confirm({ message: "确认执行?", initialValue: true });
   if (clack.isCancel(confirmed) || !confirmed) {
     clack.cancel("已取消，未做任何改动。");
     return 0;
   }
-  const failed = runUninstall({ target, dryRun: false });
+  const failed = runUninstall({ target: targetRequest, dryRun: false });
   clack.outro(failed ? "卸载结束：有失败项，见上方日志" : "卸载完成 ✓");
   return failed ? 1 : 0;
 }
 
 async function interactivePlain() {
-  console.log("parking-agents 技能卸载器（只删指向本仓 skills/ 的链接，lark-* 等外来项不动）\n");
+  console.log("parking-agents 技能卸载器（只删回执有效且未修改的本仓副本，外来项不动）\n");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  // Queue every line, even ones arriving before a prompt is shown (piped
-  // stdin delivers all lines at once; rl.question would drop them).
   const lineQueue = [];
   let lineWaiter = null;
+  let rlClosed = false;
   rl.on("line", (line) => {
     if (lineWaiter) {
       const waiter = lineWaiter;
@@ -120,16 +138,27 @@ async function interactivePlain() {
       lineQueue.push(line);
     }
   });
-  const nextLine = () =>
-    lineQueue.length > 0
-      ? Promise.resolve(lineQueue.shift())
-      : new Promise((res) => {
-          lineWaiter = res;
-        });
+  rl.on("close", () => {
+    rlClosed = true;
+    if (lineWaiter) {
+      const waiter = lineWaiter;
+      lineWaiter = null;
+      waiter(null);
+    }
+  });
+  const nextLine = () => {
+    if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift());
+    if (rlClosed) return Promise.resolve(null);
+    return new Promise((res) => {
+      lineWaiter = res;
+    });
+  };
   const ask = async (prompt, valid, fallback) => {
     for (;;) {
       process.stdout.write(prompt);
-      const answer = (await nextLine()).trim();
+      const raw = await nextLine();
+      if (raw === null) return null;
+      const answer = raw.trim();
       if (answer === "" && fallback !== undefined) return fallback;
       if (valid.includes(answer)) return answer;
       const hint = fallback !== undefined ? `，或直接回车用默认 ${fallback}` : "";
@@ -137,21 +166,51 @@ async function interactivePlain() {
     }
   };
   try {
+    const defaultTargets = resolveUninstallTargets(null);
+    const wbInfo = resolveLocationInfo("workbuddy");
+    const agyInfo = resolveLocationInfo("antigravity");
     console.log("卸载目标:");
-    console.log("  [1] ~/.agents/skills");
-    console.log("  [2] ~/.claude/skills");
-    console.log("  [3] 两个都卸（默认）");
-    const answer = await ask("选择 [1-3]（回车=3）: ", ["1", "2", "3"], "3");
-    const target = { "1": "agents", "2": "claude", "3": "both" }[answer];
-    const targetLabel = { agents: "~/.agents/skills", claude: "~/.claude/skills", both: "~/.agents/skills + ~/.claude/skills" }[target];
-    console.log(`\n即将删除 ${targetLabel} 里所有指向本仓 skills/ 的链接（外来项不动）。`);
-    process.stdout.write("确认执行? [Y/n]: ");
-    const confirm = (await nextLine()).trim().toLowerCase();
-    if (confirm === "n" || confirm === "no") {
+    console.log(`  [1] ${resolveLocationInfo("shared").display}`);
+    console.log(`  [2] ${resolveLocationInfo("claude").display}`);
+    console.log("  [3] 共享 + Claude（不含其他专属目录）");
+    console.log(`  [4] 只卸 ${wbInfo.display}${existsSync(wbInfo.path) ? "" : "（未检测到）"}`);
+    console.log(`  [5] 只卸 ${agyInfo.display}${existsSync(agyInfo.path) ? "" : "（未检测到）"}`);
+    console.log(`  [6] 全部已存在的登记目录（共登记 ${LOCATION_COUNT} 个位置，等价于 [0]）`);
+    console.log(`  [0] 默认 = ${targetsLabel(defaultTargets)}（回车）`);
+    const answer = await ask("选择 [0-6]（回车=0）: ", ["0", "1", "2", "3", "4", "5", "6"], "0");
+    if (answer === null) {
+      console.log("\n检测到非交互空输入，已安全退出（无任何磁盘改动）。");
+      return 0;
+    }
+    const target =
+      answer === "0"
+        ? null
+        : { "1": "agents", "2": "claude", "3": "both", "4": "workbuddy", "5": "gemini", "6": "all" }[answer];
+    const resolved = resolveUninstallTargets(target);
+    console.log(`\n即将清理 ${targetsLabel(resolved)} 里所有回执有效且未修改的本仓副本（外来项不动）。`);
+    let confirmed = null;
+    for (;;) {
+      process.stdout.write("确认执行? [Y/n]: ");
+      const rawConfirm = await nextLine();
+      if (rawConfirm === null) {
+        console.log("\n输入流结束，未做任何改动。");
+        return 0;
+      }
+      const confirm = rawConfirm.trim().toLowerCase();
+      if (confirm === "" || confirm === "y" || confirm === "yes") {
+        confirmed = true;
+        break;
+      }
+      if (confirm === "n" || confirm === "no") {
+        confirmed = false;
+        break;
+      }
+      console.log(`无效输入: ${rawConfirm.trim()}，请输入 y / yes 或 n / no（直接回车默认确认 Y）`);
+    }
+    if (!confirmed) {
       console.log("已取消，未做任何改动。");
       return 0;
     }
-    rl.close();
     console.log();
     return runUninstall({ target, dryRun: false }) ? 1 : 0;
   } finally {
@@ -174,7 +233,7 @@ try {
     usage();
     process.exit(0);
   }
-  const failed = runUninstall({ target: options.target ?? "both", dryRun: options.dryRun });
+  const failed = runUninstall({ target: options.target ?? null, dryRun: options.dryRun });
   process.exit(failed ? 1 : 0);
 } catch (error) {
   console.error(`ERROR: ${error.message}`);

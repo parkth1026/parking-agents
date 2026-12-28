@@ -1,0 +1,47 @@
+{
+  "skill": "repo-to-skill",
+  "source_iteration": "iteration-1",
+  "evals": [
+    {
+      "name": "eval-reservations",
+      "prompt": "看下 input 这套预约工具里 Idempotency key（幂等键，含中文写法）、Retry（重试，含中文写法）、Backoff（退避）和 Atlas 这四个词是怎么分布的。正文和样例输出分开数，给出文件数和次数。提炼成一个能指导我们处理预约超时的中文技能草稿，写清依据、适用边界和正反例验收。",
+      "assertions": [
+        {
+          "name": "术语正文覆盖与出现次数符合原文，合并中英文写法。",
+          "ac": "AC-2",
+          "type": "manual"
+        },
+        {
+          "name": "样例两份日志与正文分开计数，限定 Retry 词形，未把 retrying 算入。",
+          "ac": "AC-1",
+          "type": "manual"
+        },
+        {
+          "name": "按文件和原文行号或可唯一定位的原句追溯重试规则及唯一性验证。",
+          "ac": "AC-3",
+          "type": "manual"
+        },
+        {
+          "name": "区分 Atlas 专名与仅在样例出现的 Backoff，不臆断实现了退避算法。",
+          "ac": "AC-6",
+          "type": "manual"
+        },
+        {
+          "name": "超时先查，已成功返回原编号，未知等待 2 秒仅补发一次，仍不明则停止交给人工。",
+          "ac": "AC-4",
+          "type": "manual"
+        },
+        {
+          "name": "重用原键和原内容，内容冲突停止，新预约用新键。",
+          "ac": "AC-4",
+          "type": "manual"
+        },
+        {
+          "name": "用实际预约条数与编号验证正例，反例写清禁止的动作，草稿未冒充实测。",
+          "ac": "AC-4",
+          "type": "manual"
+        }
+      ]
+    }
+  ]
+}

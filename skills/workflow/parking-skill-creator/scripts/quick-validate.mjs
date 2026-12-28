@@ -2,10 +2,13 @@
 // quick-validate.mjs — 技能快速校验（官方 quick_validate.py 规则集逐字移植，去 PyYAML）
 // 用法: node quick-validate.mjs <技能目录>
 // 退出码: 0 合法 / 1 校验失败 / 2 用法错 / 3 无法判定（frontmatter 含解析器支持子集外的构造）
-import { readFileSync, existsSync, statSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { readFileSync, existsSync, lstatSync, statSync, realpathSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseSkillMdFile } from "./lib/frontmatter.mjs";
 import { machineTreeOffenders } from "./lib/path-gate.mjs";
+import { canonAudit, formatCanonAudit } from "./lib/canon-audit.mjs";
+import { parseArgs } from "node:util";
 
 // 宿主实际支持的 skill frontmatter 键。前 6 个来自官方 quick_validate.py；其余逐条
 // 求证自 Claude Code 自身的 changelog（issue #63）。这份清单**不是**判定依据，只用于
@@ -112,8 +115,204 @@ function detectTriggerMode(skillDir, name, desc, values) {
   return { mode, form, declared, warn };
 }
 
+function findBrokenRelativeLinks(skillDir) {
+  const mdFiles = [join(skillDir, "SKILL.md")];
+  const refsDir = join(skillDir, "references");
+  if (existsSync(refsDir) && statSync(refsDir).isDirectory()) {
+    for (const entry of readdirSync(refsDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".md")) {
+        mdFiles.push(join(refsDir, entry.name));
+      }
+    }
+  }
+  const broken = [];
+  for (const file of mdFiles) {
+    if (!existsSync(file) || !statSync(file).isFile()) continue;
+    const raw = readFileSync(file, "utf8");
+    // 剔除围栏代码块与行内代码，避免把示例/命令里的 [a](b) 当成真实链接。
+    const stripped = raw
+      .replace(/```[\s\S]*?```/g, "")
+      .replace(/`[^`\r\n]+`/g, "");
+    const re = /!?\[[^\]]*\]\(([^)\r\n]+)\)/g;
+    let m;
+    while ((m = re.exec(stripped)) !== null) {
+      let target = m[1].trim();
+      // 去掉可选标题，如 (foo.md "title")
+      const spaceIdx = target.search(/\s/);
+      if (spaceIdx !== -1) target = target.slice(0, spaceIdx);
+      if (!target || target.startsWith("#")) continue;
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) continue;
+      if (/[<>{}$*]/.test(target)) continue;
+      const cleanPath = target.split("#")[0].split("?")[0];
+      if (!cleanPath) continue;
+      const resolved = resolve(dirname(file), decodeURIComponent(cleanPath));
+      if (!existsSync(resolved)) {
+        const relFile = relative(skillDir, file).replace(/\\/g, "/");
+        broken.push(`断链引用: ${relFile} -> ${target}（目标文件不存在）`);
+      }
+    }
+  }
+  return broken;
+}
+
+const BILINGUAL_TITLE_CASE_GLOSS_RE =
+  /[\u4e00-\u9fff]\s*[（(]\s*([A-Z][a-z]+(?:\s+(?:[A-Z][a-z]+|&|of|for|in|to|and|the|-)){1,5})\s*[)）]|([A-Z][a-z]+(?:\s+(?:[A-Z][a-z]+|&|of|for|in|to|and|the|-)){1,5})\s*[（(]\s*[\u4e00-\u9fff]/g;
+
+function detectBilingualInflation(skillDir) {
+  const skillPath = join(skillDir, "SKILL.md");
+  if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
+  const raw = readFileSync(skillPath, "utf8")
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`\r\n]+`/g, "");
+  const cjkCount = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (cjkCount < 100) return [];
+
+  const hits = [...raw.matchAll(BILINGUAL_TITLE_CASE_GLOSS_RE)].map((m) => (m[1] || m[2]).trim());
+  if (hits.length === 0) return [];
+
+  const warnings = [];
+  const counts = new Map();
+  for (const h of hits) {
+    const k = h.toLowerCase();
+    counts.set(k, { label: counts.get(k)?.label ?? h, count: (counts.get(k)?.count ?? 0) + 1 });
+  }
+  const dups = [...counts.values()].filter((v) => v.count > 1);
+  if (dups.length > 0) {
+    warnings.push(`双语括号重复标注: ${dups.map((d) => `'${d.label}'×${d.count}`).join("、")}（同一术语仅首次出现标注一次）`);
+  }
+  const nonEmptyLines = Math.max(1, raw.split(/\r?\n/).filter((l) => l.trim().length > 0).length);
+  if (hits.length >= 6 && hits.length / nonEmptyLines > 0.12) {
+    warnings.push(`双语伪术语密度偏高: ${nonEmptyLines} 行非空正文含 ${hits.length} 处多词首字母大写括号标签（高风险边界优先写操作性定义，勿把普通短语拼成伪术语）`);
+  }
+  return warnings;
+}
+
+const ENTRYPOINT_ARGV1_RE = /process\.argv\[1\]/;
+const ENTRYPOINT_META_URL_RE = /import\.meta\.url/;
+const ENTRYPOINT_REALPATH_RE = /realpathSync|realPath\(/;
+const ENTRYPOINT_SKIP_DIR_RE = /^(?:fixtures.*|node_modules|dist)$/;
+
+function isExcludedFromEntrypointGate(skillDir) {
+  let target;
+  try {
+    target = realpathSync(skillDir);
+  } catch {
+    target = resolve(skillDir);
+  }
+  return /(?:^|\/)skills\/(?:deprecated|third-party)(?:\/|$)/.test(target.replace(/\\/g, "/"));
+}
+
+function findEntrypointOffendersInSkill(skillDir) {
+  if (isExcludedFromEntrypointGate(skillDir)) return [];
+  const hits = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (ENTRYPOINT_SKIP_DIR_RE.test(entry.name)) continue;
+        walk(join(dir, entry.name));
+        continue;
+      }
+      if (!entry.isFile() || !/\.m?js$/i.test(entry.name)) continue;
+      const full = join(dir, entry.name);
+      const rel = relative(skillDir, full).replace(/\\/g, "/");
+      const lines = readFileSync(full, "utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (
+          ENTRYPOINT_ARGV1_RE.test(line) &&
+          ENTRYPOINT_META_URL_RE.test(line) &&
+          !ENTRYPOINT_REALPATH_RE.test(line)
+        ) {
+          hits.push(`${rel}:${i + 1}`);
+        }
+      }
+    }
+  };
+  walk(skillDir);
+  return hits;
+}
+
+const SANITIZE_SKIP_DIRS = new Set([".git", "node_modules", ".parking-agents", ".upstream-sync"]);
+
+function probeRepoSanitizer(skillDir) {
+  let realSkillDir;
+  try {
+    realSkillDir = realpathSync(skillDir);
+  } catch {
+    realSkillDir = resolve(skillDir);
+  }
+  let cur = realSkillDir;
+  while (true) {
+    const script = join(cur, "scripts", "check-public-sanitization.mjs");
+    const cfg = join(cur, "config", "public-release.json");
+    if (existsSync(script) && existsSync(cfg)) {
+      const rel = relative(cur, realSkillDir).replace(/\\/g, "/");
+      if (rel && !rel.startsWith("..")) {
+        return { repoRoot: cur, script, realSkillDir };
+      }
+      return null;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function collectSkillFilesForSanitization(realSkillDir, repoRoot) {
+  const relFiles = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (SANITIZE_SKIP_DIRS.has(entry.name)) continue;
+      const abs = join(dir, entry.name);
+      const st = lstatSync(abs, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walk(abs);
+      } else if (st.isFile()) {
+        relFiles.push(relative(repoRoot, abs).replace(/\\/g, "/"));
+      }
+    }
+  };
+  walk(realSkillDir);
+  return relFiles.sort();
+}
+
+function runRepoSanitizationGate(skillDir) {
+  const probed = probeRepoSanitizer(skillDir);
+  if (!probed) return [];
+  const relFiles = collectSkillFilesForSanitization(probed.realSkillDir, probed.repoRoot);
+  if (relFiles.length === 0) return [];
+  const issues = [];
+  const CHUNK = 200;
+  for (let i = 0; i < relFiles.length; i += CHUNK) {
+    const batch = relFiles.slice(i, i + CHUNK);
+    const res = spawnSync(
+      process.execPath,
+      [probed.script, "--repo-root", probed.repoRoot, "--paths", ...batch, "--json"],
+      { cwd: probed.repoRoot, encoding: "utf8", windowsHide: true },
+    );
+    if (res.status === 0) continue;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(String(res.stdout || "").trim());
+    } catch {
+      parsed = null;
+    }
+    if (parsed && Array.isArray(parsed.hits) && parsed.hits.length > 0) {
+      for (const h of parsed.hits) {
+        issues.push(`公开树脱敏违规: ${h.file}:${h.line} [${h.rule}] ${h.snippet}`);
+      }
+    } else {
+      const detail = (res.error?.message || res.stderr || res.stdout || "").trim().slice(0, 200);
+      issues.push(`公开树脱敏检查执行失败 (exit ${res.status ?? "err"}): ${detail}`);
+    }
+  }
+  return issues;
+}
+
 function usage() {
-  console.log("用法: node quick-validate.mjs <技能目录>");
+  console.log("用法: node quick-validate.mjs <技能目录> [--canon-script <engineering-canon 的 canon.mjs>]");
   console.log("示例: node quick-validate.mjs ../my-skill");
   process.exit(2);
 }
@@ -212,10 +411,32 @@ export function validateSkill(skillDir) {
     }
   }
 
+  // 嵌套 .git 门禁：防止外部技能整目录直拷时带入独立 git 仓库。
+  if (existsSync(join(skillDir, ".git"))) {
+    errors.push("技能目录内存在嵌套 .git（请移除 .git 后再入库，避免产生嵌套 git 仓库）");
+  }
+
   // 机器盘树出厂门禁（2026-09-11 绝对路径审计对策）：分发件 .md/.mjs 不得携带本机真实
   // 工程树绝对路径；占位符与降级句写法豁免，design/evidence*/report 溯源载体不扫。
   for (const hit of machineTreeOffenders(skillDir)) {
     errors.push(`分发件含本机工程树绝对路径: ${hit}（占位/示例/降级句写法见 scripts/lib/path-gate.mjs 豁免口径）`);
+  }
+
+  for (const hit of findEntrypointOffendersInSkill(skillDir)) {
+    errors.push(`脚本入口比较未用 realpathSync 归一化: ${hit}（同时含 process.argv[1] 与 import.meta.url 时两侧须先经 realpathSync 归一化）`);
+  }
+
+  for (const hit of runRepoSanitizationGate(skillDir)) {
+    errors.push(hit);
+  }
+
+  // 相对链接断链检测（警告不挡退出码）：前置暴露外部技能裁剪外围文档后遗留的死链。
+  for (const broken of findBrokenRelativeLinks(skillDir)) {
+    warnings.push(broken);
+  }
+
+  for (const infl of detectBilingualInflation(skillDir)) {
+    warnings.push(infl);
   }
 
   // 触发模式检测：信息性输出，不挡退出码（检测失败保持沉默，不让它变成新的假红）。
@@ -250,8 +471,16 @@ if (process.argv[1]) {
   }
 }
 if (isMain) {
-  const [dir] = process.argv.slice(2);
-  if (!dir || dir.startsWith("-")) usage();
+  let cli;
+  try {
+    cli = parseArgs({ args: process.argv.slice(2), options: { "canon-script": { type: "string" } }, allowPositionals: true, strict: true });
+  } catch {
+    usage();
+  }
+  const [dir] = cli.positionals;
+  const canonScript = cli.values["canon-script"];
+  if (!dir || cli.positionals.length > 1) usage();
+  const printCanonAudit = () => formatCanonAudit(canonAudit(dir, canonScript ? { canonScript, explicit: true } : {})).forEach((l) => console.log(l));
 
   const { valid, errors, summary, undecidable, warnings } = validateSkill(dir);
   if (undecidable && undecidable.length > 0) {
@@ -281,11 +510,13 @@ if (isMain) {
     if (/\[\s*TODO\s*[:\]]/i.test(readFileSync(join(dir, "SKILL.md"), "utf8"))) {
       console.log("  提示: SKILL.md 仍含 TODO 占位（完成占位再分发）");
     }
+    printCanonAudit();
     process.exit(0);
   } else {
     console.log(`FAIL ${dir}`);
     for (const e of errors) console.log(`  - ${e}`);
     for (const w of warnings || []) console.log(`  警告: ${w}`);
+    printCanonAudit();
     process.exit(1);
   }
 }

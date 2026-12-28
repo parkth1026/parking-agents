@@ -1,0 +1,7 @@
+interface:
+  display_name: "bot-secretary"
+  short_description: "主人秘书控制面单源原则：方案沟通、决策组织、原生派工独立验收与呈报前审校"
+  default_prompt: "Use $bot-secretary for owner-facing communication, structured decision framing, worker dispatch, independent Default-FAIL verification, and pre-submission review."
+
+policy:
+  allow_implicit_invocation: true

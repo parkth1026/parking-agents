@@ -3,6 +3,7 @@
 // 惯例：check() 计数器 + 黑盒执行（execFileSync 跑脚本再比对输出），退出码 0=全过/1=有失败；
 //       夹具全部建在系统临时目录——本测试自身不能在技能扫描根下留下任何 SKILL.md。
 import { execFileSync, spawnSync } from "node:child_process";
+import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -11,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { buildQualityVerdict } from "./scripts/lib/quality.mjs";
 import { runUntilComplete } from "./scripts/lib/run-until-complete.mjs";
 import { machineTreeOffenders } from "./scripts/lib/path-gate.mjs";
+import { canonAudit, formatCanonAudit, locateCanon } from "./scripts/lib/canon-audit.mjs";
 
 const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "scripts");
 
@@ -63,15 +65,42 @@ const creatorInterface = readFileSync(join(CREATOR_DIR, "agents", "openai.yaml")
 const creatorDescription = creatorDoc.match(/^description:\s*(.+)$/m)?.[1] ?? "";
 console.log("中文 Prompt 术语边界：");
 check("SKILL.md 声明 Chinese-first 与四道 conversion gate", ["中文 Prompt 的语言与术语边界", "Named concept", "Execution impact", "English information gain", "Stable mapping"].every((s) => creatorDoc.includes(s)));
-check("SKILL.md 声明短 Prompt/长文档的转换上限", creatorDoc.includes("最多 2 个 English terms") && creatorDoc.includes("最多 5 个"));
-check("writing guide 固化不凑数和 semantic nucleus", ["转换预算", "硬上限，不是最低配额", "没有值得转换的词就使用 0 个", "semantic nucleus", "双向钢人分析（steelman）", "分歧核心（crux）"].every((s) => writingGuide.includes(s)));
+check("SKILL.md 声明操作性定义优先、取消固定词数上限与反伪术语",
+  ["操作性定义", "不设固定数量上限", "伪术语"].every((s) => creatorDoc.includes(s))
+  && !creatorDoc.includes("最多 2 个 English terms"));
+check("writing guide 固化操作性定义优先、不凑数和 semantic nucleus",
+  ["操作性定义优先", "不设固定词数上限", "没有值得转换的词就使用 0 个", "禁造首字母大写伪术语", "GLOSSARY.md", "semantic nucleus", "双向钢人分析（steelman）", "分歧核心（crux）"].every((s) => writingGuide.includes(s)));
 check("SKILL.md 第 1 步固化触发模式三选一", ["手动专用", "名字触发", "语境触发"].every((s) => creatorDoc.includes(s))
   && creatorDoc.includes("定案记进 design.md"));
 check("writing guide 固化三档模式表与双开关", ["双开关硬关", "allow_implicit_invocation", "disable-model-invocation", "中英双语", "wait-what"].every((s) => writingGuide.includes(s)));
 check("UI default prompt 保持中文且保留 skill name contract", creatorInterface.includes("使用 $parking-skill-creator") && creatorInterface.includes("创建、评测、迭代或打包"));
-check("parking-skill-creator 自身 description 保持中文优先", creatorDescription.length < 450
-  && ["with_skill/without_skill", "description", "subagent", ".skill", "Node"].every((s) => creatorDescription.includes(s))
+check("parking-skill-creator 自身 description 保持中文优先且不把 with/without 作为默认主卖点", creatorDescription.length < 450
+  && ["frontmatter", "design.md", "run-tests.mjs", ".skill", "Node"].every((s) => creatorDescription.includes(s))
+  && !creatorDescription.includes("with_skill/without_skill")
   && !creatorDescription.includes("with/without"));
+
+const outputGuidePath = join(CREATOR_DIR, "references", "output-eval.md");
+const outputGuide = existsSync(outputGuidePath) ? readFileSync(outputGuidePath, "utf8") : "";
+const acceptance = creatorDoc.split("## 第 6 步")[1]?.split("## 触发评测")[0] ?? "";
+const refSection = creatorDoc.split("## 参考文件")[1] ?? "";
+const referencedDocs = [...new Set([...creatorDoc.matchAll(/references\/[\w.-]+\.md/g)].map((m) => m[0]))];
+const listedPaths = [...refSection.matchAll(/^- `([^`]+)`/gm)].map((m) => m[1]);
+check("SKILL.md 明确列出技能必含标准，且对照评测仅在用户明确要求时启动",
+  creatorDoc.includes("## 技能必含标准")
+  && acceptance.includes("仅用户明确要求时")
+  && !acceptance.includes("默认做有无技能对照"));
+check("SKILL.md 正文引用的所有 references 文档均登记在参考文件清单且文件存在",
+  referencedDocs.length > 0
+  && referencedDocs.every((rel) => refSection.includes("`" + rel + "`") && existsSync(join(CREATOR_DIR, rel))));
+check("SKILL.md 参考文件清单中的全部本地路径真实存在",
+  listedPaths.length > 0 && listedPaths.every((rel) => existsSync(join(CREATOR_DIR, rel))));
+check("第 6 步将重型对照步骤下沉至独立的 references/output-eval.md",
+  acceptance.includes("references/output-eval.md")
+  && acceptance.includes("references/eval-models.md")
+  && !creatorDoc.includes("plan-eval-batches.mjs")
+  && ["snapshot-skill.mjs", "plan-eval-batches.mjs", "aggregate-benchmark.mjs", "## 6.7"].every((item) => outputGuide.includes(item)));
+check("references/eval-models.md 保持单一职责，不承载 6.1–6.7 输出对照流程",
+  !readFileSync(join(CREATOR_DIR, "references", "eval-models.md"), "utf8").includes("## 输出对照流程"));
 
 // ---- 无嵌套 Agent·headless 触发探针 fallback ----
 console.log("headless 触发探针 fallback：");
@@ -120,10 +149,35 @@ const gateTmp = mkdtempSync(join(tmpdir(), "path-gate-test-"));
 try {
   mkdirSync(join(gateTmp, "scripts"), { recursive: true });
   const leakFile = join(gateTmp, "scripts", "leak.mjs");
-  writeFileSync(leakFile, 'const p = "G:/GIT/AI_WorkFlow/leak";\n', "utf8");
+  const syntheticMachineLeak = ["G:", "GIT", "AI_WorkFlow", "leak"].join("/");
+  writeFileSync(leakFile, `const p = "${syntheticMachineLeak}";\n`, "utf8");
   check("path-gate 抓得出机器盘树泄漏", machineTreeOffenders(gateTmp).length === 1);
-  writeFileSync(leakFile, 'const p = "G:/GIT/AI_WorkFlow/leak"; // 文件不存在时跳过\n', "utf8");
+  writeFileSync(leakFile, `const p = "${syntheticMachineLeak}"; // 文件不存在时跳过\n`, "utf8");
   check("path-gate 豁免降级句写法", machineTreeOffenders(gateTmp).length === 0);
+  writeFileSync(leakFile, 'const a = "/mnt/c/Users/$WIN_USER/AppData/Local"; const b = "C:/Users/%USERNAME%/AppData";\n', "utf8");
+  check("path-gate 豁免环境变量用户名占位符", machineTreeOffenders(gateTmp).length === 0);
+  writeFileSync(leakFile, 'const a = "/mnt/c/Users/realperson/AppData/Local";\n', "utf8");
+  check("path-gate 仍拦截真实用户名路径", machineTreeOffenders(gateTmp).length === 1);
+  writeFileSync(leakFile, "export const clean = true;\n", "utf8");
+  writeFileSync(join(gateTmp, "SKILL.md"), [
+    "---",
+    "name: demo-inflated",
+    "description: demo-inflated / 伪术语膨胀检测夹具",
+    "---",
+    "本技能用于整理中文工作流与提交摘要，确保每一步输入条件、状态不变量和输出结构可检验，避免无意义的空泛修辞与重复指令堆砌，保持执行路径清晰稳定且所有边界均可由脚本核验。",
+    "1. 成对回滚抵消（Revert Pair Cancellation）：配对移除回滚。",
+    "2. 破坏性变更升级（Breaking Change Escalation）：置顶破坏性变更。",
+    "3. 语义分类裁剪（Semantic Classification Pruning）：过滤内部杂项。",
+    "4. 内部单号脱敏（Internal Ticket Redaction）：剥离内部编号。",
+    "5. 同节短哈希聚合（Short Hash Aggregation）：合并相同摘要。",
+    "6. 空节自动抑制（Empty Section Suppression）：省略无条目章节。",
+    "7. 再次强调成对回滚抵消（Revert Pair Cancellation）保持一致。",
+  ].join("\n") + "\n", "utf8");
+  const inflCheck = runFile("quick-validate.mjs", [gateTmp]);
+  check("quick-validate 检出双语重复标注与伪术语密度警告且不误挡 PASS",
+    inflCheck.code === 0
+    && out(inflCheck).includes("双语括号重复标注")
+    && out(inflCheck).includes("双语伪术语密度偏高"));
 } finally {
   rmSync(gateTmp, { recursive: true, force: true });
 }
@@ -138,6 +192,43 @@ if (existsSync(symlinkValidate)) {
     symRun.code === 0 && /PASS/.test(out(symRun)));
 } else {
   console.log("  --  跳过 symlink 调用回归（本机无用户级挂载路径）");
+}
+
+// 知识底座提示（#245）。回放样例是 #137 立项时的真实 AC：「reviewLoops 每次打回递增」没写同一
+// commit 重放怎么办，后来 5d6fbd5 修的正是重放重复扣次数。提示必须在旧草稿上报出幂等性边界。
+const replayDesign = readFileSync(join(CREATOR_DIR, "fixtures", "canon-audit", "issue-137-design.md"), "utf8");
+const replayDir = mkdtempSync(join(tmpdir(), "canon-audit-replay-"));
+const writeReplay = (design) => {
+  mkdirSync(join(replayDir, "references"), { recursive: true });
+  writeFileSync(join(replayDir, "SKILL.md"), "---\nname: review-loop-demo\ndescription: review-loop-demo / 审查循环回放样例\n---\n\n# review-loop-demo\n", "utf8");
+  writeFileSync(join(replayDir, "references", "design.md"), design, "utf8");
+};
+try {
+  writeReplay(replayDesign);
+  check("未探测到知识底座时只显示跳过",
+    formatCanonAudit(canonAudit(replayDir, { canonScript: null }))[0].includes("知识底座: 跳过"));
+  const badCanon = runFile("quick-validate.mjs", [replayDir, "--canon-script", join(tmpdir(), "no-such-canon.mjs")]);
+  check("--canon-script 指向不存在的文件时报未能扫描，退出码仍为 0",
+    badCanon.code === 0 && out(badCanon).includes("知识底座: 未能扫描"));
+  if (locateCanon()) {
+    const idem = (audit) => audit.findings?.find((f) => f.cardId === "idempotence");
+    const replay = idem(canonAudit(replayDir));
+    check("回放 #137 草稿：幂等性命中定位到 AC-3 行且标为未写明",
+      replay?.acCovered === false && replay.locations.includes("references/design.md:17"));
+    check("知识底座提示不改变 quick-validate 退出码", runFile("quick-validate.mjs", [replayDir]).code === 0);
+    writeReplay(replayDesign.replace(
+      "reviewLoops 每次打回递增，记账权在 merge-worker 侧",
+      "reviewLoops 每次打回递增；同一 commit 的 MUST_FIX 重放按 commitSha 幂等，不重复计数"));
+    check("AC 写明幂等后标为已写明", idem(canonAudit(replayDir))?.acCovered === true);
+    writeReplay(replayDesign.replace("## 验收条件", "## Acceptance"));
+    const noAc = idem(canonAudit(replayDir));
+    check("design.md 没有验收条件节时单独标出，不误报未写明",
+      noAc?.acCovered === null && formatCanonAudit({ status: "OK", findings: [noAc] })[1].includes("无验收条件节"));
+  } else {
+    console.log("  --  跳过知识底座回放（本机无 engineering-canon）");
+  }
+} finally {
+  rmSync(replayDir, { recursive: true, force: true });
 }
 
 const fallbackRoot = mkdtempSync(join(tmpdir(), "headless-probe-test-"));
@@ -380,6 +471,8 @@ try {
   check("生成 agents/openai.yaml", exists(join(genDir, "agents", "openai.yaml")));
   const design = readFileSync(join(genDir, "references", "design.md"), "utf8");
   check("design.md 四节齐全且验收编号 AC-N", ["## 意图与触发场景", "## 设计取舍", "## 验收条件", "## 迭代记录", "AC-1"].every((s) => design.includes(s)));
+  check("迭代模板可直接记录验收，无须虚构对照结果", design.includes("验收结果与证据")
+    && design.includes("未验证项") && !design.includes("won/lost/tie"));
   const interfaceYaml = readFileSync(join(genDir, "agents", "openai.yaml"), "utf8");
   check("openai.yaml 含三项 interface 元数据", ["display_name:", "short_description:", "default_prompt:", "$demo-gen"].every((s) => interfaceYaml.includes(s)));
   check("openai.yaml display_name 与技能名一致", interfaceYaml.includes('display_name: "demo-gen"'));
@@ -720,6 +813,36 @@ try {
   rmSync(root63, { recursive: true, force: true });
 }
 
+// ---- 导入硬伤前置拦截（嵌套 .git 判 FAIL + 本地相对断链出警告） ----
+console.log("导入预检·嵌套 .git 与相对断链：");
+{
+  const { pathToFileURL } = await import("node:url");
+  const { validateSkill } = await import(pathToFileURL(join(SCRIPTS, "quick-validate.mjs")).href);
+  const rootImp = mkdtempSync(join(tmpdir(), "psc-import-check-"));
+  try {
+    const gitSkill = join(rootImp, "nested-git");
+    mkdirSync(join(gitSkill, ".git"), { recursive: true });
+    writeFileSync(join(gitSkill, "SKILL.md"), "---\nname: nested-git\ndescription: nested git fixture\n---\n");
+    const rGit = validateSkill(gitSkill);
+    check("嵌套 .git 目录直接判 FAIL", !rGit.valid && rGit.errors.some((e) => e.includes("嵌套 .git")));
+
+    const linkSkill = join(rootImp, "broken-link");
+    mkdirSync(join(linkSkill, "references"), { recursive: true });
+    writeFileSync(join(linkSkill, "references", "ok.md"), "# ok\n[missing](../CHANGELOG.md)\n");
+    writeFileSync(
+      join(linkSkill, "SKILL.md"),
+      "---\nname: broken-link\ndescription: link fixture\n---\n" +
+        "[ok](references/ok.md)\n[ext](https://example.com/x)\n`[code](not-a-link.md)`\n"
+    );
+    const rLink = validateSkill(linkSkill);
+    check("有效链接/外链/行内代码不误报，references 断链报警告", rLink.valid
+      && rLink.warnings.length === 1
+      && rLink.warnings[0].includes("references/ok.md -> ../CHANGELOG.md"));
+  } finally {
+    rmSync(rootImp, { recursive: true, force: true });
+  }
+}
+
 // ---- 全仓复扫防腐化（issue #63：单技能 fixture 看不见门禁腐化） ----
 // 门禁规则腐化只有在真实语料上才暴露——本条正是这么发现的（曾拒掉 58 个技能里的 24 个）。
 // 本仓之外的宿主没有这个目录结构，此时跳过而不是失败，保持技能可移植。
@@ -853,6 +976,49 @@ try {
     && normal.benchmark.configs.without_skill.tokens.mean === 180
     && normal.benchmark.delta.time_ms === 200
     && normal.benchmark.delta.tokens === 20);
+
+  for (const includeWithout of [false, true]) {
+    const iter = join(timingTestRoot, includeWithout ? "three" : "versions", "iteration-1");
+    const sample = join(timingFixtureRoot, "normal", "iteration-1", "eval-timing");
+    for (const group of ["with_skill", "old_skill", ...(includeWithout ? ["without_skill"] : [])]) {
+      cpSync(join(sample, group === "old_skill" ? "without_skill" : "with_skill"), join(iter, "eval-timing", group), { recursive: true });
+    }
+    const result = runFile("aggregate-benchmark.mjs", [iter]);
+    const report = JSON.parse(readFileSync(join(iter, "benchmark.json"), "utf8"));
+    check(`新旧对照（含无技能组=${includeWithout}）按新版减旧版报告通过率和开销`,
+      result.code === 0 && report.delta_configs.join(",") === "with_skill,old_skill"
+      && report.delta.pass_rate === 1 && report.delta.time_ms === 200 && report.delta.tokens === 20
+      && readFileSync(join(iter, "benchmark.md"), "utf8").includes("with_skill − old_skill"));
+    if (!includeWithout) {
+      const staticHtmlPath = join(timingTestRoot, "versions-review.html");
+      const gen = runNode(join(CREATOR_DIR, "eval-viewer", "generate-review.mjs"), [iter, "--static", staticHtmlPath, "--no-open"]);
+      const html = gen.code === 0 && existsSync(staticHtmlPath) ? readFileSync(staticHtmlPath, "utf8") : "";
+      const embeddedMatch = html.match(/const EMBEDDED_DATA = (\{[\s\S]*?\});/);
+      const embedded = embeddedMatch ? JSON.parse(embeddedMatch[1]) : null;
+      const evalCfgOrder = embedded?.evals?.[0] ? Object.keys(embedded.evals[0].configs) : [];
+      const benchCfgOrder = embedded?.benchmark ? Object.keys(embedded.benchmark.configs) : [];
+      check("评审页生成端到端保持 Summary 与 Per-Eval 配置列序一致（with_skill 在 old_skill 前）",
+        gen.code === 0
+        && evalCfgOrder.join(",") === "with_skill,old_skill"
+        && benchCfgOrder.join(",") === "with_skill,old_skill");
+    }
+  }
+
+  const viewerSource = readFileSync(join(CREATOR_DIR, "eval-viewer", "viewer.html"), "utf8");
+  const render = viewerSource.match(/function renderBenchmark\(\) \{[\s\S]*?\n    \}/)[0];
+  for (const legacy of [false, true]) {
+    const configs = { old_skill: allNull.benchmark.configs.without_skill, with_skill: allNull.benchmark.configs.with_skill };
+    const benchmark = { configs, delta: { pass_rate: legacy ? -1 : 1 } };
+    if (!legacy) benchmark.delta_configs = ["with_skill", "old_skill"];
+    const panel = { style: {} };
+    runInNewContext(render + "; renderBenchmark()", {
+      CONFIG_ORDER: Object.keys(configs), EMBEDDED_DATA: { benchmark }, escapeHtml: String,
+      document: { getElementById: () => panel },
+    });
+    check(`评审页保留差值方向且不把缺失计时显示为零（历史报告=${legacy}）`,
+      panel.innerHTML.includes(legacy ? "old_skill − with_skill" : "with_skill − old_skill")
+      && panel.innerHTML.includes(legacy ? "-100 pct" : "+100 pct") && !panel.innerHTML.includes("0.0s"));
+  }
 
   const missing = aggregateFixture("missing-file");
   check("timing 文件缺失: 与 null 同样显式诊断", missing.result.code === 0
@@ -1303,6 +1469,27 @@ try {
   const html2 = readFileSync(join(root8, "review2.html"), "utf8");
   check("无 --history 时不嵌历史数据(旧行为不变)", st2.code === 0 && !html2.includes('"history"'));
 
+  const previousDir = join(root8, "iteration-0");
+  const previousOutput = join(previousDir, "eval-jia", "with_skill", "run-1", "outputs");
+  mkdirSync(previousOutput, { recursive: true });
+  const previousName = "样稿 #1.key";
+  const previousPayload = Buffer.alloc(64 * 1024, 42);
+  writeFileSync(join(previousOutput, previousName), previousPayload);
+  writeFileSync(join(previousDir, "feedback.json"), JSON.stringify({
+    reviews: [{ eval: "eval-jia", config: "with_skill", run: "run-1", comment: "保留上轮证据" }],
+  }));
+  const compareArgs = [join(root8, "iteration-1"), "--previous-workspace", previousDir];
+  const linkedReview = join(root8, "links.html");
+  const linked = viewer([...compareArgs, "--static", linkedReview]);
+  const linkedHtml = readFileSync(linkedReview, "utf8");
+  const previousHref = "./iteration-0/eval-jia/with_skill/run-1/outputs/" + encodeURIComponent(previousName);
+  check("评审页默认链接上轮文件并保留留言", linked.code === 0 && linkedHtml.includes(previousHref)
+    && linkedHtml.includes("保留上轮证据") && !linkedHtml.includes(previousPayload.toString("base64")));
+  const embeddedReview = join(root8, "embedded.html");
+  const embedded = viewer([...compareArgs, "--embed-previous-outputs", "--static", embeddedReview]);
+  check("评审页可显式嵌入上轮文件", embedded.code === 0
+    && readFileSync(embeddedReview, "utf8").includes(previousPayload.toString("base64")));
+
   // $-注入防护：嵌入数据含 $& / $' 时不得被当替换模式展开（页面不被截断、原文保留）
   const d9 = join(root8, "iteration-9", "eval-dollar", "with_skill", "run-1");
   mkdirSync(join(d9, "outputs"), { recursive: true });
@@ -1326,8 +1513,9 @@ try {
   const smoke = join(root8, "http-smoke.mjs");
   writeFileSync(smoke, `
 import { spawn } from "node:child_process";
-const [viewerPath, iterationPath, startPort] = process.argv.slice(2);
-const child = spawn(process.execPath, [viewerPath, iterationPath, "--port", startPort, "--no-open"], {
+const [viewerPath, iterationPath, startPort, previousDir] = process.argv.slice(2);
+const child = spawn(process.execPath, [viewerPath, iterationPath, "--port", startPort, "--no-open",
+  "--previous-workspace", previousDir], {
   stdio: ["ignore", "pipe", "pipe"],
 });
 let output = "";
@@ -1347,6 +1535,8 @@ try {
   const url = await ready;
   const page = await fetch(url);
   const pageText = await page.text();
+  const previousOutput = await fetch(url + "/api/previous-output/0");
+  const unknownOutput = await fetch(url + "/api/previous-output/99");
   const feedback = { reviews: [{ eval: "eval-jia", config: "with_skill", run: "run-1", comment: "ok" }], status: "complete" };
   const posted = await fetch(url + "/api/feedback", {
     method: "POST",
@@ -1357,6 +1547,9 @@ try {
   console.log(JSON.stringify({
     pageStatus: page.status,
     pageHasEmbeddedData: pageText.includes("EMBEDDED_DATA"),
+    previousStatus: previousOutput.status,
+    previousSize: (await previousOutput.arrayBuffer()).byteLength,
+    unknownStatus: unknownOutput.status,
     postStatus: posted.status,
     getStatus: readBack.status,
     feedback: await readBack.json(),
@@ -1365,12 +1558,15 @@ try {
   child.kill("SIGTERM");
 }
 ` , "utf8");
-  const http = runNode(smoke, [join(SCRIPTS, "..", "eval-viewer", "generate-review.mjs"), join(root8, "iteration-1"), "39991"]);
+  const http = runNode(smoke, [join(SCRIPTS, "..", "eval-viewer", "generate-review.mjs"),
+    join(root8, "iteration-1"), "39991", previousDir]);
   let httpResult = null;
   try { httpResult = JSON.parse(http.stdout.trim().split(/\r?\n/).pop()); } catch { /* assertion below reports failure */ }
   check("评审页: HTTP GET/POST feedback 闭环", http.code === 0 && httpResult?.pageStatus === 200
     && httpResult.pageHasEmbeddedData === true && httpResult.postStatus === 200 && httpResult.getStatus === 200
     && httpResult.feedback?.reviews?.[0]?.comment === "ok");
+  check("评审页: HTTP 按需下载上轮文件", httpResult?.previousStatus === 200
+    && httpResult.previousSize === previousPayload.length && httpResult.unknownStatus === 404);
 } finally {
   rmSync(root8, { recursive: true, force: true });
 }

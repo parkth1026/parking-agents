@@ -15,13 +15,41 @@
  * Run: node tests/skills/test-no-tool-names.mjs
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const skillsDir = join(repoRoot, "skills");
+const scanRoots = [join(repoRoot, "skills"), join(repoRoot, ".agents", "skills")].filter(existsSync);
 
+function resolveCandidateFiles(argv) {
+	const pathsIdx = argv.indexOf("--paths");
+	if (pathsIdx !== -1) {
+		const rawPaths = argv.slice(pathsIdx + 1).filter((a) => !a.startsWith("--"));
+		const files = [];
+		for (const p of rawPaths) {
+			const abs = resolve(repoRoot, p);
+			if (!existsSync(abs)) continue;
+			const st = statSync(abs);
+			if (st.isDirectory()) files.push(...collectMarkdown(abs));
+			else if (abs.endsWith(".md")) files.push(abs);
+		}
+		return files;
+	}
+	if (argv.includes("--tracked")) {
+		const out = execFileSync("git", ["ls-files", "-z", "--", "skills", ".agents/skills"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+		});
+		return out
+			.split("\0")
+			.filter((rel) => rel.endsWith(".md"))
+			.map((rel) => join(repoRoot, rel))
+			.filter(existsSync);
+	}
+	return scanRoots.flatMap(collectMarkdown);
+}
 // Tool names that must not appear in a skill body, grouped by the harness whose
 // vocabulary they belong to.
 const DENIED = {
@@ -77,11 +105,14 @@ const DENIED = {
 // category falls inside a check:repo scan root must also be passed as --allow
 // in package.json's check:repo script — keep both in sync.
 const ALLOWLIST = [
-	// Upstream Matt Pocock skills are kept byte-identical for future syncs
-	// (README: 迁移时保持正文原文). Their own wording says "Skill tool";
-	// rewording would fork the upstream text. Synced in check:repo via
-	// --allow skills/matt-skills/.
-	"skills/matt-skills/",
+	// Everything under third-party/ is generated from upstream by
+	// scripts/sync-upstream-skills.mjs and kept as the upstream text; rewording a
+	// tool name would fork it and fail `check`. Host behavior is labelled NOT_RUN
+	// in each sync report. check:repo mirrors this with --allow on each Matt group it scans.
+	"skills/third-party/",
+	// Replay records are verbatim session timelines (tool calls of the replayed
+	// session), not instructions to an agent; tool names there are data.
+	".agents/skills/parking-mode/evals/replay/",
 	// Subject matter IS the tool-name vocabulary: this deprecated skill
 	// converts between harness tool tables. Exempt by location (dev side)
 	// before the reorg moved it into the tree; check:repo does not scan
@@ -96,11 +127,15 @@ const ALLOWLIST = [
 	// ("宿主没有该工具时退化为编号文本") — naming the tool is the information.
 	// check:repo does not scan workflow/.
 	"skills/workflow/workflow-interview/references/asking.md",
+	// Per-host recipe for pinning the eval model: the Codex spawn_agent call and
+	// its model/reasoning_effort parameters ARE the content. check:repo does not
+	// scan workflow/.
+	"skills/workflow/parking-skill-creator/references/eval-models.md",
 ];
 
 const failures = [];
 
-for (const file of collectMarkdown(skillsDir)) {
+for (const file of resolveCandidateFiles(process.argv.slice(2))) {
 	const rel = relative(repoRoot, file).replace(/\\/g, "/");
 	if (ALLOWLIST.some((prefix) => rel.startsWith(prefix))) continue;
 

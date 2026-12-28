@@ -1,0 +1,7 @@
+interface:
+  display_name: "harness-lexicon"
+  short_description: "50本书工程词典实践中学习"
+  default_prompt: "使用 $harness-lexicon 扫描近期工程会话，对照 50 本书工程词典生成实践中学习复盘卡与边界提取题。"
+
+policy:
+  allow_implicit_invocation: true

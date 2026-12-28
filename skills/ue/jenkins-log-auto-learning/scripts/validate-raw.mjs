@@ -15,9 +15,9 @@
 //
 // 退出码: 0 通过 / 1 有 ERROR / 2 用法或路径错
 
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { dirname, join, basename, relative, isAbsolute, resolve } from "node:path";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { expandHome, loadConfig } from "./config.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -359,4 +359,6 @@ console.log(`\nvalidated: ${files.length} 个知识文件 | ERROR: ${totalErr} |
 process.exit(totalErr > 0 ? 1 : 0);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// 经 junction/符号链接安装时 argv[1] 是链接路径而 import.meta.url 是真实路径，两边都取真实路径再比，否则静默 exit 0。
+const realPath = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) main();

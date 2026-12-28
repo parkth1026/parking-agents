@@ -1,0 +1,24 @@
+{
+  "issue": 212,
+  "sources": [
+    {
+      "id": "mattpocock-skills",
+      "from": "59db609eb1e18aaf59b63284d0e52255aff0c63c",
+      "to": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "changedFiles": 15,
+      "publishedSkills": 27,
+      "archivedFiles": 82,
+      "materializedLinks": [],
+      "staticReferences": 11,
+      "upgrade": "PASS",
+      "idempotence": "PASS",
+      "rebuild": "PASS"
+    }
+  ],
+  "defaultInstall": {
+    "status": "PASS",
+    "installedSkills": 27,
+    "realPersonalDirectoriesTouched": false
+  },
+  "skillBehavior": "NOT_RUN"
+}

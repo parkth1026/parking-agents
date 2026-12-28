@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-08-17T14:33:49+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.claude\\skill-workspaces\\log-error-summary-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/.claude/skill-workspaces/log-error-summary-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 0.75,
@@ -21,7 +21,7 @@
     },
     {
       "date": "2026-08-17T14:39:36+08:00",
-      "iteration_ref": "G:\\GIT\\AI_WorkFlow\\parking-agents\\.claude\\skill-workspaces\\log-error-summary-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/.claude/skill-workspaces/log-error-summary-workspace/iteration-2",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -54,7 +54,7 @@
     },
     {
       "date": "2026-08-19T16:56:47+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\log-error-summary-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/.agents/evals/log-error-summary-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -71,7 +71,7 @@
     },
     {
       "date": "2026-08-19T16:58:24+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\log-error-summary-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/.agents/evals/log-error-summary-workspace/iteration-2",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -99,7 +99,7 @@
     },
     {
       "date": "2026-08-19T18:33:44+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\log-error-summary-workspace\\iteration-1",
+      "iteration_ref": "<repo-root>/.agents/evals/log-error-summary-workspace/iteration-1",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -127,7 +127,7 @@
     },
     {
       "date": "2026-08-19T18:33:45+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\log-error-summary-workspace\\iteration-2",
+      "iteration_ref": "<repo-root>/.agents/evals/log-error-summary-workspace/iteration-2",
       "gates": {
         "with_skill": {
           "pass_rate": 1,

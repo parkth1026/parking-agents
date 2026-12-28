@@ -24,7 +24,7 @@ node scripts/eval-evidence.mjs preflight \
   --host-adapter <verified-host.json>
 ```
 
-预检通过后，把同一 pack 物化到每个 gate 的
+预检通过后，只为选定的组物化同一 pack。下例比较新旧版本。证据位于每组的
 `<gate>/run-1/inputs/evidence-pack/`，再启动同批 gate：
 
 ```bash
@@ -32,7 +32,7 @@ node scripts/eval-evidence.mjs materialize \
   --eval-dir <iteration>/eval-某题 \
   --skill-dir <skill-dir> \
   --host-adapter <verified-host.json> \
-  --gates with_skill,old_skill,without_skill
+  --gates with_skill,old_skill
 ```
 
 被测 Agent 只能从本 run 的 `inputs/evidence-pack/` 读 entry；请求未声明
@@ -119,7 +119,7 @@ hits/misses 来自第一条命令写入的 evidence audit；不能手工复制�
 
 ## 质量假设
 
-创建或改进 Agent skill 时，先读取 Creator 自己的
+仅在需要用对照验证文档修改的质量增益时，读取 Creator 自己的
 `references/writing-guide.md`，把真实文档风险写成：
 
 ```text

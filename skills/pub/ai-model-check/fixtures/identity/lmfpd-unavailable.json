@@ -1,0 +1,81 @@
+{
+ "schema": "fpd-detection-v1",
+ "created_at": "2026-12-21T12:41:35.735Z",
+ "request": {
+  "transport": "codex-cli",
+  "model": "gpt-6.3-astra",
+  "effort": "low",
+  "count": 3,
+  "parallel": 3,
+  "repeat": 1,
+  "retries": 1,
+  "timeout_seconds": 120
+ },
+ "bank": {
+  "reference_sha256": "a23cfd6349d2bf7527143707ed755c856edcc27429489796b480c98d211e1b42",
+  "models": 84
+ },
+ "completed_rounds": 0,
+ "scored_rounds": 0,
+ "rounds": [
+  {
+   "index": 1,
+   "startedAt": 1797856895736,
+   "finishedAt": 1797856942237,
+   "samples": [
+    {
+     "state": "failed",
+     "error": "codex exec exited with status 1. Model metadata for `gpt-6.3-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues. The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account. Codex CLI did not complete its turn. Codex CLI returned no final agent message."
+    },
+    {
+     "state": "failed",
+     "error": "codex exec exited with status 1. Model metadata for `gpt-6.3-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues. The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account. Codex CLI did not complete its turn. Codex CLI returned no final agent message."
+    },
+    {
+     "state": "failed",
+     "error": "codex exec exited with status 1. Model metadata for `gpt-6.3-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues. The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account. Codex CLI did not complete its turn. Codex CLI returned no final agent message."
+    }
+   ]
+  }
+ ],
+ "outputs": [
+  null,
+  null,
+  null
+ ],
+ "analysis": {
+  "probability": null,
+  "probability_status": "unavailable",
+  "used_outputs": 0,
+  "diagnostics": [],
+  "sequence": {
+   "autocorrelation": -0.521470557188161,
+   "small_step_share": 0,
+   "model_like": true
+  },
+  "method": "shared-detector-v2",
+  "model_version": {
+   "base_sha256": "aeeb8aa7f355a0b5d41c2b299cbeef7821ef06a4a1d7a2c2d1f63ef3dab8e1bf"
+  },
+  "prediction": null,
+  "prediction_name": "gpt-6.3-astra",
+  "family_prediction": "gpt",
+  "family_prediction_name": "GPT",
+  "results": [],
+  "ranking_score": 4.031181064398649,
+  "probability_scope": "reference-closed-set",
+  "calibration": {
+   "method": "ranking-temperature",
+   "run": "20261218T174517057Z-730b95fd",
+   "tau": 4.30708109252007,
+   "sha256": "d769417d0b5ceb58d173c430a2260ca5f8b77e1b489e9511bc7183e7d6c71f22"
+  },
+  "evidence": {
+   "insufficient": true,
+   "label": "Calibrated ranking",
+   "reason": "Confidence is a closed-set probability within the reference bank.",
+   "threshold": null,
+   "method": "reference-calibrated-ranking"
+  }
+ }
+}

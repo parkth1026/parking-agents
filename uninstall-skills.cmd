@@ -1,19 +1,20 @@
 @echo off
-rem Double-click launcher: remove every link in your user skill directories
-rem that points into this repo's skills/ tree (interactive menu). Foreign
-rem entries (lark-*) are never touched. Args pass through (--target/--dry-run).
+setlocal
+rem Double-click launcher: remove unmodified managed skill copies installed
+rem from this repo across your user skill directories (interactive menu).
+rem Foreign entries and locally modified copies are never touched.
+rem Args pass through (--target/--dry-run).
 where node >nul 2>nul
 if errorlevel 1 (
   echo ERROR: node was not found on PATH. Install Node.js first.
-  pause
-  exit /b 1
+  if "%~1"=="" pause
+  endlocal & exit /b 1
 )
 node "%~dp0scripts\uninstall-skills.mjs" %*
-if errorlevel 1 (
+set status=%errorlevel%
+if not "%status%"=="0" (
   echo.
   echo Uninstall FAILED - see errors above.
-) else (
-  echo.
-  echo Uninstall OK.
 )
-pause
+if "%~1"=="" pause
+endlocal & exit /b %status%

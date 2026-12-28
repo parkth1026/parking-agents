@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-28",
+  "version": "v2",
+  "doctor": {
+    "status": "success",
+    "node_version": "24.19.0",
+    "ejs_compatible": true,
+    "yt_dlp_version": "2026.12.12",
+    "ffmpeg_ok": true,
+    "ffprobe_ok": true
+  },
+  "regression": {
+    "status": "PASS",
+    "passed": 32,
+    "failed": 0,
+    "cleaned": true,
+    "scope": "offline_high_signal_behavior_regression_and_process_tree_3x_stability"
+  },
+  "live_smoke": [
+    {
+      "status": "success",
+      "kind": "bilibili_single",
+      "url": "https://www.bilibili.com/video/BV1ms411z7Jz/",
+      "format_id": "30080+30280",
+      "width": 1920,
+      "height": 1080,
+      "video_codec": "h264",
+      "audio": true,
+      "duration_seconds": 195.007667,
+      "size_bytes": 43767764,
+      "receipt_path": null
+    },
+    {
+      "status": "success",
+      "kind": "bilibili_part_p2",
+      "url": "https://www.bilibili.com/video/BV17x411w7KC/?p=2",
+      "format_id": "30016+30216",
+      "width": 640,
+      "height": 360,
+      "video_codec": "h264",
+      "audio": true,
+      "duration_seconds": 205.728141,
+      "size_bytes": 10920651,
+      "receipt_path": null
+    }
+  ],
+  "youtube_live_smoke": {
+    "status": "NOT_RUN",
+    "reason": "Deferred to post-delivery manual review per contract; do not claim YouTube live pass."
+  },
+  "douyin_xiaohongshu_live_smoke": {
+    "status": "NOT_RUN",
+    "reason": "Deferred to post-delivery manual review per contract."
+  },
+  "output_model_comparison": {
+    "status": "NOT_RUN",
+    "reason": "Not requested for promotion."
+  },
+  "trigger_evaluation": {
+    "status": "NOT_RUN",
+    "corpus_queries": 20
+  },
+  "history": [
+    {
+      "version": "v1",
+      "date": "2026-10-03",
+      "regression": {"status":"PASS","passed":16,"failed":0,"scope":"generated_media_and_local_http"},
+      "live_smoke": [
+        {"status":"PASS","url":"https://www.bilibili.com/video/BV1ms411z7Jz/","width":1920,"height":1080,"duration_seconds":195.007667,"size_bytes":43767764,"audio":true,"decode_exit_code":0},
+        {"status":"PASS","url":"https://www.mappedin.com/static/eae174925385b86196bca0e091e94e5c/homepage-hero-video.webm","width":1280,"height":720,"duration_seconds":38.104,"size_bytes":10972860,"audio":false,"decode_exit_code":0}
+      ]
+    }
+  ]
+}

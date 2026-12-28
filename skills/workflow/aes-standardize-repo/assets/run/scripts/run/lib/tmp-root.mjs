@@ -168,12 +168,14 @@ export function selfResolveTmp({
 // （供 PowerShell 等入口消费），随后逐行 [tmp-route] 告警；退出码恒 0（漂移回退
 // 不失败）。main-guard 内联自包含（零目录外依赖）：仅当自身被 node 直呼为主模块
 // 时为 true；argv[1] 缺席（eval/动态 import 形态）恒 false，库导入零副作用。
+// 两边都取真实路径：经 junction/符号链接直呼时 argv[1] 是链接路径。
 const invokedAsScript = (() => {
   if (!process.argv[1]) return false;
-  const selfPath = fileURLToPath(import.meta.url);
+  const realPath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const [selfPath, entryPath] = [realPath(fileURLToPath(import.meta.url)), realPath(process.argv[1])];
   return process.platform === 'win32'
-    ? selfPath.toLowerCase() === path.resolve(process.argv[1]).toLowerCase()
-    : selfPath === path.resolve(process.argv[1]);
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
 })();
 if (invokedAsScript) {
   const resolved = resolveRoutedRoot({ variable: TEST_TMP_ROOT_VAR });

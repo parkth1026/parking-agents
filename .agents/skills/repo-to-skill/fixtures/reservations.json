@@ -1,0 +1,8 @@
+{
+  "README.md": "# Atlas\n\nAtlas 处理会议室预约。发起预约时保存幂等键，响应超时后只允许对同一笔预约重试。\n不能凭超时判定预约失败。\n",
+  "fixtures/other.log": "Retry Retry retrying\nBackoff\n",
+  "fixtures/record.log": "Atlas Atlas Atlas\nBackoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry Backoff Retry \nIdempotency key\n",
+  "playbooks/recovery.md": "# 预约超时\n\nRetry only on timeout. Reuse the same idempotency key and the original payload.\n重试前先查询原预约，若已成功则直接返回已有编号。\n若未知，等待 2 秒再发一次，仍未确认则停止并交给人工。\nA new booking needs a fresh idempotency key.\n",
+  "principles/identity.md": "# 唯一性\n\n同一幂等键配不同内容必须停止，禁止自动改键重发。\n验收时查预约记录，超时恢复后只有一条记录且编号未变。\n",
+  "tests/reserve.test.mjs": "const service = 'Atlas';\nconst field = 'idempotency key';\n"
+}

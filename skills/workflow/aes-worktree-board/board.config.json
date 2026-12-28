@@ -1,6 +1,6 @@
 {
   "mainBranch": "main",
-  "issueRepo": "51world-ai-copilot/aes-agent",
+  "issueRepo": "parkth1026/parking-agents",
   "port": 8321,
   "defaultAgent": "claude",
   "agents": {

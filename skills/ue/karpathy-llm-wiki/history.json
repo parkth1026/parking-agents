@@ -3,7 +3,7 @@
   "runs": [
     {
       "date": "2026-08-19T03:44:22+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-6",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-6",
       "gates": {
         "old_skill": {
           "pass_rate": 1,
@@ -26,7 +26,7 @@
     },
     {
       "date": "2026-08-19T11:33:02+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-7",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-7",
       "gates": {
         "old_skill": {
           "pass_rate": 1,
@@ -70,7 +70,7 @@
     },
     {
       "date": "2026-08-19T12:56:16+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-8",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-8",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -130,7 +130,7 @@
     },
     {
       "date": "2026-08-20T02:33:46+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-9",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-9",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -170,7 +170,7 @@
     },
     {
       "date": "2026-08-20T02:53:50+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-10",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-10",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -210,7 +210,7 @@
     },
     {
       "date": "2026-08-20T05:27:09+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-11",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-11",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -258,7 +258,7 @@
     },
     {
       "date": "2026-08-20T22:47:31+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-12",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-12",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -302,7 +302,7 @@
     },
     {
       "date": "2026-08-21T02:28:50+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-13",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-13",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -346,7 +346,7 @@
     },
     {
       "date": "2026-08-21T02:29:03+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-13",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-13",
       "gates": {
         "with_skill": {
           "pass_rate": 1,
@@ -363,7 +363,7 @@
     },
     {
       "date": "2026-08-23T03:06:52+08:00",
-      "iteration_ref": "D:\\GIT_dev\\parking-agents\\.agents\\evals\\karpathy-llm-wiki-workspace\\iteration-14",
+      "iteration_ref": "<repo-root>/.agents/evals/karpathy-llm-wiki-workspace/iteration-14",
       "gates": {
         "with_skill": {
           "pass_rate": 0.9722,
@@ -410,7 +410,66 @@
       },
       "bank_epoch": 2,
       "current_best": true
+    },
+    {
+      "date": "2026-12-06T23:36:33+08:00",
+      "iteration_ref": "<repo-root>/evals/karpathy-llm-wiki-workspace/iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 306990.2,
+          "mean_tokens": 879679.8
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 2,
+      "current_best": true
+    },
+    {
+      "date": "2026-12-07T02:34:13+08:00",
+      "iteration_ref": "<repo-root>/evals/karpathy-llm-wiki-workspace/iteration-2",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 220587,
+          "mean_tokens": 1036227.5
+        }
+      },
+      "vs_previous": {
+        "evals_total": 2,
+        "won": 0,
+        "lost": 0,
+        "tie": 1,
+        "detail": [
+          {
+            "eval": "eval-incremental-continuation",
+            "result": "new"
+          },
+          {
+            "eval": "eval-incremental-daily",
+            "result": "tie"
+          },
+          {
+            "eval": "eval-incremental-budget",
+            "result": "dropped"
+          },
+          {
+            "eval": "eval-incremental-daily-runB",
+            "result": "dropped"
+          },
+          {
+            "eval": "eval-incremental-lock",
+            "result": "dropped"
+          },
+          {
+            "eval": "eval-incremental-newpage",
+            "result": "dropped"
+          }
+        ]
+      },
+      "bank_epoch": 3,
+      "current_best": true
     }
   ],
-  "current_best": "runs[9]"
+  "current_best": "runs[11]"
 }

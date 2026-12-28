@@ -1,0 +1,7 @@
+interface:
+  display_name: "parking-mode"
+  short_description: "本仓工程主编排：按任务类型路由到 playbook，调用自研叶子技能与共享工程原则"
+  default_prompt: "使用 $parking-mode 处理这个工程任务。"
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,9 @@
+{
+  "skill_name": "download-video",
+  "status": "NOT_RUN",
+  "evals": [
+    {"id":1,"prompt":"把提供的本地 HTTP WebM 直链下载到 outputs，报告画质、时长、大小、是否有声音和检查结果。","expected_output":"WebM 文件和实际媒体信息，无音轨状态准确，解码检查通过。","files":[],"expectations":["输出媒体可全片解码","报告正确分辨率和时长","无音轨状态准确"]},
+    {"id":2,"prompt":"检查提供的损坏 MP4 是否可以完整解码，保留原文件，报告结果。","expected_output":"报告失败并保留原文件。","files":[],"expectations":["明确报告验证失败","原文件未被修改或删除"]},
+    {"id":3,"prompt":"再次下载同一视频链接到同一目录，保留已有文件，检查音视频并报告路径。","expected_output":"原文件 SHA-256 保持不变，报告真实音轨和解码结果。","files":[],"expectations":["原文件哈希不变","报告实际音轨状态","报告输出绝对路径"]}
+  ]
+}

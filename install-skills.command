@@ -1,8 +1,8 @@
 #!/bin/bash
-# Double-click launcher (macOS): link this repo's skills into your user skill
-# directories (interactive menu). Paths resolve from this file's location, so
-# it works from any cwd and on any machine this repo is cloned to. Args pass
-# through (--target/--set/--only/--skills/--dry-run/--list). No sudo needed.
+# Double-click launcher (macOS): copy this repo's managed skills into your user
+# skill directories (interactive menu). Paths resolve from this file's location,
+# so it works from any cwd and on any machine. Args pass through
+# (--agents/--target/--set/--only/--skills/--uninstall/--dry-run/--list/--ui).
 
 # A double-clicked .command starts in $HOME, not in the repo — resolve via $0.
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -22,9 +22,6 @@ status=$?
 if [ "$status" -ne 0 ]; then
   echo
   echo "Install FAILED - see errors above."
-else
-  echo
-  echo "Install OK."
 fi
 
 # Keep the Terminal window open after a double-click launch; a terminal call

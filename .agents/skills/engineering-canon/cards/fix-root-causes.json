@@ -1,0 +1,34 @@
+{
+  "cardId": "fix-root-causes",
+  "kind": "principle",
+  "derivedFrom": "pstack:principle-fix-root-causes",
+  "conceptId": "Fix Root Causes",
+  "zh": "修根因",
+  "tags": [
+    "reliability",
+    "code-craft"
+  ],
+  "evidence": [
+    {
+      "source": "B40",
+      "pages": "79",
+      "wikiPage": "If You Didn't Fix It, It Ain't Fixed"
+    }
+  ],
+  "triggers": {
+    "colloquial": [
+      "(?:加|套|包)(?:了|个|一层)*\\s*(?:try|catch|重试|判空|兜底|默认值).{0,20}(?:就|先)(?:好了|不报了|不报错了|不崩了|过了)",
+      "(?:后来|又)不复现了|自己好了",
+      "(?:同样|同一个|类似)的(?:bug|问题|错误).{0,8}(?:又|再次)(?:出现|出了|冒出来)",
+      "(?:吞掉|忽略|屏蔽)了?(?:这个)?(?:异常|报错)"
+    ],
+    "active": [
+      "根因",
+      "root cause",
+      "Fix Root Causes"
+    ]
+  },
+  "actionConstraint": "先稳定复现，再一路追问到第一处做错决定的代码。判断触发症状的状态是否合法：合法就在出错处正确处理；不该存在就去找制造它的地方。修完后撤下修复确认问题重现、放回确认消失，并搜出同一模式的其他位置一起修。",
+  "boundaryQuestion": "引发症状的那个状态本该存在吗？如果不该存在，这次加的判空、重试或兜底是不是只把它藏了起来？",
+  "counterExample": "外部服务本来就会偶发超时，在调用处加有上限的重试是在处理合法状态，不算掩盖缺陷。"
+}

@@ -1,0 +1,12 @@
+{
+  "GET https://pbs.twimg.com/media/HTlaHqgbwAAS1lv.png": {
+    "status": 200,
+    "contentType": "image/png",
+    "bodyB64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  },
+  "GET https://pbs.twimg.com/media/HTAureBb0AA1BoW.png": {
+    "status": 200,
+    "contentType": "image/png",
+    "bodyB64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "skill": "manage-skills",
+  "split": {
+    "train": [
+      "q1",
+      "q2",
+      "q4",
+      "q6",
+      "q7",
+      "q9",
+      "q11",
+      "q12",
+      "q13",
+      "q15",
+      "q16",
+      "q18"
+    ],
+    "test": [
+      "q3",
+      "q5",
+      "q8",
+      "q10",
+      "q14",
+      "q17",
+      "q19",
+      "q20"
+    ],
+    "seed": 42,
+    "holdout": 0.4
+  },
+  "rounds": [
+    {
+      "description": "本机编程 Agent 技能（Skills）环境体检、冲突排查与按宿主去重装卸技能（底层调用内置 scripts/pskills-bridge.mjs 与 pskills 结构化 CLI）。当用户要求查看本机装了哪些技能、检查 Claude Code / Codex / Cursor / Antigravity / OpenCode / WorkBuddy 等宿主的技能安装状态、排查技能重复加载或断链与本地修改漂移、给指定 Agent 安装或更新技能、无损接管存量手工目录或软链为受管副本、卸载已安装技能，或打开本机技能图形管理工作台时使用。不用于从零编写与评测新技能（交由 parking-skill-creator），也不用于拉取第三方上游技能仓库（交由 upstream-skills）。",
+      "valid_probes": 60,
+      "train": {
+        "queries": 12,
+        "evaluated": 12,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 12,
+        "invalid_queries": 0
+      },
+      "test": {
+        "queries": 8,
+        "evaluated": 8,
+        "trigger_rate_on_should": 1,
+        "false_trigger_rate_on_should_not": 0,
+        "correct": 8,
+        "invalid_queries": 0
+      }
+    }
+  ],
+  "best_description": "本机编程 Agent 技能（Skills）环境体检、冲突排查与按宿主去重装卸技能（底层调用内置 scripts/pskills-bridge.mjs 与 pskills 结构化 CLI）。当用户要求查看本机装了哪些技能、检查 Claude Code / Codex / Cursor / Antigravity / OpenCode / WorkBuddy 等宿主的技能安装状态、排查技能重复加载或断链与本地修改漂移、给指定 Agent 安装或更新技能、无损接管存量手工目录或软链为受管副本、卸载已安装技能，或打开本机技能图形管理工作台时使用。不用于从零编写与评测新技能（交由 parking-skill-creator），也不用于拉取第三方上游技能仓库（交由 upstream-skills）。",
+  "best_description_reason": null,
+  "min_test_queries": 6,
+  "valid_probes": 60,
+  "invalid_probes": 0
+}

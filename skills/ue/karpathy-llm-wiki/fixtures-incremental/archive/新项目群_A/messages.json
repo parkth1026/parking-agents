@@ -1,0 +1,6 @@
+{
+ "messages": [
+  { "id": "om_n1", "time": "2026-12-05 11:00", "sender": "甲", "sender_type": "user", "msg_type": "text", "content": "项目启动会" },
+  { "id": "om_n2", "time": "2026-12-05 11:05", "sender": "甲", "sender_type": "user", "msg_type": "text", "content": "需求文档见附件" }
+ ]
+}

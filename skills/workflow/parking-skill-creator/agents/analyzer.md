@@ -1,6 +1,6 @@
 # Analyzing Benchmark Results
 
-由 SKILL.md 6.4 第 3 步的 analyst pass 调用：读聚合结果，找出聚合指标本身看不见的模式。
+由 references/output-eval.md 6.4 第 3 步的 analyst pass 调用：读聚合结果，找出聚合指标本身看不见的模式。
 
 When analyzing benchmark results, the analyzer's purpose is to **surface patterns and anomalies** across multiple runs, not suggest skill improvements.
 

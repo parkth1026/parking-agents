@@ -159,7 +159,13 @@ for (const name of skillDirs) {
 		frontmatterProblems.push(`${name}: missing 'name'`);
 	} else {
 		const declared = m[1].match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "");
-		if (declared !== name) frontmatterProblems.push(`${name}: declares name '${declared}'`);
+		const aliasFile = join(skillsDir, name, ".install-name");
+		const alias = existsSync(aliasFile) ? readFileSync(aliasFile, "utf8").trim() : null;
+		if (alias !== null && !/^[a-z0-9][a-z0-9-]*$/.test(alias)) {
+			frontmatterProblems.push(`${name}: invalid .install-name '${alias}'`);
+		} else if (declared !== (alias ?? name)) {
+			frontmatterProblems.push(`${name}: declares name '${declared}'`);
+		}
 	}
 	if (/^using-/.test(name)) bootstrapCandidates.push(name);
 }

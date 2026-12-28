@@ -1,51 +1,151 @@
 #!/usr/bin/env node
-/**
- * Fixture test for scripts/skill-links.mjs (core library of the unified
- * installer/uninstaller).
- *
- * Builds a fake single-source skills tree (categories, lifecycle categories,
- * a matt-skills-style group) and pre-populated targets in a temp dir, then
- * checks every decision the installer can make:
- *
- *   per name:   create / keep / repoint / convert
- *   per set:    excludeCategories filtering BEFORE the byName map
- *   per target: out-of-set sweep (whole-set runs only), dead-link removal,
- *               anomalies, foreign untouched
- *   selection:  --only / --skills bypass the set exclusion AND are surgical —
- *               repo-owned but unselected links stay untouched; unknown values
- *               rejected
- *   clash:      same name in two categories -> one link, walk order wins
- *   uninstall:  removes ALL repo-owned links (deprecated/in-progress included)
- *
- * Run: node tests/skills/test-install-skills.mjs
- */
-
+import { copyBatch } from "../../scripts/skill-install-batch.mjs";
+import assert from "node:assert/strict";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readlinkSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { installSkills, normalizeLinkTarget, uninstallSkills } from "../../scripts/skill-links.mjs";
+import { createHash } from "node:crypto";
+import { emitKeypressEvents } from "node:readline";
+import { PassThrough, Writable } from "node:stream";
+import {
+  AGENTS,
+  SKILL_LOCATIONS,
+} from "../../scripts/agent-registry.mjs";
+import * as clack from "../../scripts/vendor/clack-prompts.mjs";
+import {
+  discoverSkills,
+  installSkills,
+  resolveTargetKeys,
+  uninstallSkills,
+} from "../../scripts/skill-links.mjs";
+
+function makeIsolatedEnv(homeDir) {
+  const env = {
+    ...process.env,
+    USERPROFILE: homeDir,
+    HOME: homeDir,
+    PARKING_AGENTS_HOME: homeDir,
+    PARKING_AGENTS_BACKUP_DIR: join(homeDir, ".parking-agents", "backups"),
+    XDG_CONFIG_HOME: "",
+  };
+  for (const loc of SKILL_LOCATIONS) {
+    for (const k of [...(loc.root?.envVars ?? []), ...(loc.root?.envFileVars ?? [])]) env[k] = "";
+  }
+  for (const agent of AGENTS) {
+    for (const k of [...(agent.configRoot?.envVars ?? []), ...(agent.configRoot?.envFileVars ?? [])]) env[k] = "";
+  }
+  return env;
+}
 
 const failures = [];
 const fail = (msg) => failures.push(msg);
 const expect = (cond, msg) => {
   if (!cond) fail(msg);
 };
-const linkTarget = (p) => normalizeLinkTarget(readlinkSync(p));
 const isLink = (p) => lstatSync(p).isSymbolicLink();
 
+// --- vendor bundle contract: every clack.* used by installers must be exported ---
+{
+  const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts");
+  for (const name of ["install-skills.mjs", "uninstall-skills.mjs"]) {
+    const src = readFileSync(join(scriptsDir, name), "utf8");
+    for (const match of src.matchAll(/\bclack\.([A-Za-z_$][\w$]*)/g)) {
+      const member = match[1];
+      expect(member in clack, `${name} uses clack.${member}, missing from scripts/vendor/clack-prompts.mjs`);
+    }
+  }
+  expect(typeof clack.multiselect === "function", "clack.multiselect must be exported");
+}
+
+// --- multiselect behavior under fake TTY: initial values, toggle, confirm ---
+{
+  const input = new PassThrough();
+  input.isTTY = true;
+  input.setRawMode = () => {};
+  let rendered = "";
+  const output = new Writable({
+    write(chunk, _enc, cb) {
+      rendered += String(chunk);
+      cb();
+    },
+  });
+  output.columns = 80;
+  output.rows = 24;
+  emitKeypressEvents(input);
+  const waitRender = async (prevLen) => {
+    for (let i = 0; i < 200 && rendered.length === prevLen; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return rendered.length;
+  };
+  try {
+    const promptPromise = clack.multiselect({
+      message: "选择目标",
+      input,
+      output,
+      options: [
+        { value: "a", label: "A" },
+        { value: "b", label: "B" },
+        { value: "c", label: "C" },
+      ],
+      initialValues: ["a"],
+    });
+    let len = await waitRender(0);
+    input.write("\x1b[B"); // down to b
+    len = await waitRender(len);
+    input.write(" "); // toggle b
+    len = await waitRender(len);
+    input.write("\r"); // confirm
+    const picked = await promptPromise;
+    expect(
+      Array.isArray(picked) && picked.join(",") === "a,b",
+      `multiselect should keep initial a and toggle b (got: ${JSON.stringify(picked)})`,
+    );
+  } finally {
+    input.destroy();
+  }
+}
+
 const root = mkdtempSync(join(tmpdir(), "install-skills-test-"));
+
+// --- resolveTargetKeys: selection semantics, no real home dirs touched ------
+// The default is environment-dependent (workbuddy/gemini detected or not), so
+// only assert its agents+claude base and that optional keys are known.
+const defaultKeys = resolveTargetKeys(null);
+expect(
+  defaultKeys.slice(0, 2).join(",") === "agents,claude",
+  `default targets must start with agents,claude (got: ${defaultKeys.join(",")})`
+);
+expect(
+  defaultKeys.every((k) => ["agents", "claude", "workbuddy", "gemini"].includes(k)),
+  `default targets contain an unknown key: ${defaultKeys.join(",")}`
+);
+expect(
+  resolveTargetKeys("both").join(",") === "agents,claude",
+  "both must stay agents+claude"
+);
+expect(
+  resolveTargetKeys("all").join(",") === "agents,claude,workbuddy,gemini",
+  `all must expand to every target (got: ${resolveTargetKeys("all").join(",")})`
+);
+for (const key of ["agents", "claude", "workbuddy", "gemini"]) {
+  expect(
+    resolveTargetKeys(key).join(",") === key,
+    `explicit target '${key}' must resolve to itself`
+  );
+}
 
 try {
   // --- fixtures ---------------------------------------------------------------
@@ -65,22 +165,25 @@ try {
   // Stage A tree: per-name decisions + health pass.
   const src = mkTree("src-a");
   const wfDevDir = mkSkill(src, "workflow", "wf-dev");
-  const wfStaleDir = mkSkill(src, "workflow", "wf-stale");
+  mkSkill(src, "workflow", "wf-stale");
   const wfNewDir = mkSkill(src, "workflow", "wf-new");
-  const engPubDir = mkSkill(src, "engineering", "eng-pub");
+  mkSkill(src, "engineering", "eng-pub");
   // Stage B-D tree: lifecycle categories for set semantics and bypasses.
   const src2 = mkTree("src-b");
-  const wf2Dir = mkSkill(src2, "workflow", "wf2");
-  const dep2Dir = mkSkill(src2, "deprecated", "dep2");
+  mkSkill(src2, "workflow", "wf2");
+  mkSkill(src2, "deprecated", "dep2");
   mkSkill(src2, "in-progress", "prog2");
   // Stage E tree: cross-category name clash.
   const src3 = mkTree("src-c");
-  const clashADir = mkSkill(src3, "cat-a", "shared");
-  const clashBDir = mkSkill(src3, "cat-b", "shared");
+  mkSkill(src3, "cat-a", "shared");
+  mkSkill(src3, "cat-b", "shared");
 
   // --- stage A: create / keep / repoint / convert + health pass ---------------
   const target = join(root, "target");
   mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "_bm_skillid_migration.json"), "{}"); // WorkBuddy marker
+  writeFileSync(join(target, ".disable_to_model.json"), "{}"); // WorkBuddy marker
+  mkdirSync(join(target, ".trash")); // Claude Code's trash dir
   symlinkSync(wfDevDir, join(target, "wf-dev"), "junction"); // already correct
   symlinkSync(join(src, "workflow", "gone"), join(target, "wf-stale"), "junction"); // wrong target
   mkdirSync(join(target, "eng-pub")); // real copy to convert
@@ -93,183 +196,357 @@ try {
 
   const result = installSkills({ sources: [src], target, labelBase: root });
 
-  expect(result.failures.length === 0, `failures reported: ${result.failures.join("; ")}`);
-  expect(result.created.length === 1 && result.created[0].startsWith("wf-new"), "wf-new not created");
-  expect(result.kept.length === 1 && result.kept[0] === "wf-dev", "wf-dev not kept");
-  expect(result.repointed.length === 1 && result.repointed[0].startsWith("wf-stale"), "wf-stale not repointed");
-  expect(result.converted.length === 1 && result.converted[0].startsWith("eng-pub"), "eng-pub not converted");
-  expect(result.removed.length === 1 && result.removed[0].startsWith("dead-link"), "dead-link not removed");
-  expect(result.outOfSet.length === 0, `unexpected out-of-set removals: ${result.outOfSet.join("; ")}`);
-  // foreign/ also lacks SKILL.md, so it is a legitimate third anomaly
-  expect(result.anomalies.length === 3, `anomalies: ${result.anomalies.join("; ")}`);
-  const foreignList = result.foreign.slice().sort().join(",");
-  expect(foreignList === "empty-skill,foreign,loose.txt", `foreign entries: ${foreignList}`);
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(result.created, ["wf-new"]);
+  assert.deepEqual(result.skippedConflict.sort(), ["eng-pub", "wf-dev", "wf-stale"]);
+  const file = join(target, "wf-new", "SKILL.md");
+  assert.equal(isLink(join(target, "wf-new")), false);
+  assert.equal(existsSync(join(target, "wf-new", ".skill-receipt.json")), true);
+  assert.ok(result.bytesCopied > 0);
+  const repeat = installSkills({ sources: [src], target });
+  assert.equal(repeat.bytesCopied, 0);
+  assert.deepEqual(repeat.kept, ["wf-new"]);
+  writeFileSync(join(wfNewDir, "SKILL.md"), "new source");
+  assert.notEqual(readFileSync(file, "utf8"), "new source");
+  assert.deepEqual(installSkills({ sources: [src], target }).repaired, ["wf-new"]);
+  assert.equal(readFileSync(file, "utf8"), "new source");
+  writeFileSync(file, "local");
+  assert.deepEqual(uninstallSkills({ sources: [src], target }).removed, []);
+  assert.equal(readFileSync(file, "utf8"), "local");
+  for (const name of ["wf-dev", "wf-stale", "dead-link"]) assert.ok(isLink(join(target, name)));
+  assert.equal(readFileSync(join(target, "eng-pub", "SKILL.md"), "utf8"), "stale copy");
+  for (const name of ["_bm_skillid_migration.json", ".disable_to_model.json", ".trash", "foreign/keep.txt", "loose.txt", "empty-skill"])
+    assert.ok(existsSync(join(target, name)), name);
 
-  expect(isLink(join(target, "wf-new")), "wf-new is not a link");
-  expect(linkTarget(join(target, "wf-new")) === normalizeLinkTarget(wfNewDir), "wf-new points wrong");
-  expect(linkTarget(join(target, "wf-dev")) === normalizeLinkTarget(wfDevDir), "wf-dev points wrong");
-  expect(linkTarget(join(target, "wf-stale")) === normalizeLinkTarget(wfStaleDir), "wf-stale still stale");
-  expect(isLink(join(target, "eng-pub")), "eng-pub is not a link");
-  expect(linkTarget(join(target, "eng-pub")) === normalizeLinkTarget(engPubDir), "eng-pub points wrong");
+  const opts = { sources: [src2], target: join(root, "sets"), excludeCategories: ["deprecated", "in-progress"] };
+  assert.deepEqual(installSkills({ ...opts, dryRun: true }).created, ["wf2"]);
+  assert.equal(existsSync(opts.target), false);
+  assert.deepEqual(installSkills(opts).created, ["wf2"]);
+  assert.deepEqual(installSkills({ ...opts, only: "deprecated" }).created, ["dep2"]);
+  assert.deepEqual(installSkills({ ...opts, skillNames: ["prog2"] }).created, ["prog2"]);
+  assert.equal(installSkills({ ...opts, only: "bad" }).failures.length, 1);
+  assert.equal(installSkills({ ...opts, skillNames: ["bad"] }).failures.length, 1);
+  assert.deepEqual(installSkills({ ...opts, dryRun: true }).removed.sort(), ["dep2", "prog2"]);
+  writeFileSync(join(opts.target, "dep2", "notes"), "local");
+  const pending = installSkills(opts);
+  assert.deepEqual(pending.heldBack, ["prog2"]);
+  assert.deepEqual(pending.removed, []);
+  assert.ok(existsSync(join(opts.target, "prog2", "SKILL.md")));
+  assert.deepEqual(copyBatch({ target: opts.target, all: discoverSkills(src2), selected: ["wf2"], verb: "sync-set", expected: pending.previews }).removed, ["prog2"]);
+  assert.deepEqual(uninstallSkills({ ...opts, dryRun: true }).removed, ["wf2"]);
+  assert.deepEqual(uninstallSkills(opts).removed, ["wf2"]);
+  assert.equal(readFileSync(join(opts.target, "dep2", "notes"), "utf8"), "local");
+  const clash = { sources: [src3], target: join(root, "clash") };
+  assert.equal(installSkills(clash).failures.length, 1);
+  assert.equal(existsSync(clash.target), false);
+  assert.deepEqual(installSkills({ ...clash, only: "cat-a" }).created, ["shared"]);
+  assert.equal(installSkills(clash).failures.length, 1);
+  assert.equal(isLink(join(clash.target, "shared")), false);
 
-  const backupName = readdirSync(root).find((n) => n.startsWith("skills-backup-"));
-  expect(backupName !== undefined, "no skills-backup-<ts> folder created next to target");
-  if (backupName) {
-    const backupPub = join(root, backupName, "eng-pub");
-    expect(existsSync(backupPub), "converted eng-pub not moved into backup");
-    expect(existsSync(join(backupPub, "SKILL.md")), "backup copy of eng-pub lost its contents");
+  // --- stage G: interactive CLI hand-off + gemini detection regression ------------
+  // ea57581 handed runInstall()/runUninstall() an already-resolved keys array,
+  // which resolveTargetKeys() wrapped again -> "TARGETS[key] is not a function"
+  // on every interactive run. Drive both plain menus (piped stdin = defaults)
+  // against a fake home and require a clean exit.
+  const fakeHome = join(root, "fake-home");
+  mkdirSync(fakeHome, { recursive: true });
+  const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts");
+  const childEnv = makeIsolatedEnv(fakeHome);
+
+  // Assert every resolved registered location in childEnv is strictly inside root (P0 regression guard)
+  const sandboxProbe = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "import { resolveAllUniqueLocations } from './scripts/agent-registry.mjs'; console.log(JSON.stringify(resolveAllUniqueLocations().map(l => l.path)));",
+    ],
+    { cwd: join(scriptsDir, ".."), encoding: "utf8", env: childEnv },
+  );
+  assert.equal(sandboxProbe.status, 0, sandboxProbe.stderr);
+  for (const resolvedPath of JSON.parse(sandboxProbe.stdout)) {
+    const rel = relative(fakeHome, resolvedPath);
+    assert.ok(!isAbsolute(rel) && !rel.startsWith(".."), `escaped sandbox path: ${resolvedPath}`);
+  }
+  const installRun = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
+    input: "\n\n\n\n", // plain menu: default set / default targets / default mode / confirm
+    encoding: "utf8",
+    env: childEnv,
+  });
+  expect(
+    installRun.status === 0,
+    `interactive install exited ${installRun.status}: ${(installRun.stderr || installRun.stdout || "").slice(-400)}`
+  );
+  const agentsFake = join(fakeHome, ".agents", "skills");
+  const geminiFake = join(fakeHome, ".gemini", "config", "skills");
+  expect(
+    existsSync(agentsFake) && readdirSync(agentsFake).length > 0,
+    "interactive install created no skills in the fake home"
+  );
+  expect(
+    !existsSync(geminiFake),
+    "gemini target should not be created when ~/.gemini/config does not exist"
+  );
+  const uninstallRun = spawnSync(process.execPath, [join(scriptsDir, "uninstall-skills.mjs")], {
+    input: "\n\n", // plain menu: default targets / confirm
+    encoding: "utf8",
+    env: childEnv,
+  });
+  expect(
+    uninstallRun.status === 0,
+    `interactive uninstall exited ${uninstallRun.status}: ${(uninstallRun.stderr || uninstallRun.stdout || "").slice(-400)}`
+  );
+
+  // dry-run on a non-existent target dir must not create it on disk.
+  const dryGeminiRun = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", "gemini", "--dry-run"],
+    { encoding: "utf8", env: childEnv }
+  );
+  expect(
+    dryGeminiRun.status === 0,
+    `--target gemini --dry-run exited ${dryGeminiRun.status}: ${(dryGeminiRun.stderr || dryGeminiRun.stdout || "").slice(-400)}`
+  );
+  expect(!existsSync(geminiFake), "--target gemini --dry-run created ~/.gemini/config/skills on disk");
+
+  // Once ~/.gemini/config exists, default interactive install deduplicates Antigravity into
+  // ~/.agents/skills (no duplicate write into ~/.gemini/config/skills), while explicit
+  // --target gemini still populates ~/.gemini/config/skills and default uninstall cleans both.
+  mkdirSync(join(fakeHome, ".gemini", "config"), { recursive: true });
+  const installWithGemini = spawnSync(process.execPath, [join(scriptsDir, "install-skills.mjs")], {
+    input: "\n\n\n\n",
+    encoding: "utf8",
+    env: childEnv,
+  });
+  expect(
+    installWithGemini.status === 0,
+    `interactive install (with ~/.gemini/config) exited ${installWithGemini.status}: ${(installWithGemini.stderr || installWithGemini.stdout || "").slice(-400)}`
+  );
+  expect(
+    existsSync(agentsFake) && readdirSync(agentsFake).length > 0,
+    "default install did not populate ~/.agents/skills when ~/.gemini/config exists"
+  );
+  expect(
+    !existsSync(geminiFake),
+    "default install should not double-write ~/.gemini/config/skills now that Antigravity reads ~/.agents/skills"
+  );
+  const explicitGeminiInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", "gemini"],
+    { encoding: "utf8", env: childEnv }
+  );
+  expect(
+    explicitGeminiInstall.status === 0 && existsSync(geminiFake) && readdirSync(geminiFake).length > 0,
+    `explicit --target gemini did not populate ~/.gemini/config/skills`
+  );
+  const sampleGeminiSkill = existsSync(geminiFake) ? readdirSync(geminiFake).find(n => !n.startsWith(".")) : null;
+  expect(
+    Boolean(sampleGeminiSkill) && existsSync(join(geminiFake, sampleGeminiSkill, "SKILL.md")),
+    `installed gemini skill '${sampleGeminiSkill}' does not resolve to SKILL.md`
+  );
+  const uninstallWithGemini = spawnSync(process.execPath, [join(scriptsDir, "uninstall-skills.mjs")], {
+    input: "\n\n",
+    encoding: "utf8",
+    env: childEnv,
+  });
+  expect(
+    uninstallWithGemini.status === 0,
+    `interactive uninstall (with ~/.gemini/config) exited ${uninstallWithGemini.status}: ${(uninstallWithGemini.stderr || uninstallWithGemini.stdout || "").slice(-400)}`
+  );
+  expect(
+    readdirSync(geminiFake).filter(n => n !== ".skill-install").length === 0,
+    `default uninstall left links in ~/.gemini/config/skills: ${readdirSync(geminiFake).join(", ")}`
+  );
+
+  // --- stage H: 19-host uninstall symmetry, CLAUDE_CONFIG_DIR, empty stdin EOF, manager CLI & .cmd ---
+  const customClaudeDir = join(fakeHome, "custom-claude");
+  const customEnv = { ...childEnv, CLAUDE_CONFIG_DIR: customClaudeDir };
+  const multiAgentInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--agents", "trae,codebuddy,claude", "--skills", "simplify"],
+    { encoding: "utf8", env: customEnv }
+  );
+  expect(multiAgentInstall.status === 0, `--agents trae,codebuddy,claude exited ${multiAgentInstall.status}`);
+  expect(existsSync(join(fakeHome, ".trae", "skills", "simplify", "SKILL.md")), "trae install missing");
+  expect(existsSync(join(fakeHome, ".codebuddy", "skills", "simplify", "SKILL.md")), "codebuddy install missing");
+  expect(existsSync(join(customClaudeDir, "skills", "simplify", "SKILL.md")), "custom CLAUDE_CONFIG_DIR install missing");
+
+  const multiUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs"), "--target", "all"],
+    { encoding: "utf8", env: customEnv }
+  );
+  expect(multiUninstall.status === 0, `uninstall-skills --target all exited ${multiUninstall.status}`);
+  expect(!existsSync(join(fakeHome, ".trae", "skills", "simplify")), "uninstall --target all left trae copy behind");
+  expect(!existsSync(join(fakeHome, ".codebuddy", "skills", "simplify")), "uninstall --target all left codebuddy copy behind");
+  expect(!existsSync(join(customClaudeDir, "skills", "simplify")), "uninstall --target all left CLAUDE_CONFIG_DIR copy behind");
+
+  const emptyStdinUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs")],
+    { input: "", encoding: "utf8", env: customEnv, timeout: 5000 }
+  );
+  expect(
+    emptyStdinUninstall.status === 0 && !emptyStdinUninstall.stderr.includes("unsettled top-level await"),
+    `empty stdin uninstall exited ${emptyStdinUninstall.status}: ${emptyStdinUninstall.stderr}`
+  );
+
+  const cleanAllHome = join(root, "clean-all-home");
+  mkdirSync(cleanAllHome, { recursive: true });
+  const targetAllPreview = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", "all", "--skills", "simplify", "--dry-run"],
+    { encoding: "utf8", env: makeIsolatedEnv(cleanAllHome) }
+  );
+  expect(
+    targetAllPreview.status === 0 &&
+      ["agents", "claude", "workbuddy", "gemini"].every((k) => targetAllPreview.stdout.includes(`=== ${k} ===`)),
+    `--target all --dry-run did not cover all 4 legacy targets: ${targetAllPreview.stdout}`
+  );
+
+  // Invalid confirmation input ("0\ncancel\n") must NOT execute uninstall, and --target <id>/<PATH> + retired sweep work
+  const confirmGuardHome = join(root, "confirm-guard-home");
+  const confirmGuardEnv = makeIsolatedEnv(confirmGuardHome);
+  const seedInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--agents", "codebuddy", "--skills", "simplify"],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(seedInstall.status === 0, `seed codebuddy install failed: ${seedInstall.status}`);
+  const cbSimplify = join(confirmGuardHome, ".codebuddy", "skills", "simplify", "SKILL.md");
+  expect(existsSync(cbSimplify), "codebuddy simplify should exist before confirm guard test");
+
+  const cancelAttempt = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs")],
+    { input: "0\ncancel\n", encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(cancelAttempt.status === 0, `cancel stdin uninstall exited ${cancelAttempt.status}`);
+  expect(existsSync(cbSimplify), "'0\\ncancel\\n' must not execute uninstall");
+
+  // Explicit --target <registered-location-id> uninstalls only that location
+  const byIdUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs"), "--target", "codebuddy"],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(byIdUninstall.status === 0 && !existsSync(cbSimplify), "--target codebuddy failed to remove copy");
+
+  // Explicit --target <PATH> install & uninstall + retired uu-cli sweep
+  const customTargetPath = join(root, "custom-target-dir");
+  const customInstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "install-skills.mjs"), "--target", customTargetPath, "--skills", "simplify"],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(
+    customInstall.status === 0 && existsSync(join(customTargetPath, "simplify", "SKILL.md")),
+    "--target <PATH> install failed",
+  );
+  // Plant an unmodified retired uu-cli copy in customTargetPath and verify uninstall sweeps it
+  const retiredUuDir = join(customTargetPath, "uu-cli");
+  mkdirSync(retiredUuDir, { recursive: true });
+  const uuBody = "---\nname: uu-cli\n---\n";
+  const uuSha = createHash("sha256").update(Buffer.from(uuBody)).digest("hex");
+  const uuArt = "sha256:" + createHash("sha256").update(`SKILL.md\0${uuSha}\n`).digest("hex");
+  writeFileSync(join(retiredUuDir, "SKILL.md"), uuBody);
+  writeFileSync(
+    join(retiredUuDir, ".skill-receipt.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      installer: "parking-agents/skill-install-copy",
+      name: "uu-cli",
+      tier: 3,
+      source: "parking-agents:skills/pub/uu-cli",
+      sourceRef: "0914170",
+      target: { root: customTargetPath, host: null },
+      hashes: { upstream: null, rules: null, artifact: uuArt },
+      files: [{ path: "SKILL.md", size: Buffer.byteLength(uuBody), sha256: uuSha }],
+      included: [],
+      excluded: [],
+      installedAt: new Date().toISOString(),
+    }),
+  );
+  const customUninstall = spawnSync(
+    process.execPath,
+    [join(scriptsDir, "uninstall-skills.mjs"), "--target", customTargetPath],
+    { encoding: "utf8", env: confirmGuardEnv },
+  );
+  expect(
+    customUninstall.status === 0 &&
+      !existsSync(join(customTargetPath, "simplify")) &&
+      !existsSync(retiredUuDir),
+    "--target <PATH> uninstall failed to remove active or retired copy",
+  );
+
+  // Isolated non-Git broken distribution without config/skill-manifest.json exits non-zero across --only / --set / --agents
+  const brokenDist = join(root, "broken-dist");
+  mkdirSync(join(brokenDist, "scripts"), { recursive: true });
+  mkdirSync(join(brokenDist, "config"), { recursive: true });
+  mkdirSync(join(brokenDist, "skills", "pub", "demo"), { recursive: true });
+  writeFileSync(join(brokenDist, "skills", "pub", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo\n---\n");
+  writeFileSync(
+    join(brokenDist, "config", "catalog.json"),
+    JSON.stringify({
+      suites: [],
+      categories: [{ id: "ops", title: "Ops", blurb: "ops", skills: ["demo"] }],
+      recommended: { suiteIds: [], singleNames: ["demo"] },
+      overrides: {},
+    }),
+  );
+  for (const f of readdirSync(scriptsDir)) {
+    const srcFile = join(scriptsDir, f);
+    if (lstatSync(srcFile).isFile()) {
+      writeFileSync(join(brokenDist, "scripts", f), readFileSync(srcFile));
+    }
+  }
+  mkdirSync(join(brokenDist, "scripts", "vendor"), { recursive: true });
+  for (const f of readdirSync(join(scriptsDir, "vendor"))) {
+    writeFileSync(join(brokenDist, "scripts", "vendor", f), readFileSync(join(scriptsDir, "vendor", f)));
+  }
+  const brokenTarget = join(root, "broken-target");
+  for (const cliArgs of [
+    ["--target", brokenTarget, "--only", "pub"],
+    ["--target", brokenTarget, "--set", "default"],
+    ["--target", brokenTarget, "--skills", "demo"],
+    ["--agents", "codex", "--only", "pub"],
+    ["--agents", "codex", "--set", "default"],
+  ]) {
+    const runBroken = spawnSync(
+      process.execPath,
+      [join(brokenDist, "scripts", "install-skills.mjs"), ...cliArgs, "--copy"],
+      { encoding: "utf8", env: confirmGuardEnv },
+    );
+    expect(
+      runBroken.status !== 0,
+      `broken distribution with ${cliArgs.join(" ")} should exit non-zero, got ${runBroken.status}`,
+    );
   }
 
-  expect(existsSync(join(target, "foreign", "keep.txt")), "foreign entry was touched");
-  expect(!existsSync(join(target, "dead-link")), "dead-link still present after health pass");
-  expect(existsSync(join(target, "loose.txt")), "loose.txt was touched (report only)");
-  expect(existsSync(join(target, "empty-skill")), "empty-skill was touched (report only)");
+  const managerHelp = spawnSync(process.execPath, [join(scriptsDir, "skill-manager.mjs"), "--help"], { encoding: "utf8" });
+  expect(managerHelp.status === 0 && managerHelp.stdout.includes("--port"), `skill-manager.mjs --help failed: ${managerHelp.status}`);
+  const managerBadPort = spawnSync(process.execPath, [join(scriptsDir, "skill-manager.mjs"), "--port"], { encoding: "utf8" });
+  expect(managerBadPort.status === 2, `skill-manager.mjs --port (missing value) should exit 2, got ${managerBadPort.status}`);
 
-  // --- stage B: set exclusion + out-of-set sweep --------------------------------
-  const target2 = join(root, "target2");
-  mkdirSync(target2, { recursive: true });
-  symlinkSync(wf2Dir, join(target2, "wf2"), "junction"); // in default set
-  symlinkSync(dep2Dir, join(target2, "dep2"), "junction"); // deprecated: out of set
-  symlinkSync(join(src2, "in-progress", "prog2"), join(target2, "prog2"), "junction"); // in-progress: out of set
-  mkdirSync(join(src2, "deprecated", "ghost-dir")); // alive dir under the source root, not a skill
-  symlinkSync(join(src2, "deprecated", "ghost-dir"), join(target2, "ghost"), "junction"); // repo-owned, unselected
-  symlinkSync(join(target2, "foreign"), join(target2, "lark-fake"), "junction"); // foreign link: must survive
-  mkdirSync(join(target2, "foreign"));
-
-  const setResult = installSkills({
-    sources: [src2],
-    target: target2,
-    excludeCategories: ["deprecated", "in-progress"],
-  });
-  expect(setResult.failures.length === 0, `set run failures: ${setResult.failures.join("; ")}`);
-  expect(setResult.created.length === 0 && setResult.kept.length === 1 && setResult.kept[0] === "wf2",
-    "set run did not keep exactly wf2");
-  const outOfSetNames = setResult.outOfSet.map((row) => row.split(/\s+/)[0]).sort();
-  expect(
-    outOfSetNames.join(",") === "dep2,ghost,prog2",
-    `out-of-set sweep removed: ${outOfSetNames.join(",")}`
-  );
-  expect(!existsSync(join(target2, "dep2")), "deprecated link survived the out-of-set sweep");
-  expect(!existsSync(join(target2, "prog2")), "in-progress link survived the out-of-set sweep");
-  expect(!existsSync(join(target2, "ghost")), "unselected repo-owned link survived the sweep");
-  expect(existsSync(join(target2, "lark-fake")), "foreign link was removed by the sweep");
-  expect(setResult.foreign.includes("lark-fake"), "foreign link not reported as untouched");
-
-  // dry-run reports the same sweep without touching anything.
-  const target2b = join(root, "target2b");
-  mkdirSync(target2b, { recursive: true });
-  symlinkSync(dep2Dir, join(target2b, "dep2"), "junction");
-  const drySet = installSkills({
-    sources: [src2],
-    target: target2b,
-    excludeCategories: ["deprecated"],
-    dryRun: true,
-  });
-  expect(drySet.outOfSet.length === 1 && drySet.outOfSet[0].startsWith("dep2"), "dry-run missed the out-of-set link");
-  expect(existsSync(join(target2b, "dep2")), "dry-run deleted a link");
-
-  // --- stage C: --only bypasses the set exclusion, surgically --------------------
-  // Explicit selections never sweep: repo-owned links outside the selection
-  // (and foreign links) must survive untouched.
-  const onlyTarget = join(root, "only-target");
-  mkdirSync(onlyTarget, { recursive: true });
-  symlinkSync(wf2Dir, join(onlyTarget, "wf2"), "junction"); // repo-owned, NOT selected
-  symlinkSync(join(onlyTarget, "foreign"), join(onlyTarget, "lark-fake"), "junction");
-  mkdirSync(join(onlyTarget, "foreign"));
-  const onlyResult = installSkills({
-    sources: [src2],
-    target: onlyTarget,
-    only: "deprecated",
-    excludeCategories: ["deprecated", "in-progress"],
-  });
-  expect(onlyResult.failures.length === 0, `--only failures: ${onlyResult.failures.join("; ")}`);
-  expect(
-    readdirSync(onlyTarget).sort().join(",") === "dep2,foreign,lark-fake,wf2",
-    "--only did not add exactly the selected category while keeping the rest"
-  );
-  expect(linkTarget(join(onlyTarget, "dep2")) === normalizeLinkTarget(dep2Dir), "dep2 points wrong");
-  expect(onlyResult.outOfSet.length === 0, `surgical --only swept: ${onlyResult.outOfSet.join("; ")}`);
-  expect(onlyResult.removed.length === 0, `surgical --only removed: ${onlyResult.removed.join("; ")}`);
-  expect(isLink(join(onlyTarget, "wf2")), "unselected repo link deleted/damaged by --only");
-  expect(linkTarget(join(onlyTarget, "wf2")) === normalizeLinkTarget(wf2Dir), "wf2 repointed by --only");
-  expect(existsSync(join(onlyTarget, "lark-fake")), "foreign link removed by --only");
-  expect(
-    onlyResult.foreign.includes("wf2") && onlyResult.foreign.includes("lark-fake"),
-    "--only did not report unselected repo link and foreign link as untouched"
-  );
-
-  const badCategory = installSkills({ sources: [src2], target: join(root, "bad-cat"), only: "nope" });
-  expect(badCategory.failures.length === 1, "unknown --only category was not rejected");
-  expect(badCategory.failures[0].includes("workflow"), "unknown category error does not list available categories");
-
-  // --- stage D: --skills bypasses the set exclusion, surgically ------------------
-  const namesTarget = join(root, "names-target");
-  mkdirSync(namesTarget, { recursive: true });
-  symlinkSync(dep2Dir, join(namesTarget, "dep2"), "junction"); // repo-owned, NOT selected
-  symlinkSync(join(namesTarget, "foreign"), join(namesTarget, "lark-fake"), "junction");
-  mkdirSync(join(namesTarget, "foreign"));
-  const namesResult = installSkills({
-    sources: [src2],
-    target: namesTarget,
-    skillNames: ["prog2"],
-    excludeCategories: ["deprecated", "in-progress"],
-  });
-  expect(namesResult.failures.length === 0, `--skills failures: ${namesResult.failures.join("; ")}`);
-  expect(
-    readdirSync(namesTarget).sort().join(",") === "dep2,foreign,lark-fake,prog2",
-    "--skills did not reach an in-progress skill past the set exclusion"
-  );
-  expect(namesResult.outOfSet.length === 0 && namesResult.removed.length === 0,
-    `surgical --skills swept: ${[...namesResult.outOfSet, ...namesResult.removed].join("; ")}`);
-  expect(isLink(join(namesTarget, "dep2")), "unselected repo link deleted by --skills");
-  expect(existsSync(join(namesTarget, "lark-fake")), "foreign link removed by --skills");
-
-  const rejectedTarget = join(root, "rejected-target");
-  const rejected = installSkills({ sources: [src2], target: rejectedTarget, skillNames: ["missing-skill"] });
-  expect(rejected.failures.length === 1, "unknown --skills name was not rejected");
-  expect(!existsSync(rejectedTarget), "selection failure mutated the target");
-
-  // --- stage E: cross-category clash -> one link, walk order wins ------------------
-  const clashTarget = join(root, "clash-target");
-  const clashResult = installSkills({ sources: [src3], target: clashTarget, only: "cat-a" });
-  const clashAgain = installSkills({ sources: [src3], target: clashTarget }); // full install incl. cat-b
-  expect(clashResult.failures.length === 0 && clashAgain.failures.length === 0, "clash run reported failures");
-  const clashEntries = readdirSync(clashTarget);
-  expect(clashEntries.length === 1 && clashEntries[0] === "shared", `clash produced: ${clashEntries.join(",")}`);
-  const clashPointee = linkTarget(join(clashTarget, "shared"));
-  expect(
-    clashPointee === normalizeLinkTarget(clashADir) || clashPointee === normalizeLinkTarget(clashBDir),
-    "clash link points outside the source tree"
-  );
-
-  // --- stage F: uninstall removes ALL repo-owned links -----------------------------
-  const target3 = join(root, "target3");
-  mkdirSync(target3, { recursive: true });
-  symlinkSync(wf2Dir, join(target3, "wf2"), "junction"); // current set
-  symlinkSync(dep2Dir, join(target3, "dep2"), "junction"); // historical deprecated install
-  symlinkSync(join(src2, "deprecated", "gone-forever"), join(target3, "dead-repo-link"), "junction"); // dead but repo-owned
-  symlinkSync(join(target3, "foreign"), join(target3, "lark-fake"), "junction"); // foreign: survives
-  mkdirSync(join(target3, "foreign"));
-  writeFileSync(join(target3, "loose.txt"), "x");
-
-  const dryUn = uninstallSkills({ sources: [src2], target: target3, dryRun: true });
-  expect(dryUn.removed.length === 3, `dry uninstall removed: ${dryUn.removed.join("; ")}`);
-  expect(existsSync(join(target3, "wf2")), "dry-run uninstall deleted a link");
-
-  const un = uninstallSkills({ sources: [src2], target: target3 });
-  expect(un.failures.length === 0, `uninstall failures: ${un.failures.join("; ")}`);
-  expect(un.removed.length === 3, `uninstall removed: ${un.removed.join("; ")}`);
-  for (const n of ["wf2", "dep2", "dead-repo-link"]) {
-    expect(!existsSync(join(target3, n)), `${n} not removed by uninstall`);
+  if (process.platform === "win32") {
+    const cmdPath = join(scriptsDir, "..", "install-skills.cmd");
+    const callerCmd = join(root, "caller-check.cmd");
+    writeFileSync(
+      callerCmd,
+      "@echo off\r\nset status=KEEP_PARENT_STATUS\r\ncall \"%~1\" --list\r\nif errorlevel 1 exit /b 1\r\necho PARENT_STATUS=%status%\r\n",
+      "utf8",
+    );
+    const cmdList = spawnSync("cmd.exe", ["/c", callerCmd, cmdPath], {
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    expect(
+      cmdList.status === 0 &&
+        cmdList.stdout.includes("default") &&
+        cmdList.stdout.includes("PARENT_STATUS=KEEP_PARENT_STATUS"),
+      `install-skills.cmd --list failed or leaked %status%: ${cmdList.status} ${cmdList.stderr || cmdList.stdout}`,
+    );
   }
-  expect(existsSync(join(target3, "lark-fake")), "foreign link removed by uninstall");
-  expect(existsSync(join(target3, "foreign")), "foreign dir touched by uninstall");
-  expect(existsSync(join(target3, "loose.txt")), "loose.txt touched by uninstall");
-  expect(un.backups.length === 1, `backups reported: ${un.backups.join("; ")}`);
-  expect(
-    existsSync(join(root, un.backups[0], "eng-pub", "SKILL.md")),
-    "backup folder deleted or emptied by uninstall"
-  );
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
@@ -293,4 +570,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log("PASS — skill-links: create/keep/repoint/convert, set exclusion, out-of-set sweep, bypass selections, clash, uninstall all verified");
+console.log("PASS — skill-links: copy/keep/update/protect, set exclusion, out-of-set sweep, bypass selections, clash, uninstall all verified");

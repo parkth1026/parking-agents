@@ -23,3 +23,15 @@ export function calcStats(values) {
 export function round4(x) {
   return Math.round(x * 10000) / 10000;
 }
+
+/** 统一配置列序：含 with_skill 时固定为 with_skill → old_skill → without_skill → 其余按字母序。 */
+export function sortConfigNames(names) {
+  const sorted = [...names].sort();
+  if (!sorted.includes("with_skill")) return sorted;
+  const priority = ["with_skill", "old_skill", "without_skill"];
+  const rank = (name) => {
+    const idx = priority.indexOf(name);
+    return idx === -1 ? priority.length : idx;
+  };
+  return sorted.sort((a, b) => rank(a) - rank(b));
+}

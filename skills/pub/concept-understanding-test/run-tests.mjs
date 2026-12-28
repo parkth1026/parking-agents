@@ -41,7 +41,7 @@ for (const section of [
 check("概念题+应用题两道考题已写入", skill.includes("概念题") && skill.includes("应用题"));
 check("臂 A 闭卷硬判据 tool_uses=0 已写入", skill.includes("tool_uses 必须为 0"));
 check("臂 B 带搜索硬判据（tool_uses>0 且含来源）已写入", skill.includes("tool_uses 必须大于 0"));
-check("搜索通道降级顺序已写入", skill.includes("WebSearch → Exa → WebFetch"));
+check("搜索通道降级顺序已写入", skill.includes("网页搜索 → Exa → 网页抓取"));
 check("判分公式已写入", skill.includes("一致 ÷（一致 + 偏差 + 缺失）"));
 check("分级已写入", ["≥90", "70–89", "40–69", "<40"].every((k) => skill.includes(k)));
 check("子分诊断（原理/出处）已写入", skill.includes("原理类 / 出处类"));

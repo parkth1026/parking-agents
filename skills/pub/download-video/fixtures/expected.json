@@ -1,0 +1,16 @@
+{
+  "width": 160,
+  "height": 90,
+  "silent_audio": false,
+  "sound_audio": true,
+  "status": "success",
+  "error_types": [
+    "INVALID_INPUT",
+    "TOOL_MISSING",
+    "AUTH_REQUIRED",
+    "FORMAT_UNAVAILABLE",
+    "DOWNLOAD_FAILED",
+    "VERIFY_FAILED",
+    "TIMEOUT"
+  ]
+}

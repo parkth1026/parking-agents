@@ -1,0 +1,1 @@
+harness-lexicon: 适配共享工程知识库 v2 llm-wiki 并突破 12 条硬编码规则限制（管道 A）

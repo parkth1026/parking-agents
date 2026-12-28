@@ -1,0 +1,354 @@
+{
+  "schemaVersion": 1,
+  "sources": {
+    "mattpocock-skills": {
+      "url": "https://github.com/mattpocock/skills.git",
+      "subdir": ".",
+      "paths": ["skills/engineering", "skills/productivity", "LICENSE"],
+      "ref": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+      "skillDepth": 2,
+      "archive": "third-party/upstream/mattpocock-skills",
+      "target": "skills/third-party/mattpocock-skills",
+      "reviewedSlashTokens": {
+        "build-tool": "package.json/build-tool prose separator, not a command",
+        "clear": "Host context reset command",
+        "compact": "Host context compaction command",
+        "links": "GitLab API route suffix",
+        "map": "Local tracker path template",
+        "orders": "HTTP route in a mocking example",
+        "pulls": "GitHub API route",
+        "settings": "UI route example",
+        "spec": "Closing XML template tag",
+        "tmp": "POSIX temporary directory example"
+      },
+      "include": [
+        "engineering/ask-matt",
+        "engineering/code-review",
+        "engineering/codebase-design",
+        "engineering/diagnosing-bugs",
+        "engineering/domain-modeling",
+        "engineering/grill-with-docs",
+        "engineering/implement",
+        "engineering/implement-spec",
+        "engineering/improve-codebase-architecture",
+        "engineering/pr",
+        "engineering/prototype",
+        "engineering/research",
+        "engineering/retro",
+        "engineering/setup-matt-pocock-skills",
+        "engineering/tdd",
+        "engineering/to-spec",
+        "engineering/to-tickets",
+        "engineering/triage",
+        "engineering/wayfinder",
+        "engineering/wizard",
+        "productivity/grill-me",
+        "productivity/grilling",
+        "productivity/handoff",
+        "productivity/teach",
+        "productivity/to-questionnaire",
+        "productivity/wait-what",
+        "productivity/writing-for-agents"
+      ],
+      "installNames": {
+        "tdd": "matt-tdd",
+        "teach": "matt-teach"
+      },
+      "textPatches": [
+        {
+          "path": "skills/engineering/implement/SKILL.md",
+          "from": "Call the Skill tool with \"tdd\" where possible, at pre-agreed seams.",
+          "to": "Call the Skill tool with \"matt-tdd\" where possible, at pre-agreed seams.",
+          "count": 1
+        },
+        {
+          "path": "skills/engineering/implement-spec/SKILL.md",
+          "from": "calls the Skill tool with `tdd` to build the ticket;",
+          "to": "calls the Skill tool with `matt-tdd` to build the ticket;",
+          "count": 1
+        },
+        {
+          "path": "skills/engineering/wayfinder/SKILL.md",
+          "from": "Use when knowledge outside the current working directory is required.",
+          "to": "Use when knowledge outside the current working directory is required.\n  - A temporary `research/<name>` branch or worktree is optional. Keep it local unless the repository requires a push for review.\n  - Follow repository policy to commit only the findings file to the default branch. Verify its contents there and link the ticket to that file. If the write or verification fails, keep the ticket open, preserve the research and report the blocker.\n  - After verification, remove any temporary worktree, then delete the temporary branch. Only clean up resources created for this ticket. If cleanup could discard other work, stop and report what remains.",
+          "count": 1
+        },
+        {
+          "path": "skills/engineering/wayfinder/SKILL.md",
+          "from": "5. **Fire the research subagents.** For each `research` ticket you just created, spin up a subagent with a fresh context window that calls the Skill tool with \"research\" to resolve it in parallel, capturing its findings on a throwaway `research/<name>` branch with a context pointer from the ticket. Push the branch but open no PR: it is never merged.",
+          "to": "5. **Fire the research subagents.** For each new `research` ticket, start a fresh subagent in parallel. Have it call the Skill tool with \"research\" and follow the [Research ticket rules](#ticket-types) through cleanup.",
+          "count": 1
+        }
+      ],
+      "limitations": [
+        "Only explicit include selections are published; other upstream content remains in the source archive.",
+        "tdd and teach install as matt-tdd and matt-teach so pstack-orca retains the unprefixed names.",
+        "wayfinder/SKILL.md writes research findings back to the main branch and deletes temporary research/<name> branches or worktrees instead of keeping unmerged throwaway branches."
+      ]
+    },
+    "ui-ux-pro-max-skill": {
+      "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git",
+      "subdir": ".",
+      "paths": [".claude/skills", "LICENSE"],
+      "ref": "a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5",
+      "skillsRoot": ".claude/skills",
+      "exclude": [
+        ".claude/skills/ui-styling/scripts/.coverage"
+      ],
+      "archive": "third-party/upstream/ui-ux-pro-max-skill",
+      "target": "skills/third-party/ui-ux-pro-max-skill",
+      "reviewedSlashTokens": {
+        "largest": "Prose separator in \"Dynamic Type/largest system text size\", not a command",
+        "native": "Prose separator in \"`disabled`/native disabled props\", not a command",
+        "chrome-devtools": "Path segment of .claude/skills/chrome-devtools/scripts/screenshot.js; an external skill upstream does not ship, needed only for banner-design PNG export"
+      },
+      "textPatches": [
+        {
+          "path": ".claude/skills/ui-ux-pro-max/SKILL.md",
+          "from": "\"${CLAUDE_PLUGIN_ROOT}/.claude/skills/ui-ux-pro-max/scripts/search.py\"",
+          "to": "scripts/search.py",
+          "count": 11
+        }
+      ],
+      "limitations": [
+        "All 7 skills are published, matching the upstream plugin manifest and `uipro init`; the byte-exact v2.15.0 .claude/skills and LICENSE stay in the archive because the published ui-ux-pro-max/SKILL.md is patched.",
+        "ui-styling/scripts/.coverage is excluded from archive and publication: a committed Python coverage database that upstream's own CLI bundle also strips. canvas-fonts are kept because references/canvas-design-system.md points at them.",
+        "ui-ux-pro-max/SKILL.md runs search.py relative to the skill folder instead of the Claude-plugin-only ${CLAUDE_PLUGIN_ROOT} path.",
+        "Scripts need Python 3 (standard library only) as python, python3 or py -3; design needs third-party image API keys (GEMINI, MuAPI, UberLLM, Atlas)."
+      ]
+    },
+    "nuwa-skill": {
+      "url": "https://github.com/alchaincyf/nuwa-skill.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "references", "scripts", "COMMUNITY.md", "CONTRIBUTING.md", "LICENSE"],
+      "ref": "1723347cb54bcfdd63908df141ac9d87a92f3f33",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/nuwa-skill",
+      "target": "skills/third-party/nuwa-skill",
+      "reviewedSlashTokens": {
+        "answers-a": "Path segment of [路径]/answers-a.md in the blind validation playbook, not a command",
+        "answers-b": "Path segment of [路径]/answers-b.md in the blind validation playbook, not a command",
+        "holdout": "Path segment of research/holdout.md, the sealed validation sample, not a command"
+      },
+      "limitations": [
+        "The repository root is the huashu-nuwa skill; only SKILL.md and the files it links (references, scripts, COMMUNITY.md, CONTRIBUTING.md, LICENSE) are synced.",
+        "The examples/ persona skills are not synced or installed: upstream README installs them by copying one folder on demand, so they stay in the upstream repository.",
+        "Scripts need Python 3 and, for subtitles, yt-dlp; research steps need a web search capability on the host."
+      ]
+    },
+    "diagram-design": {
+      "url": "https://github.com/cathrynlavery/diagram-design.git",
+      "subdir": ".",
+      "paths": ["skills/diagram-design", "LICENSE"],
+      "ref": "c3865e1ff9fad11172e1fc3316ce6b30112c878e",
+      "archive": "third-party/upstream/diagram-design",
+      "target": "skills/third-party/diagram-design",
+      "reviewedSlashTokens": {
+        "colors": "Glob pattern **/colors.json in onboarding reference, not a command",
+        "css2": "Google Fonts /css2 URL path segment, not a command",
+        "design-tokens": "Glob pattern **/design-tokens.json in onboarding reference, not a command",
+        "doctor": "Upstream plugin /diagram-design:doctor or /doctor troubleshooting command reference",
+        "orders": "HTTP GET /orders example route in PlantUML import table, not a command",
+        "preview": "Path suffix <scratch-dir>/preview.png in export command, not a command",
+        "regenerate-examples": "Optional upstream plugin /regenerate-examples flow mentioned in onboarding",
+        "skills": "Host /skills plugin directory UI label in onboarding reference",
+        "source": "Prose slash separator in data/source phrasing, not a command",
+        "titlebar-dots": "Prose slash separator in $/titlebar-dots phrasing, not a command",
+        "tokens": "Glob pattern **/tokens.json in onboarding reference, not a command"
+      },
+      "limitations": [
+        "Upstream has no release tags; locked to commit c3865e1 on main.",
+        "Helper scripts under scripts/ require Python 3 (and Playwright/Chromium or resvg when exporting PNGs)."
+      ]
+    },
+    "guizang-ppt-skill": {
+      "url": "https://github.com/op7418/guizang-ppt-skill.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "assets", "references", "scripts", "LICENSE"],
+      "ref": "93d21bf4a73a851907a6eb00acbf30618236667a",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/guizang-ppt-skill",
+      "target": "skills/third-party/guizang-ppt-skill",
+      "reviewedSlashTokens": {
+        "xxx": "Relative image placeholder 图片素材/xxx.png in components reference, not a command"
+      },
+      "limitations": [
+        "The repository root is the guizang-ppt-skill skill (AGPL-3.0); only SKILL.md, assets, references, scripts and LICENSE are synced, omitting upstream repository metadata (.github, SPONSORS.md).",
+        "Locked to commit 93d21bf on main (post-v1.1.0 design-system sync)."
+      ]
+    },
+    "playwright-cli": {
+      "url": "https://github.com/microsoft/playwright-cli.git",
+      "subdir": ".",
+      "paths": ["skills/playwright-cli", "LICENSE"],
+      "ref": "c872a33cec77fa03c28fa7c6d1ad99d15d04ce42",
+      "tagPattern": "v0.1.*",
+      "archive": "third-party/upstream/playwright-cli",
+      "target": "skills/third-party/playwright-cli",
+      "reviewedSlashTokens": {
+        "api": "Cookie path example --path=/api, not a command",
+        "details": "URL glob example **/api/*/details, not a command",
+        "i": "Regular expression case-insensitive flag /i, not a command",
+        "search": "URL glob example **/search?q=*, not a command",
+        "sign": "Regular expression literal \"/sign (in|up)/i\", not a command"
+      },
+      "limitations": [
+        "Locked to release tag v0.1.25; only the public skills/playwright-cli skill and LICENSE are synced (excluding upstream .claude/skills/dev).",
+        "Requires @playwright/cli (playwright-cli or npx) installed on the host."
+      ]
+    },
+    "shadcn": {
+      "url": "https://github.com/shadcn-ui/ui.git",
+      "subdir": ".",
+      "paths": ["skills/shadcn", "LICENSE.md"],
+      "ref": "a3ba5d44947e53034ac124f728e20b3b5b20e53f",
+      "tagPattern": "shadcn@*",
+      "archive": "third-party/upstream/shadcn",
+      "target": "skills/third-party/shadcn",
+      "reviewedSlashTokens": {
+        "avatar": "Image path example src=\"/avatar.png\", not a command",
+        "components": "Import alias example @/components, not a command",
+        "dist": "Glob warning node_modules/@ui-sdk/*/dist, not a command",
+        "hooks": "Import alias example @/hooks, not a command",
+        "lib": "Import alias example @/lib, not a command",
+        "registry": "Raw GitHub URL suffix /{sha}/registry.json, not a command"
+      },
+      "limitations": [
+        "Locked to release tag shadcn@4.24.1; syncs skills/shadcn and root LICENSE.md via blobless partial clone."
+      ]
+    },
+    "modern-web-guidance": {
+      "url": "https://github.com/GoogleChrome/modern-web-guidance.git",
+      "subdir": ".",
+      "paths": ["skills/modern-web-guidance", "LICENSE"],
+      "ref": "583b65a74d801452949eee62242c1e432b804b1e",
+      "archive": "third-party/upstream/modern-web-guidance",
+      "target": "skills/third-party/modern-web-guidance",
+      "reviewedSlashTokens": {
+        "add-to-cart": "Example stateful URL /add-to-cart in prefetch guide, not a command",
+        "app": "Example script path src=\"/app.js\", not a command",
+        "demo": "Example PWA manifest id \"/demo.html\", not a command",
+        "g": "Regular expression global flag /g, not a command",
+        "i": "Regular expression case-insensitive flag /i, not a command",
+        "icons": "SVG sprite path segment /icons.svg, not a command",
+        "logout": "Example stateful URL /logout in prefetch guide, not a command",
+        "manifest": "Web manifest path href=\"/manifest.webmanifest\", not a command",
+        "percentages": "Prose slash separator in rem/percentages phrasing, not a command",
+        "route": "Example hash-routing fragment #/route, not a command",
+        "signin": "Example URL path /signin, not a command",
+        "verify": "Example URL path /verify, not a command",
+        "video-caps": "Example track path src=\"/video-caps.vtt\", not a command"
+      },
+      "limitations": [
+        "Synced from GoogleChrome/modern-web-guidance (the lightweight distribution repository, locked to tag v1.0.4) rather than the 183 MB -src build repository.",
+        "Runtime queries invoke npx modern-web-guidance and require Node.js plus network or cached npm package access."
+      ]
+    },
+    "humanizer-zh": {
+      "url": "https://github.com/op7418/Humanizer-zh.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "LICENSE"],
+      "ref": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/humanizer-zh",
+      "target": "skills/third-party/humanizer-zh",
+      "reviewedSlashTokens": {},
+      "limitations": [
+        "Upstream has no release tags; locked to commit f4518a8 on main (MIT)."
+      ]
+    },
+    "gh": {
+      "url": "https://github.com/cli/cli.git",
+      "subdir": ".",
+      "paths": ["skills/gh", "LICENSE"],
+      "ref": "9171e63e7e6028db976bd064d9f65ce62c93d2ff",
+      "archive": "third-party/upstream/gh",
+      "target": "skills/third-party/gh",
+      "reviewedSlashTokens": {
+        "comments": "GitHub REST API route suffix repos/{owner}/{repo}/pulls/{n}/comments, not a command"
+      },
+      "limitations": [
+        "Locked to GitHub CLI release tag v2.106.1; syncs skills/gh and root LICENSE via blobless partial clone.",
+        "Requires GitHub CLI (gh) installed and authenticated on the host."
+      ]
+    },
+    "drawio-mcp": {
+      "url": "https://github.com/jgraph/drawio-mcp.git",
+      "subdir": ".",
+      "paths": ["plugins/claude-code/skills/drawio", "LICENSE"],
+      "ref": "a180a6306781f224fd7108e0c634b9a9d698202b",
+      "skillsRoot": "plugins/claude-code/skills",
+      "archive": "third-party/upstream/drawio-mcp",
+      "target": "skills/third-party/drawio-mcp",
+      "reviewedSlashTokens": {
+        "c": "Windows cmd.exe /c flag in WSL/Windows launch examples, not a slash command",
+        "draw": "Path suffix /draw.io.exe in WSL Windows executable lookup, not a slash command",
+        "g": "JavaScript regular expression global flag /g, not a slash command",
+        "s": "Windows reg.exe /s recursive query flag, not a slash command",
+        "v": "Windows reg.exe /v value query flag, not a slash command"
+      },
+      "limitations": [
+        "Upstream has no release tags; locked to commit a180a63 on main. All 6 upstream plugin skill directories (claude-code, codex, cursor, copilot, antigravity, grok-build) are byte-identical.",
+        "Helper scripts under scripts/ require Node.js 18+ and network access (plus local Chrome/Edge/Chromium for mermaid-to-drawio.js or draw.io Desktop CLI for local image export)."
+      ]
+    },
+    "react-doctor": {
+      "url": "https://github.com/millionco/react-doctor.git",
+      "subdir": ".",
+      "paths": ["skills/react-doctor", "LICENSE"],
+      "ref": "695e46eee203a5d1855020191aa7e9c010a1250e",
+      "archive": "third-party/upstream/react-doctor",
+      "target": "skills/third-party/react-doctor",
+      "reviewedSlashTokens": {
+        "doctor": "Upstream /doctor shorthand workflow heading documented inside react-doctor"
+      },
+      "limitations": [
+        "Locked to release tag v2.4.0; syncs skills/react-doctor and root LICENSE via blobless partial clone.",
+        "Invokes npx react-doctor@latest and requires Node.js on the host."
+      ]
+    },
+    "anti-ai-writing-kit-zh": {
+      "url": "https://github.com/evelynyaxueke/anti-ai-writing-kit-zh.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "agents", "operations", "scripts", "LICENSE"],
+      "ref": "2586d33b702a23604f6ee9fcd75debc670806f0e",
+      "skillsRoot": ".",
+      "archive": "third-party/upstream/anti-ai-writing-kit-zh",
+      "target": "skills/third-party/anti-ai-writing-kit-zh",
+      "reviewedSlashTokens": {},
+      "limitations": [
+        "The repository root is the anti-ai-writing-kit-zh skill (MIT); only SKILL.md, agents, operations, scripts and LICENSE are synced, omitting upstream benchmark reports and tests.",
+        "Locked to commit 2586d33 on main (post-v1.2.0 deterministic customization sync, adding scripts/print-customization.mjs).",
+        "Helper scripts under scripts/ use zero-dependency Node.js standard library (.mjs); optional user customization writes a local skill-customized.md inside the skill folder (gitignored in this repository)."
+      ]
+    },
+    "ssh-easy-link": {
+      "url": "https://github.com/parkth1026/ssh-easy-link.git",
+      "subdir": ".",
+      "paths": ["SKILL.md", "docs/real-machine-checklist.md", "dist/ssh-easy-link.exe", "dist/ssh-easy-link-linux-x64", "dist/ssh-easy-link-darwin-arm64", "LICENSE"],
+      "ref": "05e6865df3b8d235475dcf6eda32e391ed776f5b",
+      "skillsRoot": ".",
+      "archive": false,
+      "target": "skills/third-party/ssh-easy-link",
+      "reviewedSlashTokens": {
+        "repair": "Local web API route example /api/hosts/{alias}/repair in security section, not a slash command"
+      },
+      "limitations": [
+        "Tracks a snapshot commit on refs/heads/skill-release whose tree root is the skill itself (SKILL.md, dist binaries, docs, LICENSE). This snapshot was built from main@5395517 with the upstream's own `node scripts/run/dist-skill.mjs` in a clean checkout of main: no tag, no GitHub Release, main untouched. main itself carries only Go sources with dist/ ignored, so the CLI and the skill can only be taken together from skill-release. To update: rebuild the snapshot from the new main head, push skill-release, then bump ref. Archive is disabled to avoid duplicating about 26.5 MiB of prebuilt single-file binaries in third-party/upstream/.",
+        "Ships prebuilt single-file binaries for Windows x64 (dist/ssh-easy-link.exe), Linux x64 (dist/ssh-easy-link-linux-x64), and macOS arm64 (dist/ssh-easy-link-darwin-arm64); requires system OpenSSH client (and sshd on Windows/Linux accept hosts).",
+        "status cannot track this source: it ranks tags, and the lock is a branch commit. Before an update compare main's head with the commit named above (`git ls-remote https://github.com/parkth1026/ssh-easy-link.git refs/heads/main refs/heads/skill-release`)."
+      ]
+    },
+    "weknora": {
+      "url": "https://github.com/Tencent/WeKnora.git",
+      "subdir": ".",
+      "paths": ["cli/skills", "LICENSE"],
+      "skillsRoot": "cli/skills",
+      "skillDepth": 1,
+      "include": ["weknora-shared", "weknora-rag-search"],
+      "ref": "71c32af9273482e0dad013d0e3bea2f4d719516c",
+      "archive": "third-party/upstream/weknora",
+      "target": "skills/third-party/weknora"
+    }
+  }
+}

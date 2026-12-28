@@ -1,0 +1,39 @@
+{
+  "name": "parking-skill-manager",
+  "private": true,
+  "version": "0.1.0",
+  "description": "parking-agents 技能与 System Prompt 管理器：本机各 Agent 的技能安装状态与用户级指令文件的可视化管理。",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint src server scripts test e2e",
+    "check": "tsc --noEmit && biome lint src server scripts test e2e",
+    "start": "node server/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node ../../scripts/skill-manager.mjs --build-only && playwright test --config playwright.config.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.4.1",
+    "class-variance-authority": "^0.7.1",
+    "lucide-react": "^0.564.0",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
+    "tailwind-merge": "^3.4.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@playwright/test": "^1.66.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.0"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}

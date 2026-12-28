@@ -43,14 +43,28 @@ if (categories.length === 0) {
 
 // Every category the named sets exclude must actually exist — otherwise
 // `--set default` silently stops excluding deprecated/in-progress.
+// In a stripped public share bundle (`publicBundle: true`), categories explicitly
+// omitted via `config/public-release.json` `privatePaths` (such as `skills/deprecated/`)
+// are intentionally absent by design.
+const releaseCfgPath = join(repoRoot, "config", "public-release.json");
+const releaseCfg = existsSync(releaseCfgPath) ? JSON.parse(readFileSync(releaseCfgPath, "utf8")) : null;
+const omittedCategoryDirs = new Set(
+	releaseCfg?.publicBundle === true
+		? (releaseCfg.privatePaths ?? [])
+				.map((p) => String(p).replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""))
+				.filter((p) => p.startsWith("skills/") && p.split("/").length === 2)
+				.map((p) => p.split("/")[1])
+		: []
+);
 for (const excluded of new Set(Object.values(SETS).flat())) {
+	if (omittedCategoryDirs.has(excluded)) continue;
 	if (!categories.includes(excluded)) {
 		fail(`category '${excluded}' is excluded by a named set but skills/${excluded}/ does not exist`);
 	}
 }
 
 // A category directory is either a skill (has SKILL.md) or a group of skills
-// (matt-skills/engineering/<name>). Deeper grouping or stray files are smells.
+// (third-party/<source>/<name>). Deeper grouping or stray files are smells.
 for (const category of categories) {
 	const categoryRoot = join(skillsDir, category);
 	const entries = readdirSync(categoryRoot, { withFileTypes: true });
@@ -76,33 +90,38 @@ for (const skill of skills) {
 	if (!skill.category) {
 		fail(`${rel(join(skill.dir, "SKILL.md"))} sits directly under the category root — every skill needs a category directory`);
 	}
-	// matt-skills groups its skills one level deeper (engineering/productivity);
-	// that is the only allowed extra level: category/group/name.
+	// category/group/name at most. third-party keeps upstream layouts one level
+	// deeper (third-party/<source>/<group>/<name>); it is installed only through the
+	// recursive junction installer, never loaded straight from a platform manifest.
 	const depth = relative(skillsDir, skill.dir).split(/[\\/]/).length;
-	if (depth > 3) {
-		fail(`${rel(join(skill.dir, "SKILL.md"))} is nested ${depth} levels deep — max is category/group/name`);
+	const maxDepth = skill.category === "third-party" ? 4 : 3;
+	if (depth > maxDepth) {
+		fail(`${rel(join(skill.dir, "SKILL.md"))} is nested ${depth} levels deep — max is ${maxDepth}`);
 	}
 }
 
-// A directory that holds SKILL.md must never be descended into: nothing that
-// looks like a nested second skill may hide inside an installed skill.
-// walk() at depth d iterates children of a directory d levels below skills/;
-// SKILL.md legitimately appears at depth 2 (category/name) and depth 3
-// (category/group/name, the matt-skills layout).
-function findNestedSkillFiles(dir, depth = 0) {
+// A directory that holds SKILL.md must never be descended into: a SKILL.md below
+// another skill is invisible to discovery, whatever its depth.
+// node_modules/ is third-party code, never skill content: package-skill.mjs excludes
+// it the same way, and vendor packages (e.g. playwright-core) ship their own SKILL.md.
+const NOT_SKILL_CONTENT = new Set(["node_modules"]);
+function findNestedSkillFiles(dir, insideSkill = false) {
 	const found = [];
-	for (const e of readdirSync(dir, { withFileTypes: true })) {
+	const entries = readdirSync(dir, { withFileTypes: true });
+	const holdsSkill = entries.some((e) => e.isFile() && e.name === "SKILL.md");
+	for (const e of entries) {
 		const p = join(dir, e.name);
 		if (e.isDirectory()) {
-			found.push(...findNestedSkillFiles(p, depth + 1));
-		} else if (e.name === "SKILL.md" && depth > 3) {
+			if (NOT_SKILL_CONTENT.has(e.name)) continue;
+			found.push(...findNestedSkillFiles(p, insideSkill || holdsSkill));
+		} else if (e.name === "SKILL.md" && insideSkill) {
 			found.push(p);
 		}
 	}
 	return found;
 }
 for (const p of findNestedSkillFiles(skillsDir)) {
-	fail(`${rel(p)} is nested too deep — discovery stops at the first SKILL.md per branch`);
+	fail(`${rel(p)} is nested inside another skill — discovery stops at the first SKILL.md per branch`);
 }
 
 // --- 3. Frontmatter is parseable and consistent ----------------------------------
@@ -200,5 +219,5 @@ const countBy = (list, cat) => list.filter((skill) => skill.category === cat).le
 const groups = [...new Set(skills.map((skill) => skill.category))].sort().join(", ");
 console.log(
 	`PASS — ${skills.length} skills across [${groups}] ` +
-		`(matt-skills: ${countBy(skills, "matt-skills")}, deprecated: ${countBy(skills, "deprecated")}, in-progress: ${countBy(skills, "in-progress")}), all categorized with valid frontmatter`
+		`(third-party: ${countBy(skills, "third-party")}, deprecated: ${countBy(skills, "deprecated")}, in-progress: ${countBy(skills, "in-progress")}), all categorized with valid frontmatter`
 );

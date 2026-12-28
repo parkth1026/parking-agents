@@ -100,12 +100,12 @@ if (mode === "--audit") {
 	const hits = [];
 	(function walk(dir) {
 		for (const name of readdirSync(dir)) {
-			if (excludes.has(name)) continue;
 			const p = join(dir, name);
+			const rel = toPosix(relative(repoRoot, p));
+			if (excludes.has(name) || excludes.has(rel)) continue;
 			if (statSync(p).isDirectory()) {
 				walk(p);
 			} else if (name.endsWith(".json")) {
-				const rel = toPosix(relative(repoRoot, p));
 				if (excludes.has(rel) || registered.has(rel)) continue;
 				if (readFileSync(p, "utf8").includes(current)) hits.push(rel);
 			}

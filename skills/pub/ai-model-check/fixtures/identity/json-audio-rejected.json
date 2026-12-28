@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "invalid_value",
+    "message": "Audio input is not supported by this model.",
+    "param": "input",
+    "type": "invalid_request_error"
+  }
+}

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Double-click launcher (macOS): remove every link in your user skill
-# directories that points into this repo's skills/ tree (interactive menu).
-# Foreign entries (lark-*) are never touched. Args pass through
-# (--target/--dry-run). No sudo needed.
+# Double-click launcher (macOS): remove unmodified managed skill copies
+# installed from this repo across your user skill directories (interactive menu).
+# Foreign entries and locally modified copies are never touched.
+# Args pass through (--target/--dry-run). No sudo needed.
 
 # A double-clicked .command starts in $HOME, not in the repo — resolve via $0.
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -22,9 +22,6 @@ status=$?
 if [ "$status" -ne 0 ]; then
   echo
   echo "Uninstall FAILED - see errors above."
-else
-  echo
-  echo "Uninstall OK."
 fi
 
 # Keep the Terminal window open after a double-click launch; a terminal call

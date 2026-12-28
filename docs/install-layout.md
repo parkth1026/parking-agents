@@ -24,8 +24,32 @@
 
 `skills/` 有两条不可违背的约束（两条都有 `npm test` / `check:repo` 兜底）：
 
-- **分类下递归到 SKILL.md 为止**：`skills/<分类>/<名字>/SKILL.md`（matt-skills 例外地多一层子组 `skills/matt-skills/<组>/<名字>/`）。嵌套过深会让技能在所有平台**静默消失**；本机 junction 安装器按名扁平化，所以树内分类不影响已装目标。`.agents/skills/` 孵化位是不分组的一层扁平
+- **分类下递归到 SKILL.md 为止**：`skills/<分类>/<名字>/SKILL.md`，最多再加一层组：`skills/<分类>/<组>/<名字>/SKILL.md`。唯一例外是 `skills/third-party/`：保持上游原有结构，允许 `third-party/<来源>/<组>/<名字>/` 四层（如 `mattpocock-skills/engineering/tdd`）；它只经本仓安装器递归安装，不通过平台插件清单直接加载。嵌套过深会让技能在所有平台**静默消失**；本机安装器按名扁平化，所以树内分类不影响已装目标。`.agents/skills/` 孵化位是不分组的一层扁平
 - **正文只写动作，不写工具名**：一句 "use the Agent tool" 在一个平台上对，在另外八个平台上静默出错
+
+### 本机安装后的布局
+
+本机安装器有两种模式。完整规则见[安装器说明](agents/skill-installer.md#两种安装模式)。
+
+`link`（默认）：每个宿主目录直接联接到仓库。
+
+```
+~/.agents/skills/<技能>     → <仓库>/skills/<分类>/<技能>
+~/.claude/skills/<技能>     → <仓库>/skills/<分类>/<技能>
+~/.workbuddy/skills/<技能>  → <仓库>/skills/<分类>/<技能>
+```
+
+`copy`：共享目录保存 1 份副本，其余宿主目录联接到它。
+
+```
+~/.agents/skills/<技能>/    副本 + .skill-receipt.json
+~/.claude/skills/<技能>     → ~/.agents/skills/<技能>
+~/.workbuddy/skills/<技能>  → ~/.agents/skills/<技能>
+```
+
+联接在 Windows 上是 junction，在 macOS 和 Linux 上是 symlink。`link` 模式依赖仓库目录：移动或删除仓库后，这些联接失效。`copy` 只有 1 个目标目录时直接写副本。不在仓库 `skills/` 内的来源始终使用 `copy` 布局。
+
+技能脚本可能经联接启动。此时 `process.argv[1]` 是联接路径，`import.meta.url` 是真实路径。入口判断必须对两边都取 `realpathSync` 后再比较，否则脚本不执行任何操作并返回 0。
 
 ---
 

@@ -1,0 +1,97 @@
+{
+  "node": "v24.19.0",
+  "os": "win32",
+  "runner": "6824296fee7bb49af6d3fdeee65c3688b115b3331b2109f8e63f9e600623c00e",
+  "index": "1db3f9407da468966dc12ede1235d101e2dcb02afe945696c234d69c6c8b400e",
+  "rev": "07e0698fe82ea6c2c5c195ea40cc5a21b355af96",
+  "inputs": [
+    [
+      "normal",
+      "",
+      true
+    ],
+    [
+      "no-editor",
+      ".page:has(textarea)>:not(.page-head)",
+      false
+    ],
+    [
+      "no-status",
+      ".page:has([aria-label=\"异常类型筛选\"])>:not(.page-head)",
+      false
+    ],
+    [
+      "no-items",
+      "main .suite-card,main article[data-skill]",
+      false
+    ],
+    [
+      "decoys",
+      "main article[data-suite],main article[data-skill]",
+      false
+    ],
+    [
+      "only-rows",
+      "main .suite-card",
+      true
+    ],
+    [
+      "only-cards",
+      "main article[data-skill]",
+      true
+    ],
+    [
+      "restored",
+      "",
+      true
+    ]
+  ],
+  "route": [
+    [
+      "技能仓库",
+      "技能仓库"
+    ],
+    [
+      "Global Instructions",
+      "Global Instructions"
+    ],
+    [
+      "技能仓库",
+      "技能仓库"
+    ],
+    [
+      "本机状态",
+      "本机状态与冲突精修中心"
+    ],
+    [
+      "技能仓库",
+      "技能仓库"
+    ]
+  ],
+  "records": [
+    {"round":1,"label":"normal","proofSHA256":"23d5962286c7a07b2a212a8cc74dc96fb2f7461909e9a5fe0c6ce48b06d23fd4","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,true]},
+    {"round":1,"label":"no-editor","proofSHA256":"bc56119be2b65baa323b686af3b0b2498825041eac866fbceb30fccd9244df4f","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[0,1],"status":[1,1],"health":true,"scores":[true,false,false,false]},
+    {"round":1,"label":"no-status","proofSHA256":"5e1995563ce8a6c3cff157f0c62b304b87a841512adfb58903acaf9e22dbe009","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[0,1],"health":false,"scores":[true,false,false,false]},
+    {"round":1,"label":"no-items","proofSHA256":"29092202ed894131c41952c881fe3229af7a735830348d328c5a89a1c3724328","original":"PASS","home":[[[0,9],[0,36],true,[0,4],[0,4],[0,1]],[[0,9],[0,36],true,[0,4],[0,4],[0,1]],[[0,9],[0,36],true,[0,4],[0,4],[0,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,false,false,false]},
+    {"round":1,"label":"decoys","proofSHA256":"17426db7997ab291cadd01eaebbc3195994a6012ef14fca26d85fb0ef3170efb","original":"PASS","home":[[[5,9],[0,36],true,[0,4],[4,4],[1,1]],[[5,9],[0,36],true,[0,4],[4,4],[1,1]],[[5,9],[0,36],true,[0,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,false,false]},
+    {"round":1,"label":"only-rows","proofSHA256":"3fa2c3309ea1b832e96f2408b4350584369d5db37b4b4893ec8561fa9f5d996f","original":"PASS","home":[[[0,9],[36,36],true,[0,4],[0,4],[0,1]],[[0,9],[36,36],true,[0,4],[0,4],[0,1]],[[0,9],[36,36],true,[0,4],[0,4],[0,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,false]},
+    {"round":1,"label":"only-cards","proofSHA256":"1a226c0e92e881d8c2a46d0a51d787d3b3bc482ef864bad43a38a0ab8244af33","original":"PASS","home":[[[9,9],[0,36],true,[4,4],[4,4],[1,1]],[[9,9],[0,36],true,[4,4],[4,4],[1,1]],[[9,9],[0,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,false]},
+    {"round":1,"label":"restored","proofSHA256":"269e9afb1ff9d77032b6a737838f4c2d9e0991120142931f91811330266b28e2","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,true]},
+    {"round":2,"label":"normal","proofSHA256":"2161e63205fdb5f69947a93a45e5a384ae4294e7d2cc2654b6ba3ab08cfe4152","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,true]},
+    {"round":2,"label":"no-editor","proofSHA256":"6a4f441f2b10ab7c1f1916c36f10fe1049b872e62d4d1a80140d75fd4349ebf4","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[0,1],"status":[1,1],"health":true,"scores":[true,false,false,false]},
+    {"round":2,"label":"no-status","proofSHA256":"f7ed84774f798b1ae27d6bf92b74b6a62db9d9e1c737c715e26394eb2a1f5153","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[0,1],"health":false,"scores":[true,false,false,false]},
+    {"round":2,"label":"no-items","proofSHA256":"6109d2f7fec9a39aef823a0be425bd1571f0302671302c312c67622349095b82","original":"PASS","home":[[[0,9],[0,36],true,[0,4],[0,4],[0,1]],[[0,9],[0,36],true,[0,4],[0,4],[0,1]],[[0,9],[0,36],true,[0,4],[0,4],[0,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,false,false,false]},
+    {"round":2,"label":"decoys","proofSHA256":"ead09e8a8f1062f63d0cec31703e00674bc069b2c6e40b591b607b0c04ddd13e","original":"PASS","home":[[[5,9],[0,36],true,[0,4],[4,4],[1,1]],[[5,9],[0,36],true,[0,4],[4,4],[1,1]],[[5,9],[0,36],true,[0,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,false,false]},
+    {"round":2,"label":"only-rows","proofSHA256":"fa2fb66e0bd6795ac961a4037b794080b0632a55a0a34d594ca290ec74d98cee","original":"PASS","home":[[[0,9],[36,36],true,[0,4],[0,4],[0,1]],[[0,9],[36,36],true,[0,4],[0,4],[0,1]],[[0,9],[36,36],true,[0,4],[0,4],[0,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,false]},
+    {"round":2,"label":"only-cards","proofSHA256":"c2e4b41cb58cee1afcc6ad6f4020c5f72d9b41ce1ae6227ace1cd5cdefb5d628","original":"PASS","home":[[[9,9],[0,36],true,[4,4],[4,4],[1,1]],[[9,9],[0,36],true,[4,4],[4,4],[1,1]],[[9,9],[0,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,false]},
+    {"round":2,"label":"restored","proofSHA256":"2cd2a010d436a91ad6df3ff0efb3d6bfea84c1b54eaa7f490a406e95809c95e3","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,true]},
+    {"round":3,"label":"normal","proofSHA256":"f2e2f45f274b9e8a4c7dc755d506e22eaae93a6cab48dd03b98ff2bfd31adf6f","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,true]},
+    {"round":3,"label":"no-editor","proofSHA256":"2d9613f92d1f1fbebe4cb063070c18af88ae58d9c38dbd9fefc92a355de708c4","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[0,1],"status":[1,1],"health":true,"scores":[true,false,false,false]},
+    {"round":3,"label":"no-status","proofSHA256":"f7c304c3693803d60e89a7b96766a1ac82aa32f33a96b28bd839928678d89889","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[0,1],"health":false,"scores":[true,false,false,false]},
+    {"round":3,"label":"no-items","proofSHA256":"ba2a4b559d4f2e6edf7b765627cde4f5861697e0bfc2034bb605f30830115de0","original":"PASS","home":[[[0,9],[0,36],true,[0,4],[0,4],[0,1]],[[0,9],[0,36],true,[0,4],[0,4],[0,1]],[[0,9],[0,36],true,[0,4],[0,4],[0,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,false,false,false]},
+    {"round":3,"label":"decoys","proofSHA256":"a4b40a1a5d89758fc097d37e593ac178e6111a4dba5bccf092f98f6a0a7193dc","original":"PASS","home":[[[5,9],[0,36],true,[0,4],[4,4],[1,1]],[[5,9],[0,36],true,[0,4],[4,4],[1,1]],[[5,9],[0,36],true,[0,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,false,false]},
+    {"round":3,"label":"only-rows","proofSHA256":"759d60fcc24159465b74ec6c1b0d77688d58cd2e762cea4ef3c3b50604e2fb57","original":"PASS","home":[[[0,9],[36,36],true,[0,4],[0,4],[0,1]],[[0,9],[36,36],true,[0,4],[0,4],[0,1]],[[0,9],[36,36],true,[0,4],[0,4],[0,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,false]},
+    {"round":3,"label":"only-cards","proofSHA256":"c5bfe0718844f6820d4b1f93fe0d67043f3758cf31786009f9186bd3338fd376","original":"PASS","home":[[[9,9],[0,36],true,[4,4],[4,4],[1,1]],[[9,9],[0,36],true,[4,4],[4,4],[1,1]],[[9,9],[0,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,false]},
+    {"round":3,"label":"restored","proofSHA256":"e62f6c2f5f6a875d412b5227acb0e1911130ab96cfff4c222213b1ba842f2ac4","original":"PASS","home":[[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]],[[9,9],[36,36],true,[4,4],[4,4],[1,1]]],"editor":[1,1],"status":[1,1],"health":true,"scores":[true,true,true,true]}
+  ]
+}

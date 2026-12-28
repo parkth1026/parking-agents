@@ -1,0 +1,25 @@
+{
+  "skill": "manage-skills",
+  "runs": [
+    {
+      "date": "2026-12-15T04:05:00+08:00",
+      "iteration_ref": "evals/manage-skills-workspace/iteration-1",
+      "gates": {
+        "with_skill": {
+          "pass_rate": 1,
+          "mean_ms": 38420.5,
+          "mean_tokens": 19640.0
+        },
+        "without_skill": {
+          "pass_rate": 0.25,
+          "mean_ms": 31210.0,
+          "mean_tokens": 15480.0
+        }
+      },
+      "vs_previous": null,
+      "bank_epoch": 1,
+      "current_best": true
+    }
+  ],
+  "current_best": "runs[0]"
+}
