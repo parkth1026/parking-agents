@@ -3,7 +3,7 @@
 // 惯例：check() 计数器 + 黑盒执行（spawnSync 跑脚本再比对输出/产物），退出码 0=全过/1=有失败；
 //       fixtures/ 放黄金输入（真实 HTML 快照 + gh api 响应回放），全部离线，不碰网络。
 // 断言 ↔ 验收条件（references/design.md AC-1..AC-10）映射见各测试节标题。
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -281,6 +281,102 @@ console.log("== T8/AC-9 serve.mjs 本地后端（loopback，离线） ==");
     check("路径注入被拒（不匹配即 404）", r11.status === 404);
   } finally {
     proc.kill();
+    await new Promise((r) => { proc.once("exit", r); setTimeout(r, 2000); });
+  }
+
+  // 回归测试：server.listen 必须使用配置解析后的 host（不得把 args.host=undefined 传给 listen 导致落到 ::）
+  const { createConnection } = await import("node:net");
+  const canConnect = (h, p) => new Promise((resolve) => {
+    const sock = createConnection({ host: h, port: p });
+    const done = (ok) => { sock.destroy(); resolve(ok); };
+    sock.setTimeout(1500, () => done(false));
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+  const startServeBind = async (tag, cfgObj, extraArgs = []) => {
+    const cfgPath = join(ROOT_WS, `serve-bind-${tag}.json`);
+    const pf = join(ROOT_WS, `serve-bind-${tag}.port`);
+    const outPath = join(ROOT_WS, `serve-bind-${tag}.out`);
+    writeFileSync(cfgPath, JSON.stringify(cfgObj));
+    rmSync(pf, { force: true });
+    rmSync(outPath, { force: true });
+    // 用文件句柄重定向 stdout（无管道，避免 Windows kill 子进程触发 libuv 退出断言）
+    const fd = openSync(outPath, "w");
+    const child = spawn(process.execPath, [join(SCRIPTS, "serve.mjs"), "--port", "0", "--portfile", pf, ...extraArgs], {
+      stdio: ["ignore", fd, "ignore"],
+      windowsHide: true,
+      env: { ...process.env, SKILL_ENV: cfgPath },
+    });
+    closeSync(fd);
+    const stop = async () => {
+      child.kill();
+      await new Promise((r) => {
+        if (child.exitCode !== null) return r();
+        child.once("exit", r);
+        setTimeout(r, 2000);
+      });
+    };
+    let ready;
+    try {
+      ready = await new Promise((resolve, reject) => {
+        const t0 = Date.now();
+        (function poll() {
+          try {
+            const p = Number(readFileSync(pf, "utf8").trim());
+            const out = readFileSync(outPath, "utf8");
+            const m = /^LISTENING port=(\d+) host=(\S+)/m.exec(out);
+            if (Number.isInteger(p) && p > 0 && m && Number(m[1]) === p) return resolve({ port: p, host: m[2], out });
+          } catch { /* 未就绪 */ }
+          if (Date.now() - t0 > 10000) reject(new Error(`serve-bind-${tag} 10s 未就绪`));
+          else setTimeout(poll, 80);
+        })();
+      });
+    } catch (e) {
+      await stop();
+      throw e;
+    }
+    return { ...ready, stop };
+  };
+  const hgetUrl = (url) => new Promise((resolve, reject) => {
+    const req = httpGet(url, { agent: false }, (res) => {
+      let body = "";
+      res.on("data", (c) => { body += c; });
+      res.on("end", () => resolve({ status: res.statusCode, text: body }));
+    });
+    req.on("error", reject);
+  });
+
+  // 场景 1：不传 --host 且隔离配置未设 host → 严格绑定 127.0.0.1（而非 :: 或 0.0.0.0）
+  const sDefault = await startServeBind("default", { workspace: T4 });
+  try {
+    check("未传 --host（隔离配置缺省 host）实际绑定地址严格为 127.0.0.1",
+      sDefault.host === "127.0.0.1" && sDefault.host !== "::" && sDefault.host !== "0.0.0.0");
+    const rDef = await hgetUrl(`http://127.0.0.1:${sDefault.port}/api/weeks`);
+    const v6Accepted = await canConnect("::1", sDefault.port);
+    check("缺省绑定仅接受 127.0.0.1 请求且拒绝 ::1（非双栈通配 ::）", rDef.status === 200 && !v6Accepted);
+  } finally {
+    await sDefault.stop();
+  }
+
+  // 场景 2：隔离配置显式指定 host: "::1" 且不传 --host → 按配置层绑定 ::1
+  const sCfgHost = await startServeBind("cfg-host", { workspace: T4, host: "::1" });
+  try {
+    check("配置文件指定 host: ::1（不传 --host）实际绑定地址为 ::1", sCfgHost.host === "::1");
+    const rV6 = await hgetUrl(`http://[::1]:${sCfgHost.port}/api/weeks`);
+    const v4Accepted = await canConnect("127.0.0.1", sCfgHost.port);
+    check("配置 host: ::1 仅在 ::1 提供服务且不在 127.0.0.1 监听", rV6.status === 200 && !v4Accepted);
+  } finally {
+    await sCfgHost.stop();
+  }
+
+  // 场景 3：隔离配置指定 host: "::1"，CLI 传 --host 127.0.0.1 → CLI 优先覆盖为 127.0.0.1
+  const sCliHost = await startServeBind("cli-override", { workspace: T4, host: "::1" }, ["--host", "127.0.0.1"]);
+  try {
+    check("CLI --host 127.0.0.1 覆盖配置文件 host: ::1", sCliHost.host === "127.0.0.1");
+    const rCli = await hgetUrl(`http://127.0.0.1:${sCliHost.port}/api/weeks`);
+    check("CLI 覆盖绑定后 127.0.0.1 可正常响应 /api/weeks", rCli.status === 200);
+  } finally {
+    await sCliHost.stop();
   }
 }
 

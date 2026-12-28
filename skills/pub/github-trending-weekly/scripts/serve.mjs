@@ -114,14 +114,16 @@ server.on("error", (e) => {
   if (e.code === "EADDRINUSE") fatal(`端口 ${port} 被占用，换一个: node serve.mjs --port 8789`);
   fatal(`服务器错误: ${e.message}`);
 });
-server.listen(port, args.host, () => {
-  const actual = server.address().port;
+server.listen(port, host, () => {
+  const addr = server.address();
+  const actual = addr.port;
   if (args.portfile) writeFileSync(args.portfile, String(actual));
-  console.log(`LISTENING port=${actual}`);
+  console.log(`LISTENING port=${actual} host=${addr.address}`);
   const lan = host === "0.0.0.0" ? Object.values(networkInterfaces()).flat()
     .filter((n) => n?.family === "IPv4" && !n.internal).map((n) => n.address) : [];
-  console.log(`GitHub Trending 周报后端  http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actual}`);
+  const displayHost = host === "0.0.0.0" ? "127.0.0.1" : (host.includes(":") ? `[${host}]` : host);
+  console.log(`GitHub Trending 周报后端  http://${displayHost}:${actual}`);
   for (const ip of lan) console.log(`  局域网访问  http://${ip}:${actual}/`);
   if (lan.length) console.log(`  提示: 局域网内其他设备打不开时，检查 Windows 防火墙对 TCP ${actual} 的入站放行`);
-  console.log(`  CLI/API    http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actual}/api/weeks`);
+  console.log(`  CLI/API    http://${displayHost}:${actual}/api/weeks`);
 });
