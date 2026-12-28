@@ -1,0 +1,7 @@
+interface:
+  display_name: "doc-phrasing"
+  short_description: "正式汇报与规划文档的共享措辞规范与静态门禁"
+  default_prompt: "Use $doc-phrasing to polish a formal document for external/executive audiences and run its static lint gate."
+
+policy:
+  allow_implicit_invocation: true
