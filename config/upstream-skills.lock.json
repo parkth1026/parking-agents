@@ -9,7 +9,7 @@
       "materializedLinks": [],
       "adapterVersion": 5,
       "generatorHash": "c8699b9bb257ceb8d5f751fd93a4c41484eeb2957e3006b0fca3c6c97f5c41b9",
-      "configHash": "cf56aa75e64d6c95de31bcbe024871421e2e6eef49ee69d096df20209825a819",
+      "configHash": "156797e76f417f2c061844d83d8e4341266a50c4ffe31a8ca9f456a39a8171e5",
       "files": {
         "skills/third-party/mattpocock-skills/UPSTREAM.md": "e068b37f81b3dea107e66e8bcf6466fba5d8860a24ee8a041a19ac3d056c0a91",
         "skills/third-party/mattpocock-skills/engineering/ask-matt/LICENSE": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
@@ -87,7 +87,7 @@
         "skills/third-party/mattpocock-skills/engineering/triage/SKILL.md": "917b0baf74be583e74f110857ed45df2766617f75c00baf61fd136d7af515edf",
         "skills/third-party/mattpocock-skills/engineering/triage/agents/openai.yaml": "2e683717720cf456d165d0bb1a68bb600d0b6a8ccb61841c172e50d26f95351c",
         "skills/third-party/mattpocock-skills/engineering/wayfinder/LICENSE": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "skills/third-party/mattpocock-skills/engineering/wayfinder/SKILL.md": "0c9fa96791aebf3b7d654cf35c6aadde97d81f57c17b07d13b27c14d9c46561f",
+        "skills/third-party/mattpocock-skills/engineering/wayfinder/SKILL.md": "1a664d11c907616d2f9bfbe355f6afcfe434f7b1a734d33dd3fe7081395d8024",
         "skills/third-party/mattpocock-skills/engineering/wayfinder/agents/openai.yaml": "88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073",
         "skills/third-party/mattpocock-skills/engineering/wizard/LICENSE": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
         "skills/third-party/mattpocock-skills/engineering/wizard/SKILL.md": "bdf31d48211ea559878f95a4f344aeabf8d85897488ba564382bab0b000daac1",

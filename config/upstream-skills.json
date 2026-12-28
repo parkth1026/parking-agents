@@ -66,11 +66,24 @@
           "from": "calls the Skill tool with `tdd` to build the ticket;",
           "to": "calls the Skill tool with `matt-tdd` to build the ticket;",
           "count": 1
+        },
+        {
+          "path": "skills/engineering/wayfinder/SKILL.md",
+          "from": "Use when knowledge outside the current working directory is required.",
+          "to": "Use when knowledge outside the current working directory is required.\n  - A temporary `research/<name>` branch or worktree is optional. Keep it local unless the repository requires a push for review.\n  - Follow repository policy to commit only the findings file to the default branch. Verify its contents there and link the ticket to that file. If the write or verification fails, keep the ticket open, preserve the research and report the blocker.\n  - After verification, remove any temporary worktree, then delete the temporary branch. Only clean up resources created for this ticket. If cleanup could discard other work, stop and report what remains.",
+          "count": 1
+        },
+        {
+          "path": "skills/engineering/wayfinder/SKILL.md",
+          "from": "5. **Fire the research subagents.** For each `research` ticket you just created, spin up a subagent with a fresh context window that calls the Skill tool with \"research\" to resolve it in parallel, capturing its findings on a throwaway `research/<name>` branch with a context pointer from the ticket. Push the branch but open no PR: it is never merged.",
+          "to": "5. **Fire the research subagents.** For each new `research` ticket, start a fresh subagent in parallel. Have it call the Skill tool with \"research\" and follow the [Research ticket rules](#ticket-types) through cleanup.",
+          "count": 1
         }
       ],
       "limitations": [
         "Only explicit include selections are published; other upstream content remains in the source archive.",
-        "tdd and teach install as matt-tdd and matt-teach so pstack-orca retains the unprefixed names."
+        "tdd and teach install as matt-tdd and matt-teach so pstack-orca retains the unprefixed names.",
+        "wayfinder/SKILL.md writes research findings back to the main branch and deletes temporary research/<name> branches or worktrees instead of keeping unmerged throwaway branches."
       ]
     },
     "ui-ux-pro-max-skill": {

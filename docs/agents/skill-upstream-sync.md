@@ -43,7 +43,7 @@
 
 | 来源 ID | 锁定版本（Tag / Commit） | 裁决层级 | 裁决理由（对照三判据与改造规则） | 核验凭据（依赖声明 / 许可证 / 远端存续与仓内体积） |
 |---|---|---|---|---|
-| `mattpocock-skills` | `v1.3.2` (`d1478fcb140d`) | **第 2 层：二开（保留副本）** | 命中判据 ① 与 ②，且启用第 1 档改造规则（2 项 `installNames` 将 `tdd`/`teach` 映射为 `matt-tdd`/`matt-teach`，2 条 `textPatches` 修补 `implement` 与 `implement-spec` 内部调用，按 `include` 精选 27 个技能） | `runtime` 依赖 3 处（`story-workflow` 12 技能、`aes-issue-worker` 3 技能、`aes-worktree-board` 1 技能），`test` 依赖 4 处（`test-third-party-deps.mjs`、`test-installed-entries.mjs`、`package.json`、`verify-skill-installer`）；MIT；`mattpocock/skills` 远端可达且 `upToDate: true`；共 471 KiB（发布 111 文件 / 快照 82 文件） |
+| `mattpocock-skills` | `v1.3.2` (`d1478fcb140d`) | **第 2 层：二开（保留副本）** | 命中判据 ① 与 ②，且启用第 1 档改造规则（2 项 `installNames` 将 `tdd`/`teach` 映射为 `matt-tdd`/`matt-teach`，4 条 `textPatches` 修补 `implement`、`implement-spec` 内部调用与 `wayfinder` 调研结果回写及临时分支清理规则，按 `include` 精选 27 个技能） | `runtime` 依赖 3 处（`story-workflow` 12 技能、`aes-issue-worker` 3 技能、`aes-worktree-board` 1 技能），`test` 依赖 4 处（`test-third-party-deps.mjs`、`test-installed-entries.mjs`、`package.json`、`verify-skill-installer`）；MIT；`mattpocock/skills` 远端可达且 `upToDate: true`；共 471 KiB（发布 111 文件 / 快照 82 文件） |
 | `ui-ux-pro-max-skill` | `v2.15.0` (`a38d04c3d5c2`) | **第 2 层：二开（保留副本）** | 启用第 1 档改造规则（1 条 `textPatches` 替换 11 处 Claude 插件专有路径前缀 + 1 条 `exclude` 剔除 `.coverage`）；补丁无法放弃也不宜提给上游（见下方专项裁决） | `runtime` 依赖 0 处，`test` 仅安装器通用巡检；MIT；`nextlevelbuilder/ui-ux-pro-max-skill` 远端可达且 `upToDate: true`；共 19,316 KiB（发布 7 技能 265 文件 / 快照 256 文件） |
 | `nuwa-skill` | `v2.0.2` (`1723347cb54b`) | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中，仅按 `paths` 选取根技能文件 | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`alchaincyf/nuwa-skill` 远端可达且 `upToDate: true`；迁出可释放 243 KiB（发布 17 文件 / 快照 16 文件） |
 | `diagram-design` | `c3865e1ff9fa`（无 tag） | **第 1 层：拉取** | 零补丁、零重命名；判据 ①②③ 均不命中（`aes-prototype/references/diagram.md` 仅记录移植出处，已在 `excluded` 排除运行时依赖） | `runtime` 依赖 0 处，`test` 仅 `verify-skill-installer` 通用枚举；MIT；`cathrynlavery/diagram-design` 远端可达（`remoteHead: 649625125295`）；迁出可释放 12,050 KiB（发布 341 文件 / 快照 340 文件） |
@@ -160,7 +160,7 @@ node scripts/verify-upstream-sync.mjs --mattpocock-skills-root '<ref-repos>/matt
 
 新增的未分类斜杠引用阻断更新。`reviewedSlashTokens` 记录为什么该词是外部能力、宿主指令或示例路径；列入表中不代表这个能力已在当前宿主可用。动态路径会列在报告里，不能用静态路径检查冒充实机验证。
 
-已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。当前 `mattpocock-skills`（修补 `implement` 与 `implement-spec` 对 `matt-tdd` 的调用）与 `ui-ux-pro-max-skill` 的 SKILL.md 用到补丁。
+已确认的特殊改动放在来源配置的 `textPatches`：指定源文件、原文、替换文和预期出现次数。上游改变该位置或删掉文件时立即报错，不静默跳过补丁。当前 `mattpocock-skills`（修补 `implement` 与 `implement-spec` 对 `matt-tdd` 的调用，以及 `wayfinder` 调研结果回写主分支后清理临时分支/worktree 的规则）与 `ui-ux-pro-max-skill` 的 SKILL.md 用到补丁。
 
 ## 支持边界
 
