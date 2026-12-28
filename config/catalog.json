@@ -187,7 +187,8 @@
         "concept-understanding-test",
         "shopping-deep-research",
         "ai-model-check",
-        "use-gemini"
+        "use-gemini",
+        "bot-secretary"
       ]
     }
   ],

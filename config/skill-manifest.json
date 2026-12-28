@@ -660,6 +660,13 @@
     "run-tests.mjs",
     "scripts/setup.mjs"
   ],
+  "skills/pub/bot-secretary": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "references/design.md",
+    "references/owner-canon.md",
+    "run-tests.mjs"
+  ],
   "skills/pub/clone-to-worktree": [
     "SKILL.md",
     "agents/openai.yaml",
