@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs, paths, prevWeekId, repoFileName, fatal } from "./lib/util.mjs";
 import { resolveWorkspace } from "./lib/config.mjs";
-import { validateWeek, validateHistory, crossCheckWeekHistory } from "./lib/validate.mjs";
+import { MAX_REPOS, validateWeek, validateHistory, crossCheckWeekHistory } from "./lib/validate.mjs";
 import { classification, analysisHash, basisMatches } from './lib/analysis.mjs';
 
 const args = parseArgs(process.argv.slice(2), {
@@ -24,7 +24,7 @@ const week = args.week ?? latestWeek(p);
 const weekFile = join(p.weeks, `${week}.json`);
 if (!existsSync(weekFile)) fatal(`周快照不存在: ${weekFile}`);
 const doc = JSON.parse(readFileSync(weekFile, "utf8"));
-const errs = validateWeek(doc, { expectedCount: doc.repos.length });
+const errs = validateWeek(doc, { expectedCount: MAX_REPOS, minCount: 1 });
 if (errs.length) { errs.forEach((e) => console.error(e)); fatal("周快照未通过校验，拒绝更新历史"); }
 
 const prevWeek = prevWeekId(week);

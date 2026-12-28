@@ -33,7 +33,7 @@ description: 每周采集 GitHub Trending（weekly 榜 top 20）生成可积累�
 node <S>/fetch-trending.mjs
 ```
 
-抓 `github.com/trending?since=weekly`，解析 20 个仓库（rank / 全名 / 描述 / 语言 / 总星 / 周增星），结构校验不过则拒绝写入。产出 `data/weeks/<YYYY-Www>.json`。失败常见原因：限流（稍后重试）、页面改版（读「维护」节）。
+抓 `github.com/trending?since=weekly`，解析至多 `--top`（默认 20）个仓库（rank / 全名 / 描述 / 语言 / 总星 / 周增星）；条数在 `[min(10, top), top]` 内全量收录（适配 GitHub 短榜周），低于下限或结构校验不过则拒绝写入。产出 `data/weeks/<YYYY-Www>.json`。失败常见原因：限流（稍后重试）、页面改版（读「维护」节）。
 
 ### Step 2 富化仓库详情
 
@@ -63,7 +63,7 @@ node <S>/validate-week.mjs --full
 
 ### Step 5 写本周分析（LLM 环节）
 
-读 `data/weeks/<YYYY-Www>.json`，按 `references/analysis-guide.md` 为全部 20 仓写定位、为什么爆、可信度、生态位四字段及受控 nicheTags，并记录完整分类依据。完成标志是每仓有可核查证据且事实与推断分明。缺分析仍能出报告；例行周报和 stale 刷新必须完成此步。
+读 `data/weeks/<YYYY-Www>.json`，按 `references/analysis-guide.md` 为当周全部上榜仓库写定位、为什么爆、可信度、生态位四字段及受控 nicheTags，并记录完整分类依据。完成标志是每仓有可核查证据且事实与推断分明。缺分析仍能出报告；例行周报和 stale 刷新必须完成此步。
 
 写完先跑格式层 lint，绿了才进 Step 6：
 
@@ -123,7 +123,7 @@ workspace 与 port/host 同走「配置」（CLI > 环境层 > 缺省）。
 
 ## 常见失败与处理
 
-- **fetch 报"页面不含 Box-row"或条数不符**：先用浏览器/curl 确认页面结构；若 GitHub 改版，更新 `scripts/lib/parse-html.mjs` 的正则并重新固化 `fixtures/trending-weekly.html`，跑 `node run-tests.mjs` 回归。
+- **fetch 报"页面不含 Box-row"或条数少于下限**：先用浏览器/curl 确认页面结构；若 GitHub 改版，更新 `scripts/lib/parse-html.mjs` 的正则并重新固化 `fixtures/trending-weekly.html`，跑 `node run-tests.mjs` 回归。
 - **enrich exit 3（熔断）**：限流或连续整仓失败，周快照未动。`gh api rate_limit` 查配额，等待恢复后重跑 Step 2；不要跳过熔断带病出报。
 - **validate --full 报历史不一致**：不要手改 JSON，重跑 Step 3（幂等）后再校验。
 - **脚本报「未指定 workspace」**：CLI 与配置层都没给。按报错里的三步引导建 `~/.config/parking-agents/github-trending-weekly.json`，或本次传 `--workspace <dir>`；不要依赖当前目录。

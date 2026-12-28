@@ -10,8 +10,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isoWeekId, parseArgs, paths, fatal } from "./lib/util.mjs";
 import { resolveWorkspace } from "./lib/config.mjs";
-import { parseTrending } from "./lib/parse-html.mjs";
-import { validateWeek } from "./lib/validate.mjs";
+import { DEFAULT_MIN_COUNT, parseTrending } from "./lib/parse-html.mjs";
+import { MAX_REPOS, validateWeek } from "./lib/validate.mjs";
 
 const args = parseArgs(process.argv.slice(2), {
   workspace: {},
@@ -24,7 +24,7 @@ const args = parseArgs(process.argv.slice(2), {
 });
 
 const top = Number(args.top);
-if (!Number.isInteger(top) || top < 1 || top > 25) fatal(`--top 取值非法: ${args.top}`);
+if (!Number.isInteger(top) || top < 1 || top > MAX_REPOS) fatal(`--top 取值非法: ${args.top}`);
 const source = args.source ?? (args.html ? "offline" : "live");
 if (!["live", "offline", "wayback"].includes(source)) fatal(`--source 非法: ${source}（live | offline | wayback）`);
 const capturedAt = args["captured-at"] ?? new Date().toISOString();
@@ -46,9 +46,10 @@ async function getHtml() {
 
 const html = await getHtml();
 
+const minCount = Math.min(DEFAULT_MIN_COUNT, top);
 let repos;
 try {
-  repos = parseTrending(html, top);
+  repos = parseTrending(html, top, minCount);
 } catch (e) {
   fatal(`解析失败: ${e.message}`);
 }
@@ -62,7 +63,7 @@ const doc = {
   since: args.since,
   repos,
 };
-const errs = validateWeek(doc, { expectedCount: top });
+const errs = validateWeek(doc, { expectedCount: top, minCount });
 if (errs.length) {
   errs.forEach((e) => console.error(`校验失败: ${e}`));
   fatal("周快照未通过结构校验，已拒绝写入");

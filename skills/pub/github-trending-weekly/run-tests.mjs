@@ -8,6 +8,8 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseTrending, ParseError } from "./scripts/lib/parse-html.mjs";
+import { validateWeek } from "./scripts/lib/validate.mjs";
 
 const SKILL_DIR = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = join(SKILL_DIR, "scripts");
@@ -56,15 +58,38 @@ const T1 = mkws("t1");
   check("无 language 仓库为 null", mcp?.language === null);
 }
 
-console.log("== T2/AC-2 页面结构异常必须拒绝 ==");
+console.log("== T2/AC-2 页面结构异常必须拒绝（短榜放行、残缺拦截、--top 夹紧）==");
 {
   const html = readFileSync(join(FIXTURES, "trending-weekly.html"), "utf8");
   const ws = mkws("t2");
+  // 2026-11 起 GitHub weekly 榜常只有 13–19 行：19 块视为真实短榜，全量收录
   const fewer = html.replace(/<article class="Box-row"[\s\S]*?<\/article>/, "");
   writeFileSync(join(ws, "fewer.html"), fewer);
   const r1 = run("fetch-trending.mjs", ["--workspace", ws, "--html", join(ws, "fewer.html"), "--week", "2026-W36"]);
-  check("条数 19≠20 → exit 1 且 stderr 指明", r1.status === 1 && /19/.test(r1.err) && /期望/.test(r1.err));
-  check("条数异常时不写数据文件", !existsSync(join(ws, "data", "weeks", "2026-W36.json")));
+  check("19 块（GitHub 短榜）→ exit 0 且全量收录", r1.status === 0 && readWeek(ws, "2026-W36").repos.length === 19);
+
+  let removed = 0;
+  const broken = html.replace(/<article class="Box-row"[\s\S]*?<\/article>/g, (m) => (removed++ < 12 ? "" : m));
+  writeFileSync(join(ws, "broken.html"), broken);
+  const r1b = run("fetch-trending.mjs", ["--workspace", ws, "--html", join(ws, "broken.html"), "--week", "2026-W35"]);
+  check("8 块 < 下限 10 → exit 1 且 stderr 指明条数与下限", r1b.status === 1 && /8/.test(r1b.err) && /下限\s*10/.test(r1b.err));
+  check("条数异常时不写数据文件", !existsSync(join(ws, "data", "weeks", "2026-W35.json")));
+
+  // expectedCount < 10（如 --top 5）：下限夹紧到 min(10, 5) = 5
+  const rTop5Ok = run("fetch-trending.mjs", ["--workspace", ws, "--html", join(ws, "broken.html"), "--week", "2026-W34", "--top", "5"]);
+  check("--top 5 遇到 8 块 → 下限夹紧为 5，exit 0 且取前 5 条", rTop5Ok.status === 0 && readWeek(ws, "2026-W34").repos.length === 5);
+  check("parseTrending(8 块, 5) → 直接调用返回 5 条", parseTrending(broken, 5).length === 5);
+
+  let removed16 = 0;
+  const fourBlocks = html.replace(/<article class="Box-row"[\s\S]*?<\/article>/g, (m) => (removed16++ < 16 ? "" : m));
+  writeFileSync(join(ws, "four.html"), fourBlocks);
+  const rTop5Fail = run("fetch-trending.mjs", ["--workspace", ws, "--html", join(ws, "four.html"), "--week", "2026-W33", "--top", "5"]);
+  check("--top 5 遇到 4 块 → exit 1 且 stderr 指明下限 5", rTop5Fail.status === 1 && /4/.test(rTop5Fail.err) && /下限\s*5/.test(rTop5Fail.err));
+  check("--top 5 拦截时不写数据文件", !existsSync(join(ws, "data", "weeks", "2026-W33.json")));
+  let top5Threw = false;
+  try { parseTrending(fourBlocks, 5); }
+  catch (e) { top5Threw = e instanceof ParseError && /4/.test(e.message) && /下限\s*5/.test(e.message); }
+  check("parseTrending(4 块, 5) → 抛出含下限 5 的 ParseError", top5Threw);
 
   // 精确定位第一个 stargazers 链接内的数字，避免误伤文章外的同串
   const badNum = html.replace(/(\/tt-a1i\/archify\/stargazers"[^>]*>\s*(?:<svg[\s\S]*?<\/svg>)\s*)41,614/, "$1N/A");
@@ -151,6 +176,28 @@ console.log("== T5/AC-5 validate-week 门禁 ==");
   const v3base = run("validate-week.mjs", ["--workspace", bad3, "--week", "2026-W36"]);
   const v3full = run("validate-week.mjs", ["--workspace", bad3, "--week", "2026-W36", "--full"]);
   check("缺 entry_status：基础模式过、--full 拒绝并点名", v3base.status === 0 && v3full.status === 1 && v3full.err.includes("entry_status"));
+
+  // validateWeek 下界与空数组单测 + CLI 联动
+  const emptyDoc = mkWeek("2026-W36", []);
+  const emptyErrs = validateWeek(emptyDoc);
+  check("validateWeek 拒绝空数组 repos: []", emptyErrs.length > 0 && emptyErrs.some((e) => /0/.test(e) && /下限\s*1/.test(e)));
+
+  const badEmpty = mkws("t5d");
+  writeWeek(badEmpty, emptyDoc);
+  const vEmpty = run("validate-week.mjs", ["--workspace", badEmpty, "--week", "2026-W36"]);
+  check("validate-week CLI 拒绝空数组 repos: [] → exit 1", vEmpty.status === 1 && /下限\s*1/.test(vEmpty.err));
+
+  const eightRepos = Array.from({ length: 8 }, (_, i) => mkRepo(i + 1, `org/repo-${i + 1}`, 100 + i, 10 + i));
+  const belowMinErrs = validateWeek(mkWeek("2026-W36", eightRepos), { expectedCount: 20, minCount: 10 });
+  check("validateWeek 拒绝低于显式 minCount（8 < 10）", belowMinErrs.length > 0 && belowMinErrs.some((e) => /8/.test(e) && /下限\s*10/.test(e)));
+
+  const fiveRepos = eightRepos.slice(0, 5);
+  const fourRepos = eightRepos.slice(0, 4);
+  check("validateWeek 下限夹紧：expectedCount=5, minCount=10 时 5 条通过", validateWeek(mkWeek("2026-W36", fiveRepos), { expectedCount: 5, minCount: 10 }).length === 0);
+  const clampedErrs = validateWeek(mkWeek("2026-W36", fourRepos), { expectedCount: 5, minCount: 10 });
+  check("validateWeek 下限夹紧：expectedCount=5, minCount=10 时 4 条拒绝", clampedErrs.length > 0 && clampedErrs.some((e) => /4/.test(e) && /下限\s*5/.test(e)));
+  const overMaxErrs = validateWeek(mkWeek("2026-W36", eightRepos), { expectedCount: 5, minCount: 1 });
+  check("validateWeek 拒绝超过 expectedCount（8 > 5）", overMaxErrs.length > 0 && overMaxErrs.some((e) => /8/.test(e) && /上限\s*5/.test(e)));
 }
 
 console.log("== T6/AC-6,AC-7 build-report 产物 ==");

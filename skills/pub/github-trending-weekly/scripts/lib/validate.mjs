@@ -5,7 +5,9 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T/;
 
 function isInt(n) { return Number.isInteger(n); }
 
-export function validateWeek(doc, { expectedCount = 20 } = {}) {
+export const MAX_REPOS = 25;
+
+export function validateWeek(doc, { expectedCount = 20, minCount = 1 } = {}) {
   const errs = [];
   const where = (i) => (i === undefined ? "" : `repos[${i}] `);
   if (doc?.schema !== "trending-week/1") errs.push(`schema 必须是 "trending-week/1"，实际 ${JSON.stringify(doc?.schema)}`);
@@ -14,7 +16,16 @@ export function validateWeek(doc, { expectedCount = 20 } = {}) {
   if (doc?.staleAt !== undefined && (typeof doc.staleAt !== 'string' || !Number.isFinite(Date.parse(doc.staleAt)))) errs.push('staleAt 必须是 ISO 时间');
   if (doc?.staleReason !== undefined && typeof doc.staleReason !== 'string') errs.push('staleReason 必须是字符串');
   if (!Array.isArray(doc?.repos)) { errs.push("repos 不是数组"); return errs; }
-  if (doc.repos.length !== expectedCount) errs.push(`repos 条数 ${doc.repos.length} ≠ ${expectedCount}`);
+  if (!Number.isInteger(expectedCount) || expectedCount < 1) {
+    errs.push(`expectedCount 必须是正整数: ${expectedCount}`);
+  } else if (!Number.isInteger(minCount) || minCount < 1) {
+    errs.push(`minCount 必须是正整数: ${minCount}`);
+  } else {
+    // expectedCount 为 Top-N 上限；minCount 为下限（夹紧到 <= expectedCount，绝不允许空数组静默通过）
+    const effectiveMin = Math.min(minCount, expectedCount);
+    if (doc.repos.length < effectiveMin) errs.push(`repos 条数 ${doc.repos.length} 少于下限 ${effectiveMin}`);
+    else if (doc.repos.length > expectedCount) errs.push(`repos 条数 ${doc.repos.length} 超过上限 ${expectedCount}`);
+  }
 
   doc.repos.forEach((r, i) => {
     const w = where(i);

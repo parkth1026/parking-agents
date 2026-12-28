@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs, paths, repoFileName, fatal } from "./lib/util.mjs";
 import { resolveWorkspace } from "./lib/config.mjs";
-import { validateWeek, validateHistory, crossCheckWeekHistory } from "./lib/validate.mjs";
+import { MAX_REPOS, validateWeek, validateHistory, crossCheckWeekHistory } from "./lib/validate.mjs";
 
 const args = parseArgs(process.argv.slice(2), {
   workspace: {},
@@ -26,8 +26,8 @@ let totalErrs = 0;
 for (const id of ids) {
   const weekFile = join(p.weeks, `${id}.json`);
   const doc = JSON.parse(readFileSync(weekFile, "utf8"));
-  const errs = validateWeek(doc, { expectedCount: doc.repos.length });
-  if (args.full) {
+  const errs = validateWeek(doc, { expectedCount: MAX_REPOS, minCount: 1 });
+  if (args.full && Array.isArray(doc?.repos)) {
     for (const repo of doc.repos) {
       const hf = join(p.repos, repoFileName(repo.full_name));
       if (!existsSync(hf)) { errs.push(`${repo.full_name} 缺历史文件 ${hf}`); continue; }

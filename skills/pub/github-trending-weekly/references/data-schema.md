@@ -11,7 +11,7 @@
   "captured_at": "2026-09-02T03:00:00.000Z",
   "source": "live",                   // live | offline | wayback（Wayback 快照回填导入，captured_at 为真实存档时刻）
   "since": "weekly",
-  "repos": [ /* 恰好 20 条 */ ]
+  "repos": [ /* 至少 1 条且不超过上限；默认抓取区间 10..20（短榜全量收录，--top 1..25 时下限夹紧为 min(10, top)） */ ]
 }
 ```
 
@@ -19,7 +19,7 @@ repo 条目（`*` = enrich 阶段新增，`†` = update-history 阶段新增）
 
 | 字段 | 类型 | 约束 |
 | --- | --- | --- |
-| rank | int | 1..20 连续不重复 |
+| rank | int | 1..repos.length 连续不重复（默认抓取区间 10..20；独立校验允许 1..25，禁止空数组） |
 | full_name | string | `owner/repo`，字符集 `[A-Za-z0-9_.-]` |
 | url | string | `https://github.com/<full_name>` |
 | description | string | 页面为空时可为 ""（API 有值则覆盖） |
@@ -37,6 +37,8 @@ repo 条目（`*` = enrich 阶段新增，`†` = update-history 阶段新增）
 | readme_excerpt* | string | README 前 2500 字符，失败为 "" |
 | entry_status† | "new" \| "recurring" \| "returning" | new=首次上榜；recurring=上一日历周也在榜；returning=上过榜但上一日历周不在 |
 | stars_prev† / stars_delta† | int | 依据历史最近一次快照算的环比；new 仓库无此二字段 |
+
+条数与下界校验口径（`validateWeek(doc, { expectedCount = 20, minCount = 1 })`）：有效下限按 `Math.min(minCount, expectedCount)` 夹紧，禁止空数组 `repos: []` 静默通过。`fetch-trending.mjs` 抓取时传入 `{ expectedCount: top, minCount: Math.min(10, top) }`（默认 `[10, 20]`）；`validate-week.mjs` / `enrich-repos.mjs` / `update-history.mjs` 等独立校验与后处理脚本按 `{ expectedCount: 25, minCount: 1 }` 校验（兼容 `--top 1..25` 与短榜周，同时拦住空数组与超限数据）。
 
 ## 仓库历史 `data/repos/<owner>__<repo>.json`
 
