@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | AC-1 | 运行 `quick-validate.mjs` 校验本技能目录，返回退出码 0 且 0 warning；frontmatter 合规、`触发模式：语境触发` 声明一致，无断链、无双语伪术语告警、无本机绝对路径与公开树脱敏命中 | script |
 | AC-2 | 运行 `node run-tests.mjs` 返回退出码 0；验证目录严格仅含 5 个规定文件（零多余脚本/模板/README）、`SKILL.md` ≤ 120 行、`agents/openai.yaml` 与 `references/design.md` 结构完整、`SKILL.md` 正文零私有宿主工具名 | script |
-| AC-3 | 核心契约与防假绿检验：`run-tests.mjs` 覆盖唯一硬禁区（绝不亲自改代码/配置/跑流程脚本）、4 大职责（三层渐进披露与分级可视化、四象限分诊与禁凭空提问及禁换壳重推、原生派工与 Default-FAIL 实测事实/执行者宣称分离及四态裁决与首次+最多 2 轮熔断、呈报前四步预审）与 `owner-canon.md` 5 条单源判据；6 组防假绿突变反例全部真实拦截 | script |
+| AC-3 | 核心契约与防假绿检验：`run-tests.mjs` 覆盖唯一硬禁区（绝不亲自改代码/配置/跑流程脚本）、4 大职责（三层渐进披露与分级可视化、四象限分诊与禁凭空提问及部分答复先派已定/同轮重发剩余卡片与禁换壳重推、原生派工与等待说明三项/目标变更同步改写事项描述与 `Done means`/完成首句、Default-FAIL 实测事实/执行者宣称分离及巡检按基线耗时诊断疑似卡死与 `working` 视作宣称、四态裁决与首次+最多 2 轮熔断、呈报前四步预审）与 `owner-canon.md` 6 条单源判据；13 组防假绿突变反例全部真实拦截 | script |
 | AC-4 | 认知负荷与常驻分层边界：`SKILL.md` 控制在 120 行以内只放常驻核心原则，真实跨项目主人判据按需下沉 `references/owner-canon.md`，设计取舍与迭代记录归 `references/design.md`，零跨文件大段复述 | script |
 | AC-5 | 根因修复与复发熔断边界：同因失败坚持「首次执行 + 最多 2 轮自修」熔断升级主人，同类缺陷复发 ≥2 次推动固化进目标仓库测试/门禁而非堆砌提示词禁令 | script |
 | AC-6 | 真实控制面场景实测：在真实 Bot 会话中完成轻量/复杂可视化对比、标准 `Needs you` 决策面板提问、原生派工与 Default-FAIL 硬证据四态验收、呈报前四步预审 | manual |
@@ -49,3 +49,4 @@
 | --- | --- | --- | --- |
 | 2026-12-28 | v1 合并瘦身定版：按主人极简收口裁决，合并原 `bot-owner-comms` 与 `project-lead-bot` 为单源 5 文件技能 `bot-secretary`（`SKILL.md`、`references/owner-canon.md`、`references/design.md`、`agents/openai.yaml`、`run-tests.mjs`），弃用重型钩子/脚本，确立唯一硬禁区、4 大职责与 5 条跨项目主人判据单源 | `quick-validate.mjs` PASS（exit 0，0 warning，语境触发声明一致，知识底座 2/2 卡片 AC 已写明）；`node run-tests.mjs` 7/7 通过（exit 0，含 6 组突变反例）；`SKILL.md` 61 行（≤120 行） | `AC-6` 真实多 Bot 运行周期实测 |
 | 2026-12-28 | 沉淀原生 `Needs you` 卡片收口与下一步提示协议（4 条硬约束：正文极简明细进附件、强制走原生卡片禁正文手写纯文本选项、卡片只提下一步候选动作禁占位结束项并与职责 4 实质退出分支解耦、跳过/取消卡片即彻底结束保持 `NO_REPLY` 静默），修订职责 2「面板与正文齐备」旧措辞并新增 `references/owner-canon.md` 条目 #6，同步扩展 `run-tests.mjs` 结构与突变防假绿回归 | `quick-validate.mjs` PASS（exit 0，0 warning）；`node run-tests.mjs` 7/7 通过（exit 0，含 9 组突变反例）；`SKILL.md` 66 行（≤120 行），严格 5 文件白名单 | `AC-6` 真实多 Bot 原生卡片收口与静默终局周期实测 |
+| 2026-12-29 | 落地 `/reflect` 护栏强化 4 条最小修订（A1–A4）：职责 2「答复纪律」补入部分答复先派已定并同轮重发剩余 `Needs you` 卡片及依赖写明等待说明；职责 3 补入等待说明固定三项、拍板变更目标同步改写事项描述与 `Done means` 及完成首句规范；职责 3「独立验收」补入巡检按基线耗时诊断疑似卡死并将 `working` 视为执行者宣称；同步补齐 `run-tests.mjs` 契约断言与 4 组 A1–A4 突变反例 | `quick-validate.mjs` PASS（exit 0，0 warning）；`node run-tests.mjs` 7/7 通过（exit 0，含 13 组突变反例）；`SKILL.md` 67 行（≤120 行），严格 5 文件白名单 | `AC-6` 真实多 Bot 部分答复、等待同步与巡检卡死诊断周期实测 |

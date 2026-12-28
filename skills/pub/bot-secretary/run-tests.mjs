@@ -189,14 +189,43 @@ function validateContracts({ skillRaw, canonRaw }) {
   if (!/跳过或取消/.test(d2) || !/NO_REPLY/.test(d2) || !/不再追问或补发/.test(d2)) {
     problems.push("职责 2 缺少「跳过或取消卡片即彻底结束并保持静默（NO_REPLY）、不再追问或补发」隐式终局条款");
   }
+  if (
+    !/仅覆盖部分问题/.test(d2) ||
+    !/先派发已定部分/.test(d2) ||
+    !/剩余未答问题重发为\s*`?Needs you`?\s*卡片/.test(d2) ||
+    !/依赖当前派发结果[\s\S]*等待说明中写明该依赖/.test(d2)
+  ) {
+    problems.push("职责 2 答复纪律缺少部分答复处理（先派发已定部分、同轮重发剩余 Needs you 卡片、依赖结果写明等待说明）");
+  }
 
-  // 职责 3：原生派工 + scratch 隔离 + Default-FAIL + Observed Fact vs Worker Claim + 四态裁决 + 2 轮熔断
+  // 职责 3：原生派工 + scratch 隔离 + 等待说明与目标同步 + Default-FAIL + Observed Fact vs Worker Claim + 巡检卡死诊断 + 四态裁决 + 2 轮熔断
   const d3 = getSection(h2, /职责\s*3/);
   if (!/原生派工/.test(d3) || !/<botHome>\/scratch\//.test(d3) || !/只读覆写/.test(d3) || !/到期日/.test(d3)) {
     problems.push("职责 3 缺少原生派工、<botHome>/scratch/ 隔离或只读覆写/到期日冻结预检");
   }
+  if (
+    !/等待说明固定写明三项/.test(d3) ||
+    !/当前步骤与开始时间/.test(d3) ||
+    !/预计完成时间/.test(d3) ||
+    !/主人此刻是否需要操作/.test(d3)
+  ) {
+    problems.push("职责 3 缺少等待说明三项要素（当前步骤与开始时间、预计完成时间、主人此刻是否需要操作）");
+  }
+  if (
+    !/拍板改变目标[\s\S]*同一次状态更新[\s\S]*事项描述[\s\S]*Done means/.test(d3) ||
+    !/置为完成时首句写清完成了什么、还有什么未完成/.test(d3)
+  ) {
+    problems.push("职责 3 缺少目标变更同步改写事项描述与 Done means 或置为完成首句条款");
+  }
   if (!/Default-FAIL/.test(d3) || !/Observed Fact/.test(d3) || !/Worker Claim/.test(d3)) {
     problems.push("职责 3 缺少 Default-FAIL 或 Observed Fact / Worker Claim 区分");
+  }
+  if (
+    !/巡检核对当前命令、已运行时间与正常基线耗时/.test(d3) ||
+    !/超出正常基线即按疑似卡死诊断/.test(d3) ||
+    !/`?working`?\s*状态只作执行者宣称处理/.test(d3)
+  ) {
+    problems.push("职责 3 独立验收缺少巡检基线耗时诊断疑似卡死及 working 状态只作执行者宣称条款");
   }
   if (!/通过/.test(d3) || !/打回/.test(d3) || !/证据不足/.test(d3) || !/待主人判断/.test(d3)) {
     problems.push("职责 3 缺少四态裁决（通过 / 打回 / 证据不足 / 待主人判断）");
@@ -323,7 +352,7 @@ check("相对链接完整且无占位符、本机路径与扫描根路径", hygi
 const baseDocs = { skillRaw, canonRaw };
 check("核心 4 职责、唯一硬禁区、零私有工具名与 owner-canon 单源契约", validateContracts(baseDocs));
 
-// 7. 防假绿突变反例自检（9 组破坏必须真实报错）
+// 7. 防假绿突变反例自检（13 组破坏必须真实报错）
 const mutations = [
   {
     name: "删弱不改代码硬禁区",
@@ -374,6 +403,44 @@ const mutations = [
       canonRaw: baseDocs.canonRaw.replace(/##\s*6\.[\s\S]*$/, ""),
     },
   },
+  {
+    name: "删弱职责 2 部分答复先派已定并同轮重发剩余卡片条款（A1）",
+    patch: {
+      ...baseDocs,
+      skillRaw: baseDocs.skillRaw.replace(
+        "先派发已定部分，并在同一轮将剩余未答问题重发为 `Needs you` 卡片",
+        "等待全部问题回复后再统一派发",
+      ),
+    },
+  },
+  {
+    name: "删弱职责 3 等待说明固定三项要素条款（A2）",
+    patch: {
+      ...baseDocs,
+      skillRaw: baseDocs.skillRaw.replace(
+        "当前步骤与开始时间、预计完成时间、主人此刻是否需要操作",
+        "简述当前进展即可",
+      ),
+    },
+  },
+  {
+    name: "删弱职责 3 目标变更同步改写事项描述与 Done means 及完成首句条款（A3）",
+    patch: {
+      ...baseDocs,
+      skillRaw: baseDocs.skillRaw
+        .replace("同步改写事项描述与 `Done means`", "保留原描述后续再补")
+        .replace("置为完成时首句写清完成了什么、还有什么未完成", "置为完成时简要回复已完成"),
+    },
+  },
+  {
+    name: "删弱职责 3 巡检基线耗时卡死诊断与 working 状态视为宣称条款（A4）",
+    patch: {
+      ...baseDocs,
+      skillRaw: baseDocs.skillRaw
+        .replace("超出正常基线即按疑似卡死诊断", "只要进程还在就继续等待")
+        .replace("`working` 状态只作执行者宣称处理", "`working` 状态即视为正常运行"),
+    },
+  },
 ];
 const mutationErrors = [];
 for (const m of mutations) {
@@ -381,7 +448,7 @@ for (const m of mutations) {
     mutationErrors.push(`突变反例未被拦截（假绿风险）: ${m.name}`);
   }
 }
-check("防假绿突变反例自检（9 组核心条款破坏均真实拦截）", mutationErrors);
+check(`防假绿突变反例自检（${mutations.length} 组核心条款破坏均真实拦截）`, mutationErrors);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);
