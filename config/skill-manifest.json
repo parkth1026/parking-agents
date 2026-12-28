@@ -928,6 +928,14 @@
     "references/design.md",
     "run-tests.mjs"
   ],
+  "skills/pub/use-gemini": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "references/adapters.md",
+    "references/design.md",
+    "references/gemini-ui.md",
+    "run-tests.mjs"
+  ],
   "skills/pub/use-gpt-pro": [
     "SKILL.md",
     "agents/openai.yaml",

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// 只检查结构契约；协议效果由 references/design.md 的 AC-live-smoke 实机验收。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +39,6 @@ const docs = files.filter((file) => file.endsWith(".md"));
 const skill = text.get("SKILL.md");
 const frontmatter = skill.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? "";
 
-// 只支持本技能用到的 YAML 子集：顶层标量，以及一层缩进的映射。
 function parseScalar(raw) {
   const quoted = raw.match(/^(["'])(.*?)\1(?:\s+#.*)?$/);
   if (quoted) return quoted[2];
@@ -99,12 +97,16 @@ function hasAcTable(section) {
   const rows = section.split(/\r?\n/).map(cells);
   return rows.some((header, i) => {
     const separator = rows[i + 1];
-    if (!header.length || isAcRow(header) || separator?.length !== header.length) return false;
+    if (header.length < 2 || isAcRow(header) || separator?.length !== header.length) return false;
     if (!separator.every((cell) => /^:?-+:?$/.test(cell))) return false;
+    let acCount = 0;
     for (let j = i + 2; rows[j]?.length; j++) {
-      if (isAcRow(rows[j])) return true;
+      const row = rows[j];
+      if (!isAcRow(row)) continue;
+      if (row.length !== header.length || !filled(row[1])) return false;
+      acCount++;
     }
-    return false;
+    return acCount > 0;
   });
 }
 
@@ -126,7 +128,6 @@ for (const doc of docs) {
     .map((match) => (match[1] ?? match[2]).split("#")[0])
     .filter((target) => target && !/^[a-z][a-z0-9+.-]*:/i.test(target))
     .map((target) => resolve(ROOT, dirname(doc), decodeURIComponent(target)));
-  // 行内路径：带 ./ 或 ../ 的相对当前文档，其余相对技能根目录。
   const inlinePaths = [...body.matchAll(/`((?:\.{1,2}|references|scripts|assets|agents)\/[^`\s]+)`/g)]
     .map((match) => match[1].split("#")[0])
     .map((target) => resolve(ROOT, target.startsWith(".") ? dirname(doc) : "", target));
@@ -144,18 +145,20 @@ for (const file of reachable) {
 }
 check("无孤儿文件", files.filter((file) => !reachable.has(file)));
 
-// 与 quick-validate.mjs 一致：只识别方括号模板占位，不拦正文提及。
 const placeholder = /\[\s*(?:TODO|TBD|FIXME)\s*[:\]]/i;
 check("无未完成占位标记", files.filter((file) => placeholder.test(text.get(file))));
 
 const samples = docs.flatMap((doc) =>
-  [...text.get(doc).matchAll(/```jsonl\r?\n([\s\S]*?)```/g)].flatMap((match) => match[1].trim().split(/\r?\n/)),
+  [...text.get(doc).replace(/<!--[\s\S]*?-->/g, "").matchAll(/```jsonl\r?\n([\s\S]*?)```/g)].flatMap((match) =>
+    match[1].trim().split(/\r?\n/),
+  ),
 );
 const badSamples = samples.flatMap((line, index) => {
   try {
     const row = JSON.parse(line);
     const valid =
-      !Number.isNaN(Date.parse(row?.ts)) &&
+      typeof row?.ts === "string" &&
+      !Number.isNaN(Date.parse(row.ts)) &&
       ["main", "gemini"].includes(row.role) &&
       typeof row.text === "string" &&
       row.text !== "";
@@ -165,6 +168,16 @@ const badSamples = samples.flatMap((line, index) => {
   }
 });
 check("JSONL 样例可解析", [...unless(samples.length > 0, "没有 JSONL 样例"), ...badSamples]);
+
+const scanRoot =
+  /(?:\.agents|\.claude|\.codex|\.cursor|\.gemini)[/\\]skills[/\\]|\bskills[/\\](?:pub|workflow|dev|ops|design|research)[/\\]/i;
+const hardcodedPaths = docs.flatMap((doc) =>
+  text
+    .get(doc)
+    .split(/\r?\n/)
+    .flatMap((line, index) => (scanRoot.test(line) ? [`${doc}:${index + 1}`] : [])),
+);
+check("文档未硬编码宿主扫描根路径", hardcodedPaths);
 
 console.log(failed > 0 ? `\n${failed} 项检查失败` : "\n全部检查通过");
 process.exit(failed > 0 ? 1 : 0);
