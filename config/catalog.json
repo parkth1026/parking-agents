@@ -158,7 +158,8 @@
         "ssh-easy-link",
         "embodied-sim-uv",
         "disk-space",
-        "download-video"
+        "download-video",
+        "token-monitor"
       ]
     },
     {

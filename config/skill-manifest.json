@@ -942,6 +942,28 @@
     "run-tests.mjs",
     "scripts/README.md"
   ],
+  "skills/pub/token-monitor": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "config/settings.example.json",
+    "history.json",
+    "output-evals.json",
+    "references/README.md",
+    "references/comparison.md",
+    "references/design.md",
+    "references/prices.json",
+    "references/setup.md",
+    "run-tests.mjs",
+    "scripts/README.md",
+    "scripts/agy.mjs",
+    "scripts/clients.mjs",
+    "scripts/core.mjs",
+    "scripts/local.mjs",
+    "scripts/report.mjs",
+    "scripts/token-monitor.mjs",
+    "trigger-benchmark.json",
+    "trigger-evals.json"
+  ],
   "skills/pub/use-deepseek": [
     "SKILL.md",
     "agents/openai.yaml",
