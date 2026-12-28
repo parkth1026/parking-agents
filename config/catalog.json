@@ -157,7 +157,8 @@
         "rdm-cli",
         "ssh-easy-link",
         "embodied-sim-uv",
-        "disk-space"
+        "disk-space",
+        "download-video"
       ]
     },
     {

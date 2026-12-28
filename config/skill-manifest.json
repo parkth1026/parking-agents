@@ -708,6 +708,21 @@
     "scripts/measure.mjs",
     "trigger-evals.json"
   ],
+  "skills/pub/download-video": [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "fixtures/expected.json",
+    "output-evals.json",
+    "references/design.md",
+    "references/troubleshooting.md",
+    "run-tests.mjs",
+    "scripts/download-video.mjs",
+    "scripts/lib/config.mjs",
+    "scripts/lib/media.mjs",
+    "scripts/lib/process.mjs",
+    "trigger-evals.json",
+    "verification.json"
+  ],
   "skills/pub/embodied-hot-daily": [
     "SKILL.md",
     "agents/openai.yaml",

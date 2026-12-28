@@ -1,0 +1,4 @@
+interface:
+  display_name: "download-video"
+  short_description: "用 yt-dlp 下载网页视频或媒体直链，并完成时长比对与全片解码验收"
+  default_prompt: "用 $download-video 下载我提供的视频链接，保存到本机并报告媒体校验结果。"

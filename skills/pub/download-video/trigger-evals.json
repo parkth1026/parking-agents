@@ -1,0 +1,25 @@
+{
+  "skill": "download-video",
+  "queries": [
+    {"id":"q01","text":"把这个 B 站视频下下来：https://www.bilibili.com/video/BV12s411z7ym/","should_trigger":true},
+    {"id":"q02","text":"这个 WebM 视频你能下载么？https://www.mappedin.com/static/example/homepage-hero-video.webm","should_trigger":true},
+    {"id":"q03","text":"继续把这条视频也下载到刚才的目录。","should_trigger":true},
+    {"id":"q04","text":"用我已有的 yt-dlp 下载这个视频，存到 D:/视频资料。","should_trigger":true},
+    {"id":"q05","text":"把这个 MP4 直链保存到本地，并检查能否解码。","should_trigger":true},
+    {"id":"q06","text":"给你一条 m3u8 链接，帮我保存完整视频。","should_trigger":true},
+    {"id":"q07","text":"下载这个视频，选实际可用的 1080p，并包含声音。","should_trigger":true},
+    {"id":"q08","text":"刚才下载的 MP4，帮我检查是否损坏和有没有音轨。","should_trigger":true},
+    {"id":"q09","text":"这两个视频链接分别下载，不要覆盖原文件。","should_trigger":true},
+    {"id":"q10","text":"用 $download-video 下载我发的链接。","should_trigger":true},
+    {"id":"q11","text":"只告诉我这个视频讲了什么，不用下载。","should_trigger":false},
+    {"id":"q12","text":"把已有的 WebM 转换成 MP4。","should_trigger":false},
+    {"id":"q13","text":"给这个本地视频做中文字幕。","should_trigger":false},
+    {"id":"q14","text":"截取视频第 10 秒的画面。","should_trigger":false},
+    {"id":"q15","text":"把这个视频上传到 Bilibili。","should_trigger":false},
+    {"id":"q16","text":"调研 yt-dlp 的维护状况和替代工具。","should_trigger":false},
+    {"id":"q17","text":"播放器打不开，帮我排查应用里的报错。","should_trigger":false},
+    {"id":"q18","text":"把这个视频网站的页面截图保存下来。","should_trigger":false},
+    {"id":"q19","text":"找几段室内地图产品的演示视频链接。","should_trigger":false},
+    {"id":"q20","text":"帮我剪辑两个已有 MP4，导出一个文件。","should_trigger":false}
+  ]
+}
